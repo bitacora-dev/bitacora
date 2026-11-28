@@ -1158,6 +1158,63 @@ body {
 .tunnel-state--inactive { color: var(--muted); }
 .tunnel-state--unreported { color: var(--label); }
 
+/* The one-column layout's disclosures (NarrowCollapse).
+   These exist only below 760 px — the component does not render the wrapper
+   at all on a desktop — so the rules do not need a media query to be scoped,
+   but the touch floor below does, alongside every other disclosure's. The
+   summary is a status line, not a label: it is sized like body text, not
+   like the muted captions, because on a folded panel it is the answer. */
+.narrow-collapse {
+  border-top: 1px solid var(--line-soft);
+  margin-top: 0.5rem;
+}
+
+.narrow-collapse > summary {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.1rem;
+  color: var(--text);
+  font-size: 0.78rem;
+  cursor: pointer;
+  list-style: none;
+}
+
+.narrow-collapse > summary::-webkit-details-marker { display: none; }
+
+/* Same self-drawn chevron the event rows use, for the same reason: a touch
+   screen has no hover, so without a marker nothing says the block opens. */
+.narrow-collapse > summary::after {
+  flex: 0 0 auto;
+  width: 0.4rem;
+  height: 0.4rem;
+  border-right: 1.5px solid var(--muted);
+  border-bottom: 1.5px solid var(--muted);
+  rotate: 45deg;
+  translate: 0 -0.1rem;
+  transition: rotate 0.18s ease-out;
+}
+
+.narrow-collapse[open] > summary::after { rotate: 225deg; translate: 0 0.12rem; }
+
+@media (prefers-reduced-motion: reduce) {
+  .narrow-collapse > summary::after { transition: none; }
+}
+
+.narrow-collapse > summary:hover { color: var(--cyan); }
+
+.narrow-collapse > summary:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
+}
+
+.narrow-collapse-body { padding-top: 0.5rem; }
+
+/* A folded disk table still has to be a table when it opens, and the group
+   head above it already carries the group's name and usage, so the
+   disclosure adds no border of its own there. */
+.narrow-collapse.disk-table-collapse { border-top: none; margin-top: 0.25rem; }
+
 /* A share row carries a name, a path, a size and an access summary. Whether
    those read across or stack depends on how wide the panel is, not on how
    wide the window is: in the dense overview this panel sits in a third of
@@ -2850,7 +2907,9 @@ body {
   .event-row > details > summary,
   .package-row-details summary,
   .share-accounts summary,
-  .disk-mounts summary {
+  .disk-mounts summary,
+  .public-surface-details summary,
+  .narrow-collapse > summary {
     min-height: 44px;
     padding-block: 0.7rem;
   }

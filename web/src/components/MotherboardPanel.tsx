@@ -1,5 +1,6 @@
 import type { Inventory, TemperatureSeries } from "../api";
 import { useTranslation } from "../i18n";
+import NarrowCollapse from "./NarrowCollapse";
 
 const STALE_BIOS_YEARS = 5;
 
@@ -40,17 +41,27 @@ export default function MotherboardPanel({ identity, temperatures }: Props) {
   if (!hasHardware && readings.length === 0) return null;
 
   const dateFormat = new Intl.DateTimeFormat(intlTag, { dateStyle: "long" });
+  const identityName = board || attrs?.board_name || attrs?.bios_vendor || t.diskValueUnknown;
+  const identitySummary = biosDate && isStaleBIOS(biosDate)
+    ? `${t.narrowMotherboardSummary(identityName)} · ${t.biosStale}`
+    : t.narrowMotherboardSummary(identityName);
   const temperatureFormat = new Intl.NumberFormat(intlTag, { maximumFractionDigits: 1 });
 
   return <article className="control-panel motherboard-panel">
     <div className="panel-title-row"><h2>{t.motherboardTitle}</h2></div>
-    {hasHardware && <dl className="motherboard-details">
+    {/* Board and BIOS strings are identity, not status: they answer "which
+        machine is this" once and never change again. On a phone they fold
+        behind a disclosure, with the one status fact they can carry — a BIOS
+        older than five years — stated in the summary line. */}
+    {hasHardware && <NarrowCollapse className="motherboard-collapse" summary={identitySummary}>
+    <dl className="motherboard-details">
       {board && <div><dt>{t.motherboardLabel}</dt><dd>{board}</dd></div>}
       {attrs?.board_version && <div><dt>{t.motherboardVersionLabel}</dt><dd>{attrs.board_version}</dd></div>}
       {attrs?.bios_vendor && <div><dt>{t.biosVendorLabel}</dt><dd>{attrs.bios_vendor}</dd></div>}
       {attrs?.bios_version && <div><dt>{t.biosVersionLabel}</dt><dd>{attrs.bios_version}</dd></div>}
       {biosDate && <div><dt>{t.biosDateLabel}</dt><dd>{dateFormat.format(biosDate)}{isStaleBIOS(biosDate) && <span className="bios-stale">{t.biosStale}</span>}</dd></div>}
-    </dl>}
+    </dl>
+    </NarrowCollapse>}
     {readings.length > 0 && <div className="motherboard-temperatures" aria-label={t.cpuTemperaturesLabel}>
       <h3>{t.cpuTemperaturesLabel}</h3>
       <ul>{readings.map(({ series, value }) => <li key={`${series.chip}:${series.sensor}`}><span>{t.cpuTemperatureLabel(series.chip, series.sensor)}</span><strong>{t.temperatureCelsius(temperatureFormat.format(value))}</strong></li>)}</ul>

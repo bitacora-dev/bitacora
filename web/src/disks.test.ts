@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { InventoryItem } from "./api";
-import { diskUsage, groupDisks, isNearlyFull, STANDALONE_GROUP, sumUsage } from "./disks";
+import { diskUsage, groupDisks, isNearlyFull, STANDALONE_GROUP, sumUsage, worstDiskState } from "./disks";
+import type { Disk } from "./disks";
 
 function item(name: string, attrs: Record<string, string>): InventoryItem {
   return { id: name, name, attrs };
@@ -236,5 +237,28 @@ describe("sumUsage", () => {
 
   it("is null when nothing in the group reported usage", () => {
     expect(sumUsage(groupDisks([item("/mnt/data1", { device: "/dev/sdf1" })])[0].disks)).toBeNull();
+  });
+});
+
+// What a folded disk table is allowed to claim about itself on a phone.
+describe("worstDiskState", () => {
+  const disk = (state: Disk["state"]) => ({ state } as Disk);
+
+  it("reports the least reassuring state present", () => {
+    expect(worstDiskState([disk("ok"), disk("critical"), disk("unknown")])).toBe("critical");
+  });
+
+  it("does not let a missing reading pass as healthy", () => {
+    // "One of these never reported" is not "all of these are fine", and a
+    // collapsed group that read "Correcto" would be saying the second.
+    expect(worstDiskState([disk("ok"), disk("unknown")])).toBe("unknown");
+  });
+
+  it("reports ok only when every disk is ok", () => {
+    expect(worstDiskState([disk("ok"), disk("ok")])).toBe("ok");
+  });
+
+  it("has no state for an empty group", () => {
+    expect(worstDiskState([])).toBeNull();
   });
 });

@@ -3,6 +3,7 @@ import { confirmAction, fetchJob, issueActionToken, type ActionToken, type Inven
 import { useTranslation, type Dictionary } from "../i18n";
 import { packageVersions } from "../overview";
 import { ageSeconds, formatAge } from "../relativeTime";
+import NarrowCollapse from "./NarrowCollapse";
 
 const POLL_INTERVAL_MS = 3_000;
 const DEFAULT_MAX_CACHE_AGE_SECONDS = 24 * 60 * 60;
@@ -214,7 +215,15 @@ export default function PackageUpdatePanel({ hostID, inventory, secondFactorAvai
         : <time dateTime={reportedAt?.toISOString()} title={reportedInstant} aria-label={t.inventoryReportedAria(reportedInstant)}>{t.inventoryAge(reportedAge, inventoryStale)}</time>}</p>}</div>{/* No badge until the agent reports: a "0" beside "not reported
         yet" would read as "nothing pending", which is a fact the hub never
         sent. Absent is not zero. */}{inventory && <span className="inventory-count">{packageItems.length}</span>}</div>
-      {!inventory ? <p className="inventory-empty">{t.inventoryPending}</p> : packageItems.length === 0 ? <p className="inventory-empty">{t.updatesEmpty}</p> : <PackageItemList items={packageItems} t={t} />}
+      {/* The count badge and the cache age above are the status; the version
+          list is the detail behind it. On a phone the detail folds away so
+          the panel still fits in a glance, and the summary line repeats the
+          count in words rather than only in the badge. */}
+      {!inventory ? <p className="inventory-empty">{t.inventoryPending}</p> : packageItems.length === 0 ? <p className="inventory-empty">{t.updatesEmpty}</p> : (
+        <NarrowCollapse className="package-list-collapse" summary={t.narrowUpdatesListSummary(packageItems.length)}>
+          <PackageItemList items={packageItems} t={t} />
+        </NarrowCollapse>
+      )}
       {notAutomatic.length > 0 && <section className="package-not-automatic" aria-labelledby="package-not-automatic-heading"><h3 id="package-not-automatic-heading">{t.updatesNotAutomaticHeading}</h3><PackageItemList items={notAutomatic} t={t} /></section>}
       {age !== null && <p className={stale ? "cache-age cache-age--stale" : "cache-age"}>{t.cacheAge(new Intl.NumberFormat(intlTag, { maximumFractionDigits: 1 }).format(age / 86400), stale)}</p>}
       {/* One control for the whole pending plan, and deliberately no

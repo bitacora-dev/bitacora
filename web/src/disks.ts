@@ -229,6 +229,20 @@ export function sumUsage(disks: Disk[]): DiskUsage | null {
   return diskUsage({ capacity_bytes: String(capacity), used_bytes: String(used), available_bytes: String(Math.max(capacity - used, 0)) });
 }
 
+// worstDiskState is the state a group reports when its per-disk rows are
+// folded away on a phone: the least reassuring one present, so a collapsed
+// group can never read better than the worst disk inside it.
+//
+// `critical` outranks `unknown` because an observed failure outranks a
+// missing reading, and `unknown` outranks `ok` because "one of these never
+// reported" is not "all of these are fine". An empty group has no state.
+export function worstDiskState(disks: Disk[]): DiskState | null {
+  if (disks.length === 0) return null;
+  if (disks.some((disk) => disk.state === "critical")) return "critical";
+  if (disks.some((disk) => disk.state === "unknown")) return "unknown";
+  return "ok";
+}
+
 // groupDisks collapses the mount-level inventory into one entry per
 // filesystem — in practice one per device — and buckets those by array
 // function. An item with no `device` attribute keeps its own entry keyed by

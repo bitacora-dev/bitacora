@@ -254,6 +254,19 @@ export const es: Dictionary = {
     standalone: "Discos independientes",
   })[group] ?? group,
   diskGroupSummary: (used, capacity, percentage) => `${used} usados de ${capacity} (${percentage})`,
+  narrowDiskTableSummary: (count, worstState) =>
+    `${count === 1 ? "1 disco" : `${count} discos`} · ${worstState}`,
+  narrowUpdatesListSummary: (count) =>
+    count === 1 ? "1 actualización pendiente, con su versión" : `${count} actualizaciones pendientes, con sus versiones`,
+  narrowEventsListSummary: (count, newestSeverity) =>
+    `${count === 1 ? "1 evento" : `${count} eventos`} · el más reciente: ${newestSeverity}`,
+  narrowMotherboardSummary: (board) => `Identidad de la placa y la BIOS: ${board}`,
+  narrowJobsHistorySummary: (count, lastStatus) =>
+    `${count === 1 ? "1 ejecución anterior" : `${count} ejecuciones anteriores`} · la última: ${lastStatus}`,
+  narrowSharesListSummary: (count) =>
+    count === 1 ? "1 compartido, con su protocolo y su tamaño" : `${count} compartidos, con su protocolo y su tamaño`,
+  narrowWindowDetailSummary: "Series de la ventana con cursor: CPU y memoria usada",
+  narrowCoverageSummary: "Qué señales están conectadas y cuáles siguen pendientes",
   sharesHeading: "Compartidos",
   shareProtocol: (protocol) => ({ smb: "SMB", nfs: "NFS" })[protocol] ?? protocol,
   shareMode: (mode) => ({ public: "Público", private: "Privado" })[mode] ?? mode,

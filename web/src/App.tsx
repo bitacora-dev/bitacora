@@ -8,6 +8,7 @@ import LogsList from "./components/LogsList";
 import AddServerPanel from "./components/AddServerPanel";
 import DiskArrayPanel from "./components/DiskArrayPanel";
 import PackageUpdatePanel from "./components/PackageUpdatePanel";
+import NarrowCollapse from "./components/NarrowCollapse";
 import JobsList from "./components/JobsList";
 import CPUCorePanel, { cpuTemperature, powerWatts } from "./components/CPUCorePanel";
 import ConstantsBand from "./components/ConstantsBand";
@@ -71,6 +72,14 @@ const formatRatio = (v: number, locale: string) =>
 
 function latest(points: SeriesPoint[]): SeriesPoint | null {
   return points.length > 0 ? points[points.length - 1] : null;
+}
+
+// The severity of the most recent event, so a folded list still reports the
+// worst thing an operator would have seen at the top of it. An empty list
+// never reaches the disclosure, so "info" is only ever a type-level floor.
+export function newestEventSeverity(events: BitacoraEvent[]): BitacoraEvent["severity"] {
+  const newest = events.reduce<BitacoraEvent | null>((best, event) => !best || event.ts > best.ts ? event : best, null);
+  return newest?.severity ?? "info";
 }
 
 interface PairPanelData {
@@ -649,7 +658,19 @@ export default function App() {
                     key: it changes one render before the summary does, so the
                     list would remount while still holding the previous host's
                     events and then mark every row of the arriving host. */}
-                <EventsList key={summary.host_id} events={summary.events} maxRows={OVERVIEW_EVENT_ROWS} highlightNew onShowLogs={(event, target) => showReferencedLogs(event.title, target)} />
+                {/* The event list is the page's longest block and it is
+                    history, not current state: everything it says about now
+                    is already in the panels above. On a phone it folds, with
+                    the count and the newest severity stated in words in the
+                    summary line, so a closed list still says whether the
+                    most recent thing to happen was an error. "Ver todos"
+                    stays outside the disclosure. */}
+                <NarrowCollapse
+                  className="events-list-collapse"
+                  summary={t.narrowEventsListSummary(summary.events.length, t.severity[newestEventSeverity(summary.events)])}
+                >
+                  <EventsList key={summary.host_id} events={summary.events} maxRows={OVERVIEW_EVENT_ROWS} highlightNew onShowLogs={(event, target) => showReferencedLogs(event.title, target)} />
+                </NarrowCollapse>
               </article>
             </section>
           </div>
@@ -660,6 +681,7 @@ export default function App() {
               dropping them would have removed the only cursor on the
               dashboard. Below the fold is the right place for them, not
               gone. */}
+          <NarrowCollapse className="window-detail-collapse" summary={t.narrowWindowDetailSummary}>
           <section className="window-detail" aria-label={t.windowDetailLabel}>
             <TimeSeriesChart title={t.cpuUsageTitle} points={summary.cpu} color="#38bdf8" yRange={CPU_Y_RANGE} formatAxisValue={ratio} describePoint={(point) => ({ primary: ratio(point.value) })} />
             <TimeSeriesChart title={t.memoryUsedTitle} points={summary.memory_used_bytes.length > 0 ? summary.memory_used_bytes : summary.memory} color="#f8d66d" formatAxisValue={(value) => (summary.memory_used_bytes.length > 0 ? bytes(value) : ratio(value))} describePoint={(point) => {
@@ -673,10 +695,13 @@ export default function App() {
               return { primary: total ? t.memoryOfTotal(bytes(point.value), bytes(total)) : bytes(point.value), secondary: context.length > 0 ? context.join(" · ") : undefined };
             }} />
           </section>
+          </NarrowCollapse>
 
           {/* Pending collector coverage is the last thing on the page: it
               describes what Bitácora will one day show, which is never the
-              answer to "is my server OK right now". */}
+              answer to "is my server OK right now" — so on a phone it is the
+              first thing that folds. */}
+          <NarrowCollapse className="coverage-collapse" summary={t.narrowCoverageSummary}>
           <article className="control-panel signal-panel overview-coverage">
             <h2>{t.collectorStateHeading}</h2>
             <p>{t.collectorStateIntro}</p>
@@ -691,6 +716,7 @@ export default function App() {
               </div>
             </dl>
           </article>
+          </NarrowCollapse>
         </>
       )}
 

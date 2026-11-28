@@ -245,6 +245,17 @@ export interface Dictionary {
   diskMountpointsSummary: (count: string) => string;
   diskGroupLabel: (group: string) => string;
   diskGroupSummary: (used: string, capacity: string, percentage: string) => string;
+  // Summary lines for the disclosures the one-column layout folds detail
+  // into (<=760px). Each one states, in words, the status of what it hides:
+  // a closed block on a phone still answers "is this part OK?".
+  narrowDiskTableSummary: (count: number, worstState: string) => string;
+  narrowUpdatesListSummary: (count: number) => string;
+  narrowEventsListSummary: (count: number, newestSeverity: string) => string;
+  narrowMotherboardSummary: (board: string) => string;
+  narrowJobsHistorySummary: (count: number, lastStatus: string) => string;
+  narrowSharesListSummary: (count: number) => string;
+  narrowWindowDetailSummary: string;
+  narrowCoverageSummary: string;
   sharesHeading: string;
   shareProtocol: (protocol: string) => string;
   shareMode: (mode: string) => string;

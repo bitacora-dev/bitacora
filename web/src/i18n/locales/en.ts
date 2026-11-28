@@ -254,6 +254,19 @@ export const en: Dictionary = {
     standalone: "Standalone disks",
   })[group] ?? group,
   diskGroupSummary: (used, capacity, percentage) => `${used} used of ${capacity} (${percentage})`,
+  narrowDiskTableSummary: (count, worstState) =>
+    `${count === 1 ? "1 disk" : `${count} disks`} · ${worstState}`,
+  narrowUpdatesListSummary: (count) =>
+    count === 1 ? "1 pending update, with its version" : `${count} pending updates, with their versions`,
+  narrowEventsListSummary: (count, newestSeverity) =>
+    `${count === 1 ? "1 event" : `${count} events`} · most recent: ${newestSeverity}`,
+  narrowMotherboardSummary: (board) => `Board and BIOS identity: ${board}`,
+  narrowJobsHistorySummary: (count, lastStatus) =>
+    `${count === 1 ? "1 earlier run" : `${count} earlier runs`} · last one: ${lastStatus}`,
+  narrowSharesListSummary: (count) =>
+    count === 1 ? "1 share, with its protocol and size" : `${count} shares, with their protocol and size`,
+  narrowWindowDetailSummary: "Window series with a cursor: CPU and memory used",
+  narrowCoverageSummary: "Which signals are connected and which are still pending",
   sharesHeading: "Shared folders",
   shareProtocol: (protocol) => ({ smb: "SMB", nfs: "NFS" })[protocol] ?? protocol,
   shareMode: (mode) => ({ public: "Public", private: "Private" })[mode] ?? mode,

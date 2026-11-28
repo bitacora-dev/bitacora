@@ -88,7 +88,7 @@ fold at 1440×900 has broken it.
 |---|---|---|
 | `>= 1181px` | Three columns: system, services, storage-and-operations. | The default. Each column is a flex column; `align-items: start` sits on the grid so a short column is not stretched to the tallest one's height. |
 | `761px`–`1180px` | Two columns; the third spans the full width underneath. | Storage and operations is the column that moves, because disk rows and job rows are the widest content on the page. The band keeps five cells with a smaller context line rather than wrapping to four lines. |
-| `<= 760px` | One column. Band at two cells, containers at two, cores at one. | Secondary table columns (the SMART verdict, the job trigger, the job duration) are hidden, and every interactive control is at least `44px` tall. ADR-0014 makes the phone the primary client, so this is a floor, not a preference. A column may only be hidden when the fact it carries reaches the reader another way: the SMART verdict survives in the disk state cell, and the job trigger and duration are repeated inside the row's disclosure. The tunnel peer and endpoint have no such second home, so they stay on screen and wrap instead. |
+| `<= 760px` | One column. Band at two cells, containers at two, cores at one. | Secondary table columns (the SMART verdict, the job trigger, the job duration) are hidden, and every interactive control is at least `44px` tall. ADR-0014 makes the phone the primary client, so this is a floor, not a preference. A column may only be hidden when the fact it carries reaches the reader another way: the SMART verdict survives in the disk state cell, and the job trigger and duration are repeated inside the row's disclosure. The tunnel peer and endpoint have no such second home, so they stay on screen and wrap instead. Detail folds into disclosures at this width — see "Folding detail below 760px". |
 | `< 560px` | The disks and tunnels tables stack into labelled cards. | A table with no header row has to name each cell: `data-label` carries the heading into the stacked cell. |
 | `>= 1920px` | Wider plots, a four-column container grid, larger band numbers. | Widen plots and data grids; do not turn prose into long horizontal ribbons. |
 | Tall portrait, `900px+` wide and `1500px+` high in portrait orientation (including `1080×1920`) | Columns stack, the band keeps five cells, charts use `clamp(16rem, 18vh, 20rem)`. | Preserve long-form signal reading without forcing narrow landscape charts. |
@@ -96,6 +96,51 @@ fold at 1440×900 has broken it.
 There is no horizontal scrollbar at any width down to `360px`. This is
 verifiable rather than a matter of opinion: `document.documentElement.scrollWidth`
 must equal `clientWidth`.
+
+### Folding detail below 760px
+
+One column does not make a page readable on its own: printed in full at
+`390px` the overview ran to roughly fourteen phone screens, which is not a
+dense overview, it is a scroll. So below the breakpoint every block that is
+**detail** collapses by default, and every block that is **status** does not.
+
+The split is the test, not the length. Status is what answers "is this part
+OK?" — a total, a count, a state, a verdict. Detail is the breakdown behind
+that answer: per-container cells, per-package versions, the per-disk rows of
+a group, the finished-run history, the per-share rows, the board and BIOS
+strings, the window-detail charts and the collector-coverage list. Nothing is
+dropped and nothing is hidden behind a width-based `display: none`: a folded
+block is one tap away and still in the document.
+
+Three rules hold for every one of them:
+
+- The disclosure is a native `<details>` (`NarrowCollapse` in
+  `web/src/components/NarrowCollapse.tsx`). It works with CSS off, it is
+  keyboard reachable and announced without an ARIA attribute, and it needs no
+  expansion state in React.
+- **Its summary states the status it is hiding, in words.** "3 discos ·
+  Atención requerida", not "Ver discos". A folded block that only labels
+  itself has made the page answer less. A summary may never read better than
+  the worst thing inside it: the disk table's uses `worstDiskState`.
+- Above `760px` nothing is wrapped at all — the component renders its
+  children directly. The three columns have the room, and a disclosure the
+  operator has to open on a desktop would undo the dense layout.
+
+The breakpoint is a structural fact here, not a style, because CSS cannot set
+an attribute: `useNarrowViewport` (`web/src/narrowViewport.ts`) owns the one
+`matchMedia` the dashboard needs, and `NARROW_VIEWPORT_QUERY` is the same
+`<= 760px` the table above records. Anything CSS *can* express still belongs
+in a media query in `index.css`.
+
+The container panel is the one exception to the `<details>` shape: it already
+had a labelled toggle with its totals beside it, so below the breakpoint that
+toggle simply defaults to collapsed. The viewport default is never written to
+storage — only a toggle the operator actually pressed is, or one visit on a
+phone would fold the desktop forever.
+
+The processor panel does not fold. Its per-core grid is the one piece of
+detail the responsive spec requires on screen at this width (cores at one
+column), and it is the single tallest block that remains.
 
 Use stable dimensions for fixed-format UI: panel radius is `8px`, panel borders
 are `1px`, and normal dashboard gaps are `1rem`. Chart heights now depend on
@@ -621,6 +666,8 @@ The current baseline comes from [`index.css`](src/index.css),
 - [ ] At 1440×900 with data, the host bar, the whole band and the first rows of all three columns are visible without scrolling.
 - [ ] `scrollWidth === clientWidth` at 1440, 1024, 390 and 360 px: no horizontal scrollbar anywhere.
 - [ ] Below `760px` there is one column, the band has two cells, and no interactive control is under 44 px tall.
+- [ ] Below `760px` detail is folded and status is not, every disclosure summary states its status in words, and nothing is wrapped above the breakpoint.
+- [ ] No rendered text is under 11 px at any breakpoint.
 - [ ] Small text uses `--label` or lighter; `--dim` colours no text a reader has to read.
 - [ ] New motion interpolates between two measured samples, respects `prefers-reduced-motion`, and raises no polling cadence (ADR-0024).
 - [ ] No control sends a package name, a path or any inventory value to the agent (ADR-0022).

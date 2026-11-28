@@ -5,6 +5,7 @@ import { useTranslation } from "../i18n";
 import { jobProgressRatio, splitJobs } from "../overview";
 import { formatBytes } from "../bytes";
 import RowInstant, { DayHeading } from "./RowInstant";
+import NarrowCollapse from "./NarrowCollapse";
 
 // The same bounds the event detail view uses: a job's stats map has canonical
 // keys when an extractor recognizes them and free-form keys when it does not.
@@ -78,17 +79,26 @@ export default function JobsList({ jobs, onShowLogs, maxRows }: Props) {
         </section>
       )}
 
+      {/* The run in progress is status and is never folded. The finished
+          runs are history: on a phone they collapse behind a line that still
+          names how the last one ended, which is the only part of that
+          history an operator reads at a glance. */}
       {shown.length > 0 && (
-        <div className="event-days">
-          {groupByDay(shown, jobInstant).map((day) => (
-            <section className="event-day" key={day.key}>
-              <DayHeading dayKey={day.key} />
-              <ul className="event-list event-list--rows job-rows">
-                {day.items.map((job) => <JobRow key={job.id} job={job} onShowLogs={onShowLogs} />)}
-              </ul>
-            </section>
-          ))}
-        </div>
+        <NarrowCollapse
+          className="jobs-history-collapse"
+          summary={t.narrowJobsHistorySummary(shown.length, t.jobStatus[shown[0].status])}
+        >
+          <div className="event-days">
+            {groupByDay(shown, jobInstant).map((day) => (
+              <section className="event-day" key={day.key}>
+                <DayHeading dayKey={day.key} />
+                <ul className="event-list event-list--rows job-rows">
+                  {day.items.map((job) => <JobRow key={job.id} job={job} onShowLogs={onShowLogs} />)}
+                </ul>
+              </section>
+            ))}
+          </div>
+        </NarrowCollapse>
       )}
     </div>
   );

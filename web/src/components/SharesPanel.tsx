@@ -2,6 +2,7 @@ import type { Inventory } from "../api";
 import { formatBytes } from "../bytes";
 import { useTranslation } from "../i18n";
 import { formatAge } from "../relativeTime";
+import NarrowCollapse from "./NarrowCollapse";
 
 // Three inventories describe one subject: `share` is what is published,
 // `share_usage` is how much of the disk it holds, and `user` is who can reach
@@ -131,6 +132,9 @@ export default function SharesPanel({ shares, usage, users }: Props) {
         </div>
         <span className="inventory-count">{rows.length}</span>
       </div>
+      {/* The count above is the status. Per-share names, protocols and sizes
+          are the detail behind it, and on a phone they fold. */}
+      <NarrowCollapse className="share-list-collapse" summary={t.narrowSharesListSummary(rows.length)}>
       <ul className="share-list">
         {rows.map((row) => {
           const calculated = formatAge(row.calculatedAt, intlTag);
@@ -165,6 +169,7 @@ export default function SharesPanel({ shares, usage, users }: Props) {
           );
         })}
       </ul>
+      </NarrowCollapse>
       {accounts.length > 0 && (
         // Account names and their permissions stay folded by default. They are
         // system usernames, and this panel is the surface that ADR-0023 will

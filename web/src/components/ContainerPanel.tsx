@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { ContainerSeries, SeriesPoint } from "../api";
 import { useTranslation } from "../i18n";
+import { useNarrowViewport } from "../narrowViewport";
 
 const CONTAINER_PANEL_PREFERENCES_KEY = "bitacora_container_panel_preferences";
 
@@ -11,11 +12,19 @@ const CONTAINER_PANEL_PREFERENCES_KEY = "bitacora_container_panel_preferences";
 const CPU_METER_FLOOR_CORES = 1;
 
 export interface ContainerPanelPreferences { expanded: boolean; }
-// Expanded by default in the dense overview: the per-container grid is the
-// answer to "what is eating this machine", and a collapsed panel made the
-// operator click before the page said anything at all. The toggle stays, so
-// a host with forty containers can still be folded back to its totals.
-const defaultPreferences: ContainerPanelPreferences = { expanded: true };
+// Expanded by default on a desktop: the per-container grid is the answer to
+// "what is eating this machine", and a collapsed panel made the operator
+// click before the page said anything at all. The toggle stays, so a host
+// with forty containers can still be folded back to its totals.
+//
+// On a phone the default flips. The header keeps the totals — active count,
+// cores and memory, all in words — so the collapsed panel still answers the
+// question; what folds is the per-container breakdown behind it, which on a
+// forty-container host was several screens of a page ADR-0014 wants read on
+// a phone. An operator's own stored choice always wins over both defaults.
+export function defaultContainerPanelPreferences(narrow: boolean): ContainerPanelPreferences {
+  return { expanded: !narrow };
+}
 
 // ContainerSnapshot is one container's current state: the latest point of each
 // of its own series, plus whether it is still reporting.
@@ -105,17 +114,26 @@ export function summariseContainers(containers: ContainerSeries[]): ContainerOve
   };
 }
 
-export function readContainerPanelPreferences(storage?: Storage | null): ContainerPanelPreferences {
+// readContainerPanelChoice returns the operator's own stored choice, or null
+// when they have never made one. The distinction matters: with no choice
+// stored the panel follows the viewport, so a phone folds the grid and a
+// desktop does not. Collapsing them into a single boolean is what would let
+// one visit on a phone decide how the desktop opens forever.
+export function readContainerPanelChoice(storage?: Storage | null): boolean | null {
   try {
     const target = storage === undefined && typeof window !== "undefined" ? window.localStorage : storage;
     const value = target?.getItem(CONTAINER_PANEL_PREFERENCES_KEY);
-    if (!value) return defaultPreferences;
+    if (!value) return null;
     const parsed: unknown = JSON.parse(value);
-    if (typeof parsed !== "object" || parsed === null) return defaultPreferences;
+    if (typeof parsed !== "object" || parsed === null) return null;
     const candidate = parsed as Partial<ContainerPanelPreferences>;
-    if (typeof candidate.expanded !== "boolean") return defaultPreferences;
-    return { expanded: candidate.expanded };
-  } catch { return defaultPreferences; }
+    return typeof candidate.expanded === "boolean" ? candidate.expanded : null;
+  } catch { return null; }
+}
+
+export function readContainerPanelPreferences(storage?: Storage | null, narrow = false): ContainerPanelPreferences {
+  const chosen = readContainerPanelChoice(storage);
+  return chosen === null ? defaultContainerPanelPreferences(narrow) : { expanded: chosen };
 }
 
 function saveContainerPanelPreferences(preferences: ContainerPanelPreferences): void {
@@ -139,12 +157,21 @@ interface Props { containers: ContainerSeries[]; formatBytes: (value: number) =>
 
 export default function ContainerPanel({ containers, formatBytes }: Props) {
   const { t, intlTag } = useTranslation();
-  const [preferences, setPreferences] = useState(readContainerPanelPreferences);
+  const narrow = useNarrowViewport();
+  const [chosen, setChosen] = useState(() => readContainerPanelChoice());
+  const expanded = chosen ?? !narrow;
   const overview = summariseContainers(containers);
   const cores = new Intl.NumberFormat(intlTag, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const detailsID = "container-details";
 
-  useEffect(() => { saveContainerPanelPreferences(preferences); }, [preferences]);
+  // Written only when the operator actually toggles. Persisting the viewport
+  // default instead would turn "this page was once opened on a phone" into a
+  // stored preference the operator never expressed.
+  const toggle = () => {
+    const next = !expanded;
+    setChosen(next);
+    saveContainerPanelPreferences({ expanded: next });
+  };
 
   return <article className="control-panel container-panel">
     <div className="panel-title-row container-panel-header">
@@ -159,8 +186,8 @@ export default function ContainerPanel({ containers, formatBytes }: Props) {
         <span className="container-panel-count">{t.containersActiveCount(overview.activeCount)}</span>
         {overview.totalCPUCoresUsed !== null && <strong>{t.containersCoresUsed(cores.format(overview.totalCPUCoresUsed))}</strong>}
         {overview.totalMemoryBytes !== null && <strong className="container-panel-memory">{t.containersMemoryUsed(formatBytes(overview.totalMemoryBytes))}</strong>}
-        {overview.rows.length > 0 && <button type="button" className="cpu-details-toggle" aria-expanded={preferences.expanded} aria-controls={detailsID} onClick={() => setPreferences((current) => ({ expanded: !current.expanded }))}>
-          {preferences.expanded ? t.containersDetailsHide : t.containersDetailsShow}
+        {overview.rows.length > 0 && <button type="button" className="cpu-details-toggle" aria-expanded={expanded} aria-controls={detailsID} onClick={toggle}>
+          {expanded ? t.containersDetailsHide : t.containersDetailsShow}
         </button>}
       </div>
     </div>
@@ -171,7 +198,7 @@ export default function ContainerPanel({ containers, formatBytes }: Props) {
          height, which is what lets the services column stay on the first
          screen beside the other two. The container id moves into the cell's
          title; it is an identifier, not something the eye scans. */
-      preferences.expanded && <ul className="container-grid" id={detailsID} aria-label={t.containersTitle}>
+      expanded && <ul className="container-grid" id={detailsID} aria-label={t.containersTitle}>
         {overview.rows.map((row) => <li className={`container-cell${row.active ? "" : " container-cell--stopped"}`} key={row.container.container_id}>
           <div className="container-cell-identity">
             <strong title={`${row.container.container_name} · ${row.container.container_id}`}>{row.container.container_name}</strong>

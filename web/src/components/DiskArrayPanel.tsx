@@ -1,7 +1,8 @@
 import type { CSSProperties } from "react";
 import type { Inventory } from "../api";
 import type { Disk, DiskGroup, DiskUsage } from "../disks";
-import { groupDisks, isNearlyFull, sumUsage } from "../disks";
+import { groupDisks, isNearlyFull, sumUsage, worstDiskState } from "../disks";
+import NarrowCollapse from "./NarrowCollapse";
 import { formatBytes } from "../bytes";
 import { useTranslation } from "../i18n";
 
@@ -46,6 +47,7 @@ export default function DiskArrayPanel({ inventory }: { inventory: Inventory | n
 function DiskGroupTable({ group, intlTag }: { group: DiskGroup; intlTag: string }) {
   const { t } = useTranslation();
   const degraded = group.arrayHealth === "degraded";
+  const worst = worstDiskState(group.disks);
 
   return (
     <section className="disk-group">
@@ -70,6 +72,15 @@ function DiskGroupTable({ group, intlTag }: { group: DiskGroup; intlTag: string 
             : t.diskUsageUnavailable}
         </p>
       </header>
+      {/* On a phone the per-disk table is the single longest block on the
+          page, and the group head above already answers "is this array OK?"
+          in words. It folds behind a disclosure whose summary repeats the
+          worst state in the group, so a closed table never reads better
+          than the disk inside it. On a desktop nothing is wrapped. */}
+      <NarrowCollapse
+        className="disk-table-collapse"
+        summary={t.narrowDiskTableSummary(group.disks.length, worst === null ? t.diskValueUnknown : t.diskStateLabel[worst])}
+      >
       <table className="disk-table">
         <colgroup>
           <col className="disk-col-device" />
@@ -93,6 +104,7 @@ function DiskGroupTable({ group, intlTag }: { group: DiskGroup; intlTag: string 
           ))}
         </tbody>
       </table>
+      </NarrowCollapse>
     </section>
   );
 }

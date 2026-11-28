@@ -10,6 +10,38 @@ import { groupDisks, sumUsage, type DiskUsage, type SmartStatus } from "./disks"
 // that has not reported a signal and a host reporting zero are different
 // answers, and the band says the first one in words.
 
+// newestSampleAt is the instant of the most recent *observation* in a
+// summary, which is the only honest basis for a liveness indicator.
+//
+// `summary.generated_at` is not that instant. The hub stamps it with its own
+// clock as it builds the response (internal/hubapi/summary.go), so it reads
+// "now" on every poll whether or not the agent is still ingesting anything.
+// Ageing it made the host bar say "sample 3 s ago" beside a beating dot for
+// a host that had been dead for an hour: the one signal the dashboard exists
+// for, asserting something the page had never observed.
+//
+// Every polled series is considered, not only CPU, because which of them is
+// present depends on the collectors enabled on that host. No valid point at
+// all returns null, which the bar renders as "no samples yet" rather than as
+// an age.
+export function newestSampleAt(summary: Summary | null): string | null {
+  if (!summary) return null;
+  const series = [
+    summary.cpu,
+    summary.memory,
+    summary.memory_used_bytes,
+    summary.network_rx_bytes_per_second,
+    summary.network_tx_bytes_per_second,
+    ...summary.cpu_cores.map((entry) => entry.points),
+    ...summary.temperatures.map((entry) => entry.points),
+    ...summary.containers.flatMap((entry) => [entry.cpu_cores_used, entry.memory_bytes]),
+  ];
+  const timestamps = series
+    .flatMap((points) => points.map((point) => point.ts))
+    .filter((timestamp) => Number.isFinite(new Date(timestamp).getTime()));
+  return timestamps.reduce<string | null>((newest, timestamp) => !newest || timestamp > newest ? timestamp : newest, null);
+}
+
 export function latestPoint(points: SeriesPoint[]): SeriesPoint | null {
   let newest: SeriesPoint | null = null;
   for (const point of points) {

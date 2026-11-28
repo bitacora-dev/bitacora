@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Inventory, InventoryItem, Job, Summary } from "./api";
-import { jobProgressRatio, latestValue, memorySnapshot, packageVersions, pendingUpdateItems, splitJobs, storageSnapshot } from "./overview";
+import { jobProgressRatio, latestValue, memorySnapshot, newestSampleAt, packageVersions, pendingUpdateItems, splitJobs, storageSnapshot } from "./overview";
 
 const point = (ts: string, value: number) => ({ ts, value });
 
@@ -186,5 +186,65 @@ describe("splitJobs", () => {
     const { running: live, finished } = splitJobs([done, running]);
     expect(live.map((entry) => entry.id)).toEqual(["job-running"]);
     expect(finished.map((entry) => entry.id)).toEqual(["job-done"]);
+  });
+});
+
+// The liveness indicator's whole value is that it cannot be faked by a hub
+// that is still answering. These tests are the contract behind that claim.
+describe("newestSampleAt", () => {
+  it("ignores generated_at and ages a real sample instead", () => {
+    const summary = emptySummary();
+    summary.generated_at = new Date().toISOString();
+    summary.cpu = [point("2026-11-27T09:55:00Z", 0.4), point("2026-11-27T09:58:00Z", 0.5)];
+
+    // The hub stamped the response "now"; the newest thing the agent
+    // actually reported is three minutes older than that. Returning
+    // generated_at here is what let a dead agent read as fresh.
+    expect(newestSampleAt(summary)).toBe("2026-11-27T09:58:00Z");
+  });
+
+  it("takes the newest point across every polled series, not only CPU", () => {
+    const summary = emptySummary();
+    summary.cpu = [point("2026-11-27T09:50:00Z", 0.4)];
+    summary.memory_used_bytes = [point("2026-11-27T09:52:00Z", 1024)];
+    summary.temperatures = [{ chip: "coretemp", sensor: "Package id 0", points: [point("2026-11-27T09:59:00Z", 41)] }];
+    summary.network_rx_bytes_per_second = [point("2026-11-27T09:51:00Z", 10)];
+
+    // Which series exist depends on the collectors enabled on that host, so
+    // a CPU-only rule would call a host with temperatures but no CPU series
+    // silent.
+    expect(newestSampleAt(summary)).toBe("2026-11-27T09:59:00Z");
+  });
+
+  it("reports no sample at all rather than a sample of zero age", () => {
+    const summary = emptySummary();
+    summary.generated_at = new Date().toISOString();
+
+    // A summary the hub built but the agent never filled. Null is what the
+    // host bar renders as "no samples yet"; any string here would be an age.
+    expect(newestSampleAt(summary)).toBeNull();
+    expect(newestSampleAt(null)).toBeNull();
+  });
+
+  it("is stable across polls that bring no new sample", () => {
+    const first = emptySummary();
+    first.generated_at = "2026-11-27T10:00:00Z";
+    first.cpu = [point("2026-11-27T09:58:00Z", 0.5)];
+
+    const second = emptySummary();
+    second.generated_at = "2026-11-27T10:00:10Z";
+    second.cpu = [point("2026-11-27T09:58:00Z", 0.5)];
+
+    // Two consecutive polls of a silent host. The value has to be identical,
+    // because it is the pulse dot's React key: a key that moved here would
+    // remount the dot and beat over a host that reported nothing.
+    expect(newestSampleAt(second)).toBe(newestSampleAt(first));
+  });
+
+  it("discards an unparseable timestamp instead of aging it", () => {
+    const summary = emptySummary();
+    summary.cpu = [point("not-a-date", 0.5), point("2026-11-27T09:58:00Z", 0.6)];
+
+    expect(newestSampleAt(summary)).toBe("2026-11-27T09:58:00Z");
   });
 });

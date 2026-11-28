@@ -1,8 +1,11 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { Host, Inventory } from "../api";
+import type { Host, Inventory, Summary } from "../api";
 import { LocaleProvider } from "../i18n";
-import HostBar from "./HostBar";
+import HostBar, { freshnessPulseKey, HOST_BAR_STALE_AFTER_SECONDS } from "./HostBar";
+import { es } from "../i18n/locales/es";
+import { newestSampleAt } from "../overview";
+import { formatAge } from "../relativeTime";
 
 const host: Host = {
   id: "01J0000000000000000000HOST",
@@ -48,7 +51,7 @@ function render(overrides: Partial<Parameters<typeof HostBar>[0]> = {}) {
 
 describe("HostBar", () => {
   it("states the averaging window the hub reported", () => {
-    expect(render({ windowMinutes: 15 })).toContain("Ventana de 15 min");
+    expect(render({ windowMinutes: 15 })).toContain(es.windowLabel(15));
   });
 
   // The regression this guards: windowMinutes used to be coerced to 0 before
@@ -76,7 +79,69 @@ describe("HostBar", () => {
   it("marks an old real sample stale even if the host bar is freshly rendered", () => {
     const markup = render({ sampleAt: new Date(Date.now() - 5 * 60_000).toISOString() });
     expect(markup).toContain("host-bar-freshness--stale");
-    expect(markup).toContain("sin señal reciente");
+    expect(markup).toContain(es.hostStale);
+  });
+
+  // The blocker this guards is the whole point of the indicator: the hub
+  // answering is not the host reporting. `generated_at` is the hub's own
+  // clock at response time (internal/hubapi/summary.go), so with the agent
+  // dead it still reads "now" on every poll. Ageing it kept the bar saying
+  // "muestra de hace 3 s" over a host that had gone silent five minutes
+  // earlier, with the dot beating on each poll.
+  it("goes stale on a summary the hub stamped now whose newest sample is five minutes old", () => {
+    const summary = {
+      generated_at: new Date().toISOString(),
+      cpu: [{ ts: new Date(Date.now() - 5 * 60_000).toISOString(), value: 0.42 }],
+      cpu_cores: [],
+      temperatures: [],
+      memory: [],
+      memory_used_bytes: [],
+      network_rx_bytes_per_second: [],
+      network_tx_bytes_per_second: [],
+      containers: [],
+    } as unknown as Summary;
+
+    const markup = render({ sampleAt: newestSampleAt(summary) });
+
+    expect(markup).toContain("host-bar-freshness--stale");
+    expect(markup).toContain(es.hostStale);
+    // And the age on screen is the sample's, not the hub's: five minutes,
+    // not seconds.
+    expect(markup).toContain(es.hostBarSampleAge(formatAge(newestSampleAt(summary), "es")!));
+  });
+
+  // The dot beats by being remounted, and React remounts on a changed key.
+  // So "the dot must beat only when the newest sample advances" is exactly
+  // "the key must only change when the newest sample advances".
+  it("keeps the pulse key stable across a poll that brought no new sample", () => {
+    const silent = (generatedAt: string) => ({
+      generated_at: generatedAt,
+      cpu: [{ ts: "2026-11-27T09:58:00Z", value: 0.5 }],
+      cpu_cores: [],
+      temperatures: [],
+      memory: [],
+      memory_used_bytes: [],
+      network_rx_bytes_per_second: [],
+      network_tx_bytes_per_second: [],
+      containers: [],
+    } as unknown as Summary);
+
+    const before = freshnessPulseKey(newestSampleAt(silent("2026-11-27T10:00:00Z")));
+    const after = freshnessPulseKey(newestSampleAt(silent("2026-11-27T10:00:10Z")));
+    expect(after).toBe(before);
+
+    // A sample that really did arrive does change it, so the beat is not
+    // simply switched off.
+    const fresh = silent("2026-11-27T10:00:20Z");
+    (fresh as unknown as { cpu: { ts: string; value: number }[] }).cpu = [{ ts: "2026-11-27T10:00:18Z", value: 0.6 }];
+    expect(freshnessPulseKey(newestSampleAt(fresh))).not.toBe(before);
+  });
+
+  // The threshold is six collector cycles, the same one the processor panel
+  // uses. A sample one second inside it is still fresh.
+  it("does not call a sample stale one second before the threshold", () => {
+    const markup = render({ sampleAt: new Date(Date.now() - (HOST_BAR_STALE_AFTER_SECONDS - 1) * 1000).toISOString() });
+    expect(markup).not.toContain("host-bar-freshness--stale");
   });
 
   // An absent inventory is "the collector has not reported", which is not
@@ -86,7 +151,10 @@ describe("HostBar", () => {
     expect(render({ updates: updates([]) })).toContain("Sin actualizaciones pendientes");
   });
 
+  // Asserting the literal would pass even if the component hardcoded it,
+  // which is the thing the rule forbids. Comparing against the dictionary
+  // entry is what actually checks the string came from i18n.
   it("keeps the brand out of the component and in the dictionary", () => {
-    expect(render()).toContain("Bitácora");
+    expect(render()).toContain(`<h1>${es.brand}</h1>`);
   });
 });

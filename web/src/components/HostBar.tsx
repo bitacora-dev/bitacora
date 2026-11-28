@@ -129,11 +129,22 @@ export default function HostBar({
   );
 }
 
+// freshnessPulseKey is the dot's React key, and therefore the exact rule for
+// when the dot beats: React remounts an element whose key changed, and the
+// remount is what restarts the one-shot animation.
+//
+// Keying it on the newest sample instant is what makes the beat mean "a
+// sample landed". A key that changed on every render — a poll counter, the
+// hub's `generated_at`, `Date.now()` — would beat forever on an open page,
+// including over a host that stopped reporting an hour ago. So: same newest
+// sample, same key, no beat. A sample that has never arrived gets a constant
+// key of its own, so the idle dot does not animate either.
+export function freshnessPulseKey(sampleAt: string | null): string {
+  return sampleAt ?? "none";
+}
+
 // Owns its own one-second tick so only this line re-renders between polls,
-// the same contract CPURefreshAge follows. The dot is keyed on the sample
-// instant, which remounts it and restarts its one-shot animation: it beats
-// once per arriving sample rather than looping forever, so motion means a
-// sample actually landed instead of only meaning the page is open.
+// the same contract CPURefreshAge follows.
 export function HostFreshness({ sampleAt }: { sampleAt: string | null }) {
   const { t, intlTag } = useTranslation();
   const [now, setNow] = useState(() => Date.now());
@@ -153,7 +164,7 @@ export function HostFreshness({ sampleAt }: { sampleAt: string | null }) {
           beat: an idle dot keeps the line's shape without asserting liveness
           the page has never observed. */}
       <span
-        key={sampleAt ?? "none"}
+        key={freshnessPulseKey(sampleAt)}
         className={sampleAt === null ? "host-bar-pulse host-bar-pulse--idle" : "host-bar-pulse"}
         aria-hidden="true"
       />

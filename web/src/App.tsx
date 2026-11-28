@@ -19,6 +19,8 @@ import PowerPanel from "./components/PowerPanel";
 import AccessTunnelsPanel from "./components/AccessTunnelsPanel";
 import SharesPanel from "./components/SharesPanel";
 import ContainerPanel from "./components/ContainerPanel";
+import { newestSampleAt } from "./overview";
+import { startPolling } from "./polling";
 import { formatBytes } from "./bytes";
 import { useTranslation } from "./i18n";
 import LoginPanel from "./components/LoginPanel";
@@ -69,25 +71,6 @@ const formatRatio = (v: number, locale: string) =>
 
 function latest(points: SeriesPoint[]): SeriesPoint | null {
   return points.length > 0 ? points[points.length - 1] : null;
-}
-
-// generated_at belongs to the hub response, not to an observation from the
-// agent. Liveness must age a real point so a responsive hub cannot make a
-// silent host look fresh.
-function newestSampleAt(summary: Summary | null): string | null {
-  if (!summary) return null;
-  const series = [
-    summary.cpu,
-    summary.memory,
-    summary.memory_used_bytes,
-    summary.network_rx_bytes_per_second,
-    summary.network_tx_bytes_per_second,
-    ...summary.cpu_cores.map((entry) => entry.points),
-    ...summary.temperatures.map((entry) => entry.points),
-    ...summary.containers.flatMap((entry) => [entry.cpu_cores_used, entry.memory_bytes]),
-  ];
-  const timestamps = series.flatMap((points) => points.map((point) => point.ts)).filter((timestamp) => Number.isFinite(new Date(timestamp).getTime()));
-  return timestamps.reduce<string | null>((newest, timestamp) => !newest || timestamp > newest ? timestamp : newest, null);
 }
 
 interface PairPanelData {
@@ -392,13 +375,21 @@ export default function App() {
     return () => { cancelled = true; };
   }, [hostID, token]);
 
+  // The host list is re-fetched on every poll, not once on mount.
+  //
+  // `last_seen_at` is the agent's own last ingest and it is what `hostStale`
+  // below ages. Read once at page load it freezes, so a perfectly healthy
+  // host grew a false "agent last seen 5 min ago" simply because the tab had
+  // been open five minutes. It rides the existing cadence — ADR-0024 forbids
+  // polling faster, and this adds no new timer.
   useEffect(() => {
     if (!token) return;
-    let cancelled = false;
-    const poll = () => fetchHosts().then((nextHosts) => { if (!cancelled) setHosts(nextHosts); }).catch(() => { if (!cancelled) setHosts([]); });
-    void poll();
-    const id = window.setInterval(poll, POLL_INTERVAL_MS);
-    return () => { cancelled = true; window.clearInterval(id); };
+    return startPolling(
+      (alive) => fetchHosts()
+        .then((nextHosts) => { if (alive()) setHosts(nextHosts); })
+        .catch(() => { if (alive()) setHosts([]); }),
+      POLL_INTERVAL_MS,
+    );
   }, [token]);
 
   const bootstrapPairing = async () => {

@@ -13,9 +13,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bitacora-dev/bitacora/internal/capabilities"
 	"github.com/bitacora-dev/bitacora/internal/collector"
+	"github.com/bitacora-dev/bitacora/internal/schema"
 )
 
 // DefaultCgroupRoot is where systemd puts container scopes on a
@@ -26,6 +28,7 @@ const DefaultCgroupRoot = "/sys/fs/cgroup/system.slice"
 type Collector struct {
 	cgroupRoot string
 	metadata   *MetadataClient // nil when no docker-socket-proxy is configured
+	hostID     string
 }
 
 // New returns a collector reading the real cgroup v2 hierarchy.
@@ -52,6 +55,9 @@ func (c *Collector) Init(ctx context.Context, cfg collector.Config, host *collec
 	if v, ok := cfg["docker_socket_proxy_url"].(string); ok && v != "" {
 		c.metadata = NewMetadataClient(v)
 	}
+	if host != nil {
+		c.hostID = host.ID
+	}
 	return nil
 }
 
@@ -68,12 +74,7 @@ func (c *Collector) Collect(ctx context.Context, sink collector.Sink) error {
 		return fmt.Errorf("listing container cgroup scopes: %w", err)
 	}
 
-	var names map[string]string
-	if c.metadata != nil {
-		// Best-effort: metadata unavailability degrades labels, it never
-		// fails the collector (ADR-0005).
-		names, _ = c.metadata.ContainerNames(ctx)
-	}
+	names := c.reportContainers(ctx, sink)
 
 	for _, id := range ids {
 		scopeDir := filepath.Join(c.cgroupRoot, "docker-"+id+".scope")
@@ -93,6 +94,102 @@ func (c *Collector) Collect(ctx context.Context, sink collector.Sink) error {
 // Close implements collector.Collector.
 func (c *Collector) Close() error { return nil }
 
+// reportContainers makes the one metadata call this collector needs and
+// uses it twice: it emits the container inventory, and it returns the
+// container ID -> name map the cgroup metrics label themselves with.
+//
+// The two were separate round trips before, which is wasteful against a
+// proxy that answers both from the same list.
+//
+// Degraded mode (ADR-0005) is the whole subtlety here, and it has two
+// genuinely different cases:
+//
+//   - No proxy configured at all. Nothing is emitted for this kind, so
+//     the hub has no snapshot and the panel says it was never told. The
+//     collector keeps emitting cgroup metrics, as it always has.
+//   - A proxy configured but unreachable or erroring. An *empty* snapshot
+//     is emitted, which — Inventory replacing its stored copy in full —
+//     erases the previous one. That is deliberate: a container that was
+//     running at the last successful poll may well have stopped since,
+//     and keeping the old snapshot would have the panel assert a state
+//     nobody confirmed. Saying nothing is the honest answer; "still
+//     running" is a guess dressed as a reading.
+//
+// Either way the panel is told "no state reported" rather than shown a
+// state, which is the only answer ADR-0012's read-only posture leaves
+// room for.
+func (c *Collector) reportContainers(ctx context.Context, sink collector.Sink) map[string]string {
+	if c.metadata == nil {
+		return nil
+	}
+
+	containers, err := c.metadata.Containers(ctx)
+	if err != nil {
+		// Still a snapshot, just an empty one — see above.
+		sink.Inventory(schema.Inventory{
+			HostID:     c.hostID,
+			Kind:       schema.InventoryDockerContainer,
+			ReportedAt: time.Now().UTC(),
+			Schema:     schema.CurrentSchemaVersion,
+		})
+		return nil
+	}
+
+	names := make(map[string]string, len(containers))
+	items := make([]schema.InventoryItem, 0, len(containers))
+	for _, container := range containers {
+		if container.Name != "" {
+			names[container.ID] = container.Name
+		}
+		items = append(items, inventoryItem(container))
+	}
+
+	sink.Inventory(schema.Inventory{
+		HostID:     c.hostID,
+		Kind:       schema.InventoryDockerContainer,
+		ReportedAt: time.Now().UTC(),
+		Schema:     schema.CurrentSchemaVersion,
+		Items:      items,
+	})
+	return names
+}
+
+// inventoryItem turns one container into its inventory entry.
+//
+// The ID is truncated to 12 characters for the same reason ADR-0006
+// forbids a full container ID as a metric label: it is the identifier
+// operators and `docker` itself use, and the other 52 characters buy
+// nothing. Every attr is omitted when absent rather than written as an
+// empty string or a zero — an attr that is not there reads as "not
+// reported" downstream, and that distinction is the whole point of this
+// change.
+func inventoryItem(container Container) schema.InventoryItem {
+	short := shortID(container.ID)
+	name := container.Name
+	if name == "" {
+		name = short
+	}
+
+	attrs := schema.Labels{}
+	if container.State != "" {
+		attrs["state"] = string(container.State)
+	}
+	if container.Health != "" {
+		attrs["health"] = string(container.Health)
+	}
+	if container.Image != "" {
+		attrs["image"] = container.Image
+	}
+	if container.Status != "" {
+		attrs["status"] = container.Status
+	}
+	if !container.CreatedAt.IsZero() {
+		attrs["created_at"] = container.CreatedAt.Format(time.RFC3339)
+	}
+
+	return schema.InventoryItem{ID: short, Name: name, Attrs: attrs}
+}
+
 // labelsFor builds the container_id/container_name label pair, truncating
 // the ID to 12 characters (ADR-0006) and falling back to the truncated ID
 // as the name when no metadata is available — schema.Metric.Validate
@@ -100,15 +197,21 @@ func (c *Collector) Close() error { return nil }
 // itself" is a defensible, technically-valid fallback for degraded mode
 // rather than omitting per-container labels entirely.
 func labelsFor(fullID string, names map[string]string) collector.Labels {
-	short := fullID
-	if len(short) > 12 {
-		short = short[:12]
-	}
+	short := shortID(fullID)
 	name := names[fullID]
 	if name == "" {
 		name = short
 	}
 	return collector.Labels{"container_id": short, "container_name": name}
+}
+
+// shortID is ADR-0006's 12-character container ID: bounded cardinality as
+// a metric label, and the identifier `docker` itself prints.
+func shortID(fullID string) string {
+	if len(fullID) > 12 {
+		return fullID[:12]
+	}
+	return fullID
 }
 
 // listContainerScopes returns the full container IDs found as

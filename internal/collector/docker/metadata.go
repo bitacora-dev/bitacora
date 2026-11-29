@@ -28,15 +28,86 @@ func NewMetadataClient(baseURL string) *MetadataClient {
 	}
 }
 
-type containerListEntry struct {
-	ID    string   `json:"Id"`
-	Names []string `json:"Names"`
+// ContainerState is the lifecycle state Docker reports for a container,
+// kept in Docker's own vocabulary rather than mapped onto a smaller set.
+// "restarting" and "dead" are different answers from "exited", and
+// collapsing them would throw away the very detail that explains why a
+// container is not serving.
+type ContainerState string
+
+// The states Docker's container list can report. Treat this as open: an
+// unknown state is passed through rather than rewritten, so a newer
+// Docker talking to an older agent degrades to "a state we have no word
+// for" instead of to a wrong one.
+const (
+	StateCreated    ContainerState = "created"
+	StateRunning    ContainerState = "running"
+	StatePaused     ContainerState = "paused"
+	StateRestarting ContainerState = "restarting"
+	StateRemoving   ContainerState = "removing"
+	StateExited     ContainerState = "exited"
+	StateDead       ContainerState = "dead"
+)
+
+// ContainerHealth is the healthcheck verdict, which only exists for an
+// image that defines a healthcheck. The empty value means "this image
+// declares no healthcheck" — not the same claim as "healthy", and it must
+// never be rendered as one.
+type ContainerHealth string
+
+// The healthcheck verdicts Docker reports.
+const (
+	HealthStarting  ContainerHealth = "starting"
+	HealthHealthy   ContainerHealth = "healthy"
+	HealthUnhealthy ContainerHealth = "unhealthy"
+)
+
+// Container is one container as the proxy's container list describes it,
+// running or not.
+//
+// Every field is "what Docker said", never a derived judgement. An empty
+// State or a zero CreatedAt is an absence — the proxy did not say — and
+// consumers have to keep treating it as one: ADR-0012's warning against
+// deriving an action from an observation applies just as much to deriving
+// a reassurance from a silence.
+type Container struct {
+	ID    string
+	Name  string
+	State ContainerState
+	// Health is "" when the image defines no healthcheck.
+	Health ContainerHealth
+	Image  string
+	// Status is Docker's own human-readable line ("Up 3 hours",
+	// "Exited (0) 2 days ago"). It is the only place the container list
+	// says how long the current state has lasted, so it travels verbatim
+	// rather than being reformatted here.
+	Status string
+	// CreatedAt is when the container was created, which is not when it
+	// was last started: a restarted container keeps its original creation
+	// instant. Docker's container list carries no start instant at all —
+	// see README.md for why one is not fetched per container.
+	CreatedAt time.Time
 }
 
-// ContainerNames returns a map of full container ID to its primary name
-// (the leading "/" Docker's API prefixes names with is stripped).
-func (m *MetadataClient) ContainerNames(ctx context.Context) (map[string]string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.BaseURL+"/containers/json", nil)
+type containerListEntry struct {
+	ID      string   `json:"Id"`
+	Names   []string `json:"Names"`
+	State   string   `json:"State"`
+	Status  string   `json:"Status"`
+	Image   string   `json:"Image"`
+	Created int64    `json:"Created"`
+}
+
+// Containers returns every container the proxy reports, including the
+// ones that are not running (`all=true`) — a stopped container is
+// precisely what the operator cannot see today, and leaving it out of the
+// request is what made it vanish from the panel.
+//
+// This stays a plain GET against a read-only proxy (ADR-0005, ADR-0012):
+// `all` filters what gets listed, it does not instruct Docker to do
+// anything.
+func (m *MetadataClient) Containers(ctx context.Context) ([]Container, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.BaseURL+"/containers/json?all=true", nil)
 	if err != nil {
 		return nil, fmt.Errorf("building request: %w", err)
 	}
@@ -56,14 +127,58 @@ func (m *MetadataClient) ContainerNames(ctx context.Context) (map[string]string,
 		return nil, fmt.Errorf("decoding response: %w", err)
 	}
 
-	names := make(map[string]string, len(entries))
+	containers := make([]Container, 0, len(entries))
 	for _, e := range entries {
-		if len(e.Names) == 0 {
+		if e.ID == "" {
 			continue
 		}
-		names[e.ID] = strings.TrimPrefix(e.Names[0], "/")
+		name := ""
+		if len(e.Names) > 0 {
+			name = strings.TrimPrefix(e.Names[0], "/")
+		}
+		var created time.Time
+		if e.Created > 0 {
+			created = time.Unix(e.Created, 0).UTC()
+		}
+		containers = append(containers, Container{
+			ID:        e.ID,
+			Name:      name,
+			State:     ContainerState(e.State),
+			Health:    healthFromStatus(e.Status),
+			Image:     e.Image,
+			Status:    e.Status,
+			CreatedAt: created,
+		})
 	}
-	return names, nil
+	return containers, nil
+}
+
+// healthFromStatus reads the healthcheck verdict Docker appends to a
+// container's status line ("Up 2 hours (healthy)").
+//
+// The container list carries no dedicated health field: this suffix is
+// the only place health surfaces, and it is the same string `docker ps`
+// prints. The alternative is one /containers/<id>/json inspection per
+// container per cycle, which ADR-0024 — where the agent is already
+// measured above its 60 MiB budget — is a standing argument against.
+//
+// Matching is on the three exact literals Docker emits rather than a
+// general parse of the parenthesis: a stopped container's
+// "Exited (0) 2 days ago" carries a parenthesis too, and reading an exit
+// code as a health verdict is exactly the invented certainty this panel
+// must not print. Anything unrecognised yields "", i.e. no healthcheck
+// reported.
+func healthFromStatus(status string) ContainerHealth {
+	switch {
+	case strings.Contains(status, "(healthy)"):
+		return HealthHealthy
+	case strings.Contains(status, "(unhealthy)"):
+		return HealthUnhealthy
+	case strings.Contains(status, "(health: starting)"):
+		return HealthStarting
+	default:
+		return ""
+	}
 }
 
 type imageListEntry struct {

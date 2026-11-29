@@ -486,3 +486,60 @@ func BenchmarkCollect(b *testing.B) {
 		}
 	}
 }
+
+// A cycle cut short part-way down the domain list must publish nothing at
+// all. This is not the same case as TestCollectRespectsCancelledContext,
+// which never reaches libvirt: here the collector has already read some
+// domains and holds a snapshot that is true as far as it goes. Shipping it
+// would still be wrong — UpsertInventory replaces the stored snapshot for
+// (host, kind) wholesale, so a half-read list reaches the panel as a
+// deletion of every domain that was not reached, not as a partial reading.
+func TestCollectDiscardsPartialSnapshotWhenCancelledMidRead(t *testing.T) {
+	daemon := newFakeDaemon(t, []fakeDomain{
+		{
+			name: "alpha",
+			uuid: uuidOf(0x10),
+			id:   1,
+			info: domainInfo{State: stateRunning, MaxMem: 1024 * 1024, Memory: 1024 * 1024, NrVirtCPU: 1, CPUTime: 1_000_000_000},
+		},
+		{
+			name: "beta",
+			uuid: uuidOf(0x40),
+			id:   2,
+			info: domainInfo{State: stateRunning, MaxMem: 1024 * 1024, Memory: 1024 * 1024, NrVirtCPU: 1, CPUTime: 2_000_000_000},
+		},
+		{
+			name: "gamma",
+			uuid: uuidOf(0x70),
+			id:   3,
+			info: domainInfo{State: stateRunning, MaxMem: 1024 * 1024, Memory: 1024 * 1024, NrVirtCPU: 1, CPUTime: 3_000_000_000},
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// Cancel once the first domain's info has been answered, so the
+	// collector's per-domain check aborts the loop with one domain in hand.
+	daemon.beforeDomainInfo = func(answered int) {
+		if answered == 1 {
+			cancel()
+		}
+	}
+
+	c := New()
+	if err := c.Init(context.Background(), collector.Config{"libvirt_socket": daemon.socket}, &collector.HostInfo{ID: "host-1"}); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+
+	sink := &recordingSink{}
+	if err := c.Collect(ctx, sink); !errors.Is(err, context.Canceled) {
+		t.Errorf("Collect error = %v, want context.Canceled", err)
+	}
+	if len(sink.inventories) != 0 {
+		t.Errorf("a cycle cut short must publish no inventory, got %+v", sink.inventories)
+	}
+	if len(sink.counters) != 0 {
+		t.Errorf("a cycle cut short must publish no counters, got %+v", sink.counters)
+	}
+}

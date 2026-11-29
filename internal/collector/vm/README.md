@@ -107,11 +107,53 @@ One domain is treated separately: if `DOMAIN_GET_INFO` fails for it — the
 routine case of a VM destroyed between the list call and the info call — it
 is skipped and the others are still reported.
 
+A **cancelled or expired cycle** is the one case that publishes *nothing*,
+not even an empty snapshot. `UpsertInventory` replaces the stored snapshot
+for `(host, kind)` wholesale, so a domain list cut short halfway would not
+arrive at the hub as "partial" — it would arrive as a deletion of every
+domain the collector had not reached yet, and the panel would drop VMs that
+are perfectly healthy. Returning the error instead leaves the previous full
+snapshot in place, and the runtime already counts the error against this
+collector. `TestCollectDiscardsPartialSnapshotWhenCancelledMidRead` pins it.
+
 An empty snapshot is not the same fact as a missing one. Without the
 `vm.libvirt` capability the runtime never registers this collector, so the
 hub has no `vm` inventory at all and the panel is not drawn. An empty
 snapshot that *did* arrive means libvirt is present, answered, and has no
 domains.
+
+## Resource cost (ADR-0024)
+
+Measured on this change's branch against its merge base, `CGO_ENABLED=0
+go build -trimpath ./cmd/bitacora-agent`:
+
+| | before | after | delta |
+|---|---|---|---|
+| `bitacora-agent` binary | 14 129 393 B | 14 187 994 B | **+58 601 B (+0.41 %)** |
+| dependencies | — | — | **none added; `go.mod` untouched** |
+
+Agent RSS, from the project's own authoritative measurement
+(`TestResourceBudget`, which reads `VmRSS` out of `/proc/<pid>/status`),
+three runs each:
+
+| | runs | mean |
+|---|---|---|
+| before | 17 424 384 / 17 211 392 / 17 231 872 B | 16.49 MiB |
+| after | 17 346 560 / 17 842 176 / 17 473 536 B | 16.74 MiB |
+
+The ~0.25 MiB difference sits inside the run-to-run spread of either column,
+so there is no RSS change this measurement can resolve — and both are far
+under ADR-0001's 60 MiB ceiling. **Read that figure for what it is:** the
+machine it was taken on has no `libvirt-sock-ro`, so the capability is not
+detected, this collector never registers, and no cycle of it ran. It bounds
+the cost of *carrying* the code, not of running it.
+
+For the cost of actually running it, `BenchmarkCollect` drives a full cycle
+against the fake daemon with 16 running domains: **~32 KB and 638
+allocations per cycle, ~0.26 ms**, all of it per-cycle garbage rather than
+retained state — the collector holds no cache between cycles and closes its
+connection at the end of each one. At the registered 30 s cadence that is
+not a figure the 60 MiB budget can notice.
 
 ## Testing
 

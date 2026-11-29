@@ -158,6 +158,18 @@ func (c *Collector) Collect(ctx context.Context, sink collector.Sink) error {
 
 	domains, _ := c.readDomains(ctx)
 
+	// A cancelled or expired cycle publishes nothing. readDomains hands
+	// back whatever it had read so far, and that is deliberately not good
+	// enough to ship: UpsertInventory replaces the stored snapshot for
+	// (host, kind) wholesale, so a snapshot cut short halfway down a host's
+	// domain list would not read as "partial" at the hub — it would delete
+	// every VM that had not been reached yet from the panel. Keeping the
+	// previous full snapshot is the honest outcome, and the runtime already
+	// counts the returned error against this collector.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	items := make([]schema.InventoryItem, 0, len(domains))
 	for _, d := range domains {
 		items = append(items, d.item())
@@ -251,10 +263,10 @@ func (c *Collector) readDomains(ctx context.Context) ([]observed, error) {
 	for _, d := range domains {
 		select {
 		case <-ctx.Done():
-			// Return what was read rather than discarding it: a partial
-			// snapshot of a host with many domains is still true about the
-			// domains it covers, and Inventory replaces wholesale, so the
-			// alternative is showing nothing at all.
+			// Stop reading and report why. What was read so far comes back
+			// with the error for the caller's benefit, but Collect does not
+			// publish it: Inventory replaces the stored snapshot wholesale,
+			// so a list cut short would erase the domains it never reached.
 			return out, ctx.Err()
 		default:
 		}

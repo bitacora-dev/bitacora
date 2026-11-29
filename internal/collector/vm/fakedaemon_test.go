@@ -47,6 +47,11 @@ type fakeDaemon struct {
 	// one thing that would let one call's numbers be attributed to another.
 	mismatchSerial bool
 
+	// beforeDomainInfo, when set, runs just before each DOMAIN_GET_INFO is
+	// answered. It lets a test interrupt the collector part-way down the
+	// domain list, which is the only way to reach the partial-read path.
+	beforeDomainInfo func(answered int)
+
 	mu    sync.Mutex
 	procs []int32
 
@@ -138,6 +143,17 @@ func (d *fakeDaemon) handle(conn net.Conn) {
 			d.writeDomainList(conn, proc, serial)
 
 		case procDomainGetInfo:
+			if d.beforeDomainInfo != nil {
+				d.mu.Lock()
+				answered := 0
+				for _, p := range d.procs {
+					if p == procDomainGetInfo {
+						answered++
+					}
+				}
+				d.mu.Unlock()
+				d.beforeDomainInfo(answered)
+			}
 			d.writeDomainInfo(conn, proc, serial, payload)
 
 		default:

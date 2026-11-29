@@ -31,3 +31,21 @@ export function startPolling(
     clearInterval(id);
   };
 }
+
+// pollInto runs one fetch of a polled value and applies it only if the effect
+// is still alive. A failed fetch changes nothing: the last good value stays on
+// screen instead of being wiped until the next success. Before the first
+// success the caller's initial value (an empty list) is that value, which is
+// the existing empty state, so an initial failure never loads forever.
+export async function pollInto<T>(
+  fetchValue: () => Promise<T>,
+  apply: (value: T) => void,
+  alive: () => boolean,
+): Promise<void> {
+  try {
+    const value = await fetchValue();
+    if (alive()) apply(value);
+  } catch {
+    // Keep the previous value.
+  }
+}

@@ -20,6 +20,7 @@ import PowerPanel from "./components/PowerPanel";
 import AccessTunnelsPanel from "./components/AccessTunnelsPanel";
 import SharesPanel from "./components/SharesPanel";
 import ContainerPanel from "./components/ContainerPanel";
+import VirtualMachinePanel from "./components/VirtualMachinePanel";
 import { newestSampleAt } from "./overview";
 import { pollInto, startPolling } from "./polling";
 import { formatBytes } from "./bytes";
@@ -104,6 +105,7 @@ export default function App() {
   const [cpuTopology, setCPUTopology] = useState<Inventory | null>(null);
   const [ups, setUPS] = useState<Inventory | null>(null);
   const [tunnels, setTunnels] = useState<Inventory | null>(null);
+  const [vms, setVMs] = useState<Inventory | null>(null);
   const [shares, setShares] = useState<Inventory | null>(null);
   const [shareUsage, setShareUsage] = useState<Inventory | null>(null);
   const [shareUsers, setShareUsers] = useState<Inventory | null>(null);
@@ -188,13 +190,18 @@ export default function App() {
     // The UPS reports every minute and the VPN helper every thirty seconds:
     // both describe the server's current state, so they poll with the rest of
     // the live dashboard rather than on the slow inventory cadence.
-    const [nextDisks, nextUpdates, nextHardwareIdentity, nextCPUTopology, nextUPS, nextTunnels] = await Promise.all([
+    const [nextDisks, nextUpdates, nextHardwareIdentity, nextCPUTopology, nextUPS, nextTunnels, nextVMs] = await Promise.all([
       fetchInventory(hostID, "disk"),
       fetchInventory(hostID, "package_update"),
       fetchInventory(hostID, "hardware_identity"),
       fetchInventory(hostID, "cpu_topology"),
       fetchInventory(hostID, "ups"),
       fetchInventory(hostID, "vpn_tunnel"),
+      // VMs poll with the live dashboard, not on the slow inventory
+      // cadence: the panel pairs this snapshot with the CPU rate in
+      // summary.vms, and a stale state next to a live percentage would
+      // show a VM as shut off while it is visibly burning CPU.
+      fetchInventory(hostID, "vm"),
     ]);
     setDisks(nextDisks);
     setUpdates(nextUpdates);
@@ -202,6 +209,7 @@ export default function App() {
     setCPUTopology(nextCPUTopology);
     setUPS(nextUPS);
     setTunnels(nextTunnels);
+    setVMs(nextVMs);
     return nextUpdates;
   }, [hostID]);
 
@@ -615,6 +623,12 @@ export default function App() {
 
             <section className="overview-column" aria-label={t.columnServicesLabel}>
               <ContainerPanel containers={summary.containers ?? []} formatBytes={bytes} />
+              {/* "What is this host running" is the services column's
+                  question, and a VM is the heavier half of the answer, so
+                  the panel sits directly under the containers it is
+                  comparable to. It renders nothing on a host without
+                  libvirt. */}
+              <VirtualMachinePanel inventory={vms} vms={summary.vms ?? []} formatBytes={bytes} />
               <PackageUpdatePanel key={hostID} hostID={hostID} inventory={updates} secondFactorAvailable={secondFactorAvailable} onRefreshInventory={refreshInventories} />
               <SharesPanel shares={shares} usage={shareUsage} users={shareUsers} />
               <PublicSurfacePanel surface={summary.public_surface} windowMinutes={Math.round(summary.window_secs / 60)} compact />

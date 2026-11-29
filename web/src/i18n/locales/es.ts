@@ -126,6 +126,31 @@ export const es: Dictionary = {
   containersStopped: "Ya no reporta",
   containersCPUReading: (container, cores) => `${container}: ${cores} núcleos en uso`,
   containersMemoryReading: (container, memory) => `${container}: ${memory} de memoria`,
+  vmTitle: "Máquinas virtuales",
+  vmSubtitle: "Estado y asignación declarada por dominio, leídos del socket de solo lectura de libvirt.",
+  vmEmpty: "libvirt está en marcha en este servidor pero no tiene ningún dominio definido.",
+  vmRunningCount: (count) => (count === 1 ? "1 en marcha" : `${count} en marcha`),
+  vmNotRunningCount: (count) => (count === 1 ? "1 detenida" : `${count} detenidas`),
+  vmColumnName: "Máquina",
+  vmColumnVCPU: "vCPU",
+  vmColumnMemory: "Memoria",
+  vmColumnCPU: "CPU",
+  vmState: (state) => {
+    switch (state) {
+      case "running": return "En marcha";
+      case "blocked": return "En marcha (esperando E/S)";
+      case "paused": return "En pausa";
+      case "shutdown": return "Apagándose";
+      case "shutoff": return "Apagada";
+      case "crashed": return "Caída";
+      case "pmsuspended": return "Suspendida por el huésped";
+      case "nostate": return "Estado desconocido";
+      default: return `Estado no reconocido (${state})`;
+    }
+  },
+  vmVCPUCount: (count) => (count === 1 ? "1 vCPU" : `${count} vCPU`),
+  vmMemoryMax: (memory) => `de ${memory} máx.`,
+  vmCPUReading: (name, percent) => `${name}: ${percent} de sus vCPU asignadas`,
   motherboardTitle: "Placa base",
   motherboardLabel: "Fabricante y modelo",
   motherboardVersionLabel: "Versión de la placa",

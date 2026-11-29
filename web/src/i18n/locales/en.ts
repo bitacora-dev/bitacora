@@ -1,5 +1,24 @@
 import type { Dictionary } from "../types";
 
+// Docker's state and health vocabulary. A word missing from these tables
+// is printed as Docker sent it (see containersStateLabel): a state this
+// build has not seen is still information.
+const CONTAINER_STATES_EN: Record<string, string> = {
+  created: "Created",
+  running: "Running",
+  paused: "Paused",
+  restarting: "Restarting",
+  removing: "Removing",
+  exited: "Stopped",
+  dead: "Dead",
+};
+
+const CONTAINER_HEALTH_EN: Record<string, string> = {
+  starting: "Health starting",
+  healthy: "Healthy",
+  unhealthy: "Unhealthy",
+};
+
 export const en: Dictionary = {
   brand: "Bitácora",
   signInHeading: "Sign in to Bitácora",
@@ -126,6 +145,13 @@ export const en: Dictionary = {
   containersStopped: "No longer reporting",
   containersCPUReading: (container, cores) => `${container}: ${cores} cores in use`,
   containersMemoryReading: (container, memory) => `${container}: ${memory} of memory`,
+  containersPausedCount: (count) => `${count} paused`,
+  containersStateLabel: (state) => CONTAINER_STATES_EN[state] ?? state,
+  containersStateUnreported: "No state reported",
+  containersStateUnavailable: "Per-container state comes from docker-socket-proxy. Without it there is no way to know which containers are stopped, and this panel does not assume: it shows only the ones reporting resources.",
+  containersStateReading: (container, state) => `${container}: ${state}`,
+  containersHealthLabel: (health) => CONTAINER_HEALTH_EN[health] ?? health,
+  containersStoppedReading: "stopped",
   motherboardTitle: "Motherboard",
   motherboardLabel: "Manufacturer and model",
   motherboardVersionLabel: "Board version",

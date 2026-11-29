@@ -1,6 +1,7 @@
 import { useState } from "react";
-import type { ContainerSeries, SeriesPoint } from "../api";
+import type { ContainerHealth, ContainerSeries, ContainerState, Inventory, SeriesPoint } from "../api";
 import { useTranslation } from "../i18n";
+import type { Dictionary } from "../i18n/types";
 import { useNarrowViewport } from "../narrowViewport";
 
 const CONTAINER_PANEL_PREFERENCES_KEY = "bitacora_container_panel_preferences";
@@ -26,6 +27,72 @@ export function defaultContainerPanelPreferences(narrow: boolean): ContainerPane
   return { expanded: !narrow };
 }
 
+// ContainerLiveness is what the panel actually needs to decide: is this
+// container serving, held, finished, or did nobody say?
+//
+// "unreported" is the one that must not be collapsed into the others. It
+// is the state of a host with no docker-socket-proxy deployed (ADR-0005's
+// documented degraded mode) and of a container the proxy did not mention,
+// and in both cases the honest answer is silence. Folding it into
+// "running" would be the panel reassuring an operator on no evidence;
+// folding it into "stopped" would raise an alarm on just as little.
+export type ContainerLiveness = "running" | "paused" | "stopped" | "unreported";
+
+// ContainerStateReport is one container's entry in the "docker_container"
+// inventory. Every field is null when the agent did not report it — an
+// image with no healthcheck has no health, and that is not "healthy".
+export interface ContainerStateReport {
+  state: ContainerState | null;
+  health: ContainerHealth | null;
+  image: string | null;
+  // Docker's own status line ("Up 3 hours", "Exited (0) 2 days ago").
+  status: string | null;
+  createdAt: string | null;
+}
+
+const RUNNING_STATES = new Set<string>(["running", "restarting"]);
+const STOPPED_STATES = new Set<string>(["created", "exited", "dead", "removing"]);
+
+// livenessOf classifies Docker's state word. A state this build does not
+// know is deliberately NOT guessed at: it is still printed verbatim in the
+// cell, but it is counted as unreported, because "removing" and "running"
+// are opposite answers and picking the wrong default is worse than
+// admitting the word is new.
+export function livenessOf(state: ContainerState | null): ContainerLiveness {
+  if (state === null || state === "") return "unreported";
+  if (RUNNING_STATES.has(state)) return "running";
+  if (state === "paused") return "paused";
+  if (STOPPED_STATES.has(state)) return "stopped";
+  return "unreported";
+}
+
+function attr(attrs: Record<string, string> | undefined, key: string): string | null {
+  const value = attrs?.[key];
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
+}
+
+// readContainerStates indexes the inventory by the same 12-character
+// container id the metrics are labelled with (ADR-0006), which is what
+// lets a series and a state be recognised as the same container.
+//
+// A null inventory is "the hub has no snapshot": no proxy deployed, or a
+// proxy that could not be reached. It yields an empty map, and an empty
+// map is what makes the panel say nothing rather than guess.
+export function readContainerStates(inventory: Inventory | null): Map<string, ContainerStateReport> {
+  const states = new Map<string, ContainerStateReport>();
+  for (const item of inventory?.items ?? []) {
+    if (!item.id) continue;
+    states.set(item.id, {
+      state: attr(item.attrs, "state"),
+      health: attr(item.attrs, "health"),
+      image: attr(item.attrs, "image"),
+      status: attr(item.attrs, "status"),
+      createdAt: attr(item.attrs, "created_at"),
+    });
+  }
+  return states;
+}
+
 // ContainerSnapshot is one container's current state: the latest point of each
 // of its own series, plus whether it is still reporting.
 //
@@ -36,7 +103,13 @@ export interface ContainerSnapshot {
   cpuCoresUsed: number | null;
   memoryBytes: number | null;
   lastSeen: string | null;
+  // active is a fact about telemetry, not about Docker: this container
+  // had a sample in the most recent collection cycle. It drives the
+  // totals, because that is the resource usage actually being observed.
   active: boolean;
+  // report is what the proxy said, or null when it said nothing.
+  report: ContainerStateReport | null;
+  liveness: ContainerLiveness;
 }
 
 export interface ContainerOverview {
@@ -46,6 +119,14 @@ export interface ContainerOverview {
   totalMemoryBytes: number | null;
   cpuMeterCeiling: number;
   memoryMeterCeiling: number;
+  // stateReported is false when not one container came with a state, i.e.
+  // nothing is deployed to tell us. The panel then renders exactly as it
+  // did before this existed: no dots, no state words, no claim.
+  stateReported: boolean;
+  runningCount: number;
+  pausedCount: number;
+  stoppedCount: number;
+  unreportedCount: number;
 }
 
 function latestPoint(points: SeriesPoint[]): SeriesPoint | null {
@@ -77,24 +158,49 @@ function laterInstant(left: string | null, right: string | null): string | null 
 // inside each container's own series. They are only ever added up afterwards,
 // which is the whole reason a container starting or stopping mid-window does
 // not show up as a spike.
-export function summariseContainers(containers: ContainerSeries[]): ContainerOverview {
+export function summariseContainers(containers: ContainerSeries[], states: Map<string, ContainerStateReport> = new Map()): ContainerOverview {
   const snapshots: ContainerSnapshot[] = containers.map((container) => {
     const cpu = latestPoint(container.cpu_cores_used);
     const memory = latestPoint(container.memory_bytes);
+    const report = states.get(container.container_id) ?? null;
     return {
       container,
       cpuCoresUsed: cpu?.value ?? null,
       memoryBytes: memory?.value ?? null,
       lastSeen: laterInstant(cpu?.ts ?? null, memory?.ts ?? null),
       active: false,
+      report,
+      liveness: livenessOf(report?.state ?? null),
     };
   });
+
+  // A stopped container has no cgroup scope, so it produces no series at
+  // all — which is exactly why it used to vanish from this panel instead
+  // of appearing as stopped. The inventory is the only place it exists,
+  // so rows are the union of the two sources, not just the series.
+  const seen = new Set(containers.map((container) => container.container_id));
+  for (const [id, report] of states) {
+    if (seen.has(id)) continue;
+    snapshots.push({
+      container: { container_id: id, container_name: id, cpu_cores_used: [], memory_bytes: [] },
+      cpuCoresUsed: null,
+      memoryBytes: null,
+      lastSeen: null,
+      active: false,
+      report,
+      liveness: livenessOf(report.state),
+    });
+  }
 
   const currentCycle = snapshots.reduce<string | null>((latest, snapshot) => laterInstant(latest, snapshot.lastSeen), null);
   const rows = snapshots.map((snapshot) => ({ ...snapshot, active: snapshot.lastSeen !== null && snapshot.lastSeen === currentCycle }));
 
   rows.sort((left, right) => {
-    if (left.active !== right.active) return left.active ? -1 : 1;
+    // With a reported state, the state decides the order: a running
+    // container the agent has not sampled yet still belongs above a
+    // container Docker says has exited.
+    const byLiveness = livenessRank(left) - livenessRank(right);
+    if (byLiveness !== 0) return byLiveness;
     const byLoad = (right.cpuCoresUsed ?? -1) - (left.cpuCoresUsed ?? -1);
     if (byLoad !== 0) return byLoad;
     return left.container.container_name.localeCompare(right.container.container_name);
@@ -103,6 +209,7 @@ export function summariseContainers(containers: ContainerSeries[]): ContainerOve
   const active = rows.filter((row) => row.active);
   const cpuReadings = active.map((row) => row.cpuCoresUsed).filter((value): value is number => value !== null);
   const memoryReadings = active.map((row) => row.memoryBytes).filter((value): value is number => value !== null);
+  const countOf = (liveness: ContainerLiveness) => rows.filter((row) => row.liveness === liveness).length;
 
   return {
     rows,
@@ -111,7 +218,30 @@ export function summariseContainers(containers: ContainerSeries[]): ContainerOve
     totalMemoryBytes: memoryReadings.length === 0 ? null : memoryReadings.reduce((total, value) => total + value, 0),
     cpuMeterCeiling: Math.max(CPU_METER_FLOOR_CORES, ...cpuReadings),
     memoryMeterCeiling: Math.max(0, ...memoryReadings),
+    // Every count below is derived from the same per-row liveness the
+    // cells render, so the header cannot disagree with the grid under it.
+    stateReported: rows.some((row) => row.report?.state != null),
+    runningCount: countOf("running"),
+    pausedCount: countOf("paused"),
+    stoppedCount: countOf("stopped"),
+    unreportedCount: countOf("unreported"),
   };
+}
+
+// livenessRank orders the grid: serving first, held next, finished after
+// that. Without a reported state it falls back to "is it still sending
+// samples", which is the order this panel had before states existed.
+function livenessRank(row: ContainerSnapshot): number {
+  switch (row.liveness) {
+    case "running":
+      return 0;
+    case "paused":
+      return 1;
+    case "stopped":
+      return 3;
+    default:
+      return row.active ? 0 : 2;
+  }
 }
 
 // readContainerPanelChoice returns the operator's own stored choice, or null
@@ -153,14 +283,54 @@ function meterWidth(value: number | null, ceiling: number): string {
   return `${Math.max(0, Math.min(1, value / ceiling)) * 100}%`;
 }
 
-interface Props { containers: ContainerSeries[]; formatBytes: (value: number) => string; }
+interface Props {
+  containers: ContainerSeries[];
+  formatBytes: (value: number) => string;
+  // state is the "docker_container" inventory, or null when the hub has
+  // none for this host. Null is a supported state of the world, not an
+  // error: without docker-socket-proxy the panel keeps showing resources
+  // and simply does not speak about lifecycle (ADR-0005, ADR-0012).
+  state?: Inventory | null;
+}
 
-export default function ContainerPanel({ containers, formatBytes }: Props) {
+// stoppedForHeader is the stopped count the header prints. With a
+// reported state it is Docker's answer; without one it falls back to "no
+// longer sending samples", the only thing the agent can say by itself.
+function stoppedForHeader(overview: ContainerOverview): number {
+  return overview.stateReported ? overview.stoppedCount : overview.rows.length - overview.activeCount;
+}
+
+// stateClass keeps colour as reinforcement only — the word beside the dot
+// is the answer, exactly as .tunnel-state does for VPN tunnels.
+function stateClass(liveness: ContainerLiveness): string {
+  return `container-state container-state--${liveness}`;
+}
+
+// stateText prints Docker's own word, translated when we have a word for
+// it and verbatim when we do not. An unrecognised state is still
+// information; replacing it with "unknown" would throw it away.
+function stateText(t: Dictionary, row: ContainerSnapshot): string {
+  const state = row.report?.state ?? null;
+  if (state === null) return t.containersStateUnreported;
+  return t.containersStateLabel(state);
+}
+
+// containerTitle keeps the identifiers and the detail the cell has no room
+// for — image, Docker's status line, creation instant — on hover, where
+// #2077 already put the container id.
+function containerTitle(row: ContainerSnapshot): string {
+  const parts = [row.container.container_name, row.container.container_id];
+  if (row.report?.image != null) parts.push(row.report.image);
+  if (row.report?.status != null) parts.push(row.report.status);
+  return parts.join(" · ");
+}
+
+export default function ContainerPanel({ containers, formatBytes, state = null }: Props) {
   const { t, intlTag } = useTranslation();
   const narrow = useNarrowViewport();
   const [chosen, setChosen] = useState(() => readContainerPanelChoice());
   const expanded = chosen ?? !narrow;
-  const overview = summariseContainers(containers);
+  const overview = summariseContainers(containers, readContainerStates(state));
   const cores = new Intl.NumberFormat(intlTag, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const detailsID = "container-details";
 
@@ -178,13 +348,23 @@ export default function ContainerPanel({ containers, formatBytes }: Props) {
       <div>
         <h2>{t.containersTitle}</h2>
         <p className="container-panel-note">{t.containersSubtitle}</p>
+        {/* Said once, in words, rather than left for the operator to
+            infer from cells that show no state: the panel is not claiming
+            everything is fine, it was never told. */}
+        {!overview.stateReported && overview.rows.length > 0 && <p className="container-panel-note">{t.containersStateUnavailable}</p>}
       </div>
       {/* The totals have to survive the collapsed state: a panel that hides
           both the detail and the sum answers nothing. The toggle sits with
           them so the collapsed panel stays one compact band. */}
       <div className="container-panel-totals">
-        <span className="container-panel-count">{t.containersActiveCount(overview.activeCount)}</span>
-        {overview.rows.length - overview.activeCount > 0 && <span className="container-panel-count container-panel-stopped">{t.containersStoppedCount(overview.rows.length - overview.activeCount)}</span>}
+        {/* Both counts come from overview, which derives them from the
+            same per-row liveness the cells below render, so the header
+            and the grid cannot drift apart. With no state reported they
+            fall back to "is it still sending samples", which is a fact
+            about telemetry the agent can stand behind on its own. */}
+        <span className="container-panel-count">{t.containersActiveCount(overview.stateReported ? overview.runningCount : overview.activeCount)}</span>
+        {overview.stateReported && overview.pausedCount > 0 && <span className="container-panel-count">{t.containersPausedCount(overview.pausedCount)}</span>}
+        {stoppedForHeader(overview) > 0 && <span className="container-panel-count container-panel-stopped">{t.containersStoppedCount(stoppedForHeader(overview))}</span>}
         {overview.totalCPUCoresUsed !== null && <strong>{t.containersCoresUsed(cores.format(overview.totalCPUCoresUsed))}</strong>}
         {overview.totalMemoryBytes !== null && <strong className="container-panel-memory">{t.containersMemoryUsed(formatBytes(overview.totalMemoryBytes))}</strong>}
         {overview.rows.length > 0 && <button type="button" className="cpu-details-toggle" aria-expanded={expanded} aria-controls={detailsID} onClick={toggle}>
@@ -200,24 +380,51 @@ export default function ContainerPanel({ containers, formatBytes }: Props) {
          screen beside the other two. The container id moves into the cell's
          title; it is an identifier, not something the eye scans. */
       expanded && <ul className="container-grid" id={detailsID} aria-label={t.containersTitle}>
-        {overview.rows.map((row) => <li className={`container-cell${row.active ? "" : " container-cell--stopped"}`} key={row.container.container_id}>
-          <div className="container-cell-identity">
-            <strong title={`${row.container.container_name} · ${row.container.container_id}`}>{row.container.container_name}</strong>
-            {!row.active && <small className="container-stopped-badge">{t.containersStopped}</small>}
-          </div>
+        {overview.rows.map((row) => {
+          // A container Docker calls stopped reads as stopped whatever
+          // the samples say, and one that merely went quiet keeps the
+          // older, weaker claim: it is no longer reporting.
+          const stopped = row.liveness === "stopped";
+          const dimmed = stopped || !row.active;
+          return <li className={`container-cell${dimmed ? " container-cell--stopped" : ""}`} key={row.container.container_id}>
+            <div className="container-cell-identity">
+              <strong title={containerTitle(row)}>{row.container.container_name}</strong>
+              {/* Only one badge: Docker's own word when there is one,
+                  and the telemetry observation only when there is not.
+                  Printing both would say the same thing twice in a cell
+                  three columns wide. */}
+              {overview.stateReported
+                ? <span className={stateClass(row.liveness)}>{stateText(t, row)}</span>
+                : !row.active && <small className="container-stopped-badge">{t.containersStopped}</small>}
+              {row.report?.health != null && <small className={`container-health container-health--${row.report.health}`}>{t.containersHealthLabel(row.report.health)}</small>}
+            </div>
 
-          <div className="container-cell-reading">
-            <span className="container-meter" aria-hidden="true"><span style={{ width: meterWidth(row.active ? row.cpuCoresUsed : null, overview.cpuMeterCeiling) }} /></span>
-            <strong>{row.cpuCoresUsed === null ? NO_READING : t.containersCoresUsed(cores.format(row.cpuCoresUsed))}</strong>
-            <span className="sr-only">{t.containersCPUReading(row.container.container_name, row.cpuCoresUsed === null ? t.noSamples : cores.format(row.cpuCoresUsed))}</span>
-          </div>
+            {/* A stopped container has no current CPU or memory to show,
+                and a dash in a numeric column does not say why. The word
+                replaces both readings, and the meters go with them: an
+                empty track still reads as a live measurement of zero. */}
+            {stopped ? (
+              <div className="container-cell-reading container-cell-reading--stopped">
+                <strong>{t.containersStoppedReading}</strong>
+                <span className="sr-only">{t.containersStateReading(row.container.container_name, stateText(t, row))}</span>
+              </div>
+            ) : (
+              <>
+                <div className="container-cell-reading">
+                  <span className="container-meter" aria-hidden="true"><span style={{ width: meterWidth(row.active ? row.cpuCoresUsed : null, overview.cpuMeterCeiling) }} /></span>
+                  <strong>{row.cpuCoresUsed === null ? NO_READING : t.containersCoresUsed(cores.format(row.cpuCoresUsed))}</strong>
+                  <span className="sr-only">{t.containersCPUReading(row.container.container_name, row.cpuCoresUsed === null ? t.noSamples : cores.format(row.cpuCoresUsed))}</span>
+                </div>
 
-          <div className="container-cell-reading">
-            <span className="container-meter container-meter--memory" aria-hidden="true"><span style={{ width: meterWidth(row.active ? row.memoryBytes : null, overview.memoryMeterCeiling) }} /></span>
-            <strong>{row.memoryBytes === null ? NO_READING : formatBytes(row.memoryBytes)}</strong>
-            <span className="sr-only">{t.containersMemoryReading(row.container.container_name, row.memoryBytes === null ? t.noSamples : formatBytes(row.memoryBytes))}</span>
-          </div>
-        </li>)}
+                <div className="container-cell-reading">
+                  <span className="container-meter container-meter--memory" aria-hidden="true"><span style={{ width: meterWidth(row.active ? row.memoryBytes : null, overview.memoryMeterCeiling) }} /></span>
+                  <strong>{row.memoryBytes === null ? NO_READING : formatBytes(row.memoryBytes)}</strong>
+                  <span className="sr-only">{t.containersMemoryReading(row.container.container_name, row.memoryBytes === null ? t.noSamples : formatBytes(row.memoryBytes))}</span>
+                </div>
+              </>
+            )}
+          </li>;
+        })}
       </ul>
     )}
   </article>;

@@ -859,6 +859,68 @@ body {
   color: var(--muted);
 }
 
+/* Container state, same contract as .tunnel-state: the word is the
+   answer and the dot only reinforces it. A cell three columns wide has
+   no room for a legend, so it can never be colour alone. */
+.container-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.6875rem;
+  font-weight: 650;
+}
+
+.container-state::before {
+  content: "";
+  width: 0.4rem;
+  height: 0.4rem;
+  border-radius: 999px;
+  background: currentcolor;
+}
+
+.container-state--running { color: var(--green); }
+.container-state--paused { color: var(--gold); }
+.container-state--stopped { color: var(--muted); }
+/* Nobody told us. --label is the readable small-text colour; this must
+   not borrow the green of "running" or the gold of a warning, because it
+   is neither. */
+.container-state--unreported { color: var(--label); }
+
+/* Health is a second, independent answer: a running container can be
+   unhealthy, and that is the case the operator must not miss. Gold, with
+   the word, never a bare dot. */
+.container-health {
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  padding: 0.05rem 0.4rem;
+  color: var(--muted);
+  font-size: 0.6875rem;
+}
+
+.container-health--unhealthy {
+  border-color: var(--gold);
+  color: var(--gold);
+  font-weight: 650;
+}
+
+.container-health--starting { color: var(--label); }
+
+/* A stopped container's cell carries the word where the two readings
+   were. Without the meters the row is shorter than a running one, so it
+   keeps their height and stays on the grid. */
+.container-cell-reading--stopped {
+  min-height: 2.05rem;
+  align-items: center;
+}
+
+.container-cell-reading--stopped strong {
+  min-width: 0;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 500;
+  text-align: left;
+}
+
 .container-cell-reading {
   display: flex;
   align-items: center;

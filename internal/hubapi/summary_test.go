@@ -1321,3 +1321,136 @@ func TestHandleSummary_ContainersAreScopedToTheRequestedHost(t *testing.T) {
 		t.Fatalf("expected only host-a's container, got %+v", got.Containers)
 	}
 }
+
+// vmSample builds one vm-collector sample: the collector emits the domain's
+// canonical libvirt UUID alongside its name.
+func vmSample(uuid, name string, ts time.Time, value float64) metricstore.Sample {
+	return metricstore.Sample{Labels: map[string]string{"host_id": "host-a", "vm_uuid": uuid, "vm_name": name}, Timestamp: ts, Value: value}
+}
+
+// Every domain is its own series, differentiated inside itself, for the
+// same reason containers are (ADR-0015 / #2082). Flattening them would
+// turn two VMs into one meaningless zig-zag, and differentiating the sum
+// would report a spike every time a VM is started or shut down.
+func TestHandleSummary_KeepsVMsAsSeparateSeries(t *testing.T) {
+	const builderUUID = "4dea22b3-1fa6-4d52-a36f-331ed7bbea3c"
+	const archiveUUID = "9f1c0a77-2b3d-4e55-8a01-77c2d5e4f6b8"
+
+	t0 := time.Now().Add(-2 * time.Minute).UTC()
+	t1 := t0.Add(30 * time.Second)
+	metrics := &fakeMetrics{samples: map[string][]metricstore.Sample{
+		"bitacora_vm_cpu_seconds_total": {
+			vmSample(builderUUID, "builder", t0, 100),
+			vmSample(builderUUID, "builder", t1, 160), // 60s over 30s: two full cores
+			vmSample(archiveUUID, "archive", t0, 10),
+			vmSample(archiveUUID, "archive", t1, 13), // 3s over 30s: a tenth of a core
+		},
+	}}
+	srv := &Server{Metrics: metrics, Events: &fakeEvents{}}
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/summary?host_id=host-a", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var got Summary
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decoding response: %v", err)
+	}
+	if len(got.VMs) != 2 {
+		t.Fatalf("expected one series per domain, got %+v", got.VMs)
+	}
+	archive, builder := got.VMs[0], got.VMs[1]
+	if archive.Name != "archive" || builder.Name != "builder" {
+		t.Fatalf("expected domains sorted by name, got %q and %q", archive.Name, builder.Name)
+	}
+	if archive.UUID != archiveUUID || builder.UUID != builderUUID {
+		t.Fatalf("expected each series to keep its own uuid, got %q and %q", archive.UUID, builder.UUID)
+	}
+	if len(builder.CPUCoresUsed) != 1 || builder.CPUCoresUsed[0].Value != 2 {
+		t.Fatalf("expected builder to use two cores on its own series, got %+v", builder.CPUCoresUsed)
+	}
+	if len(archive.CPUCoresUsed) != 1 || archive.CPUCoresUsed[0].Value != 0.1 {
+		t.Fatalf("expected archive to use a tenth of a core on its own series, got %+v", archive.CPUCoresUsed)
+	}
+}
+
+// A renamed domain keeps one series, because grouping is by UUID. Grouping
+// by name would split its window in two and read the split as a counter
+// reset, so the panel would lose the rate exactly when the operator renamed
+// something.
+func TestHandleSummary_GroupsVMsByUUIDAcrossRename(t *testing.T) {
+	const uuid = "4dea22b3-1fa6-4d52-a36f-331ed7bbea3c"
+	t0 := time.Now().Add(-2 * time.Minute).UTC()
+	t1 := t0.Add(30 * time.Second)
+	metrics := &fakeMetrics{samples: map[string][]metricstore.Sample{
+		"bitacora_vm_cpu_seconds_total": {
+			vmSample(uuid, "old-name", t0, 100),
+			vmSample(uuid, "new-name", t1, 115),
+		},
+	}}
+	srv := &Server{Metrics: metrics, Events: &fakeEvents{}}
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/summary?host_id=host-a", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var got Summary
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decoding response: %v", err)
+	}
+	if len(got.VMs) != 1 {
+		t.Fatalf("expected one series for one domain, got %+v", got.VMs)
+	}
+	// The newest name wins: it is display metadata, not identity.
+	if got.VMs[0].Name != "new-name" {
+		t.Fatalf("expected the newest name, got %q", got.VMs[0].Name)
+	}
+	if len(got.VMs[0].CPUCoresUsed) != 1 || got.VMs[0].CPUCoresUsed[0].Value != 0.5 {
+		t.Fatalf("expected the rename to leave the rate intact, got %+v", got.VMs[0].CPUCoresUsed)
+	}
+}
+
+// A host with no libvirt reports no series — and an empty list, never a
+// JSON null, so the panel does not have to special-case the absence.
+func TestHandleSummary_VMsEmptyWithoutLibvirt(t *testing.T) {
+	srv := &Server{Metrics: &fakeMetrics{}, Events: &fakeEvents{}}
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/summary?host_id=host-a", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"vms":[]`) {
+		t.Fatalf("expected an empty vms array, got %s", rec.Body.String())
+	}
+}
+
+// A counter that goes backwards is a VM that was restarted, not a negative
+// rate. The reset yields no point rather than a bogus one.
+func TestHandleSummary_VMCounterResetYieldsNoPoint(t *testing.T) {
+	const uuid = "4dea22b3-1fa6-4d52-a36f-331ed7bbea3c"
+	t0 := time.Now().Add(-3 * time.Minute).UTC()
+	metrics := &fakeMetrics{samples: map[string][]metricstore.Sample{
+		"bitacora_vm_cpu_seconds_total": {
+			vmSample(uuid, "builder", t0, 500),
+			vmSample(uuid, "builder", t0.Add(30*time.Second), 2), // restarted: cpuTime back near zero
+			vmSample(uuid, "builder", t0.Add(60*time.Second), 17),
+		},
+	}}
+	srv := &Server{Metrics: metrics, Events: &fakeEvents{}}
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/summary?host_id=host-a", nil))
+
+	var got Summary
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decoding response: %v", err)
+	}
+	if len(got.VMs) != 1 {
+		t.Fatalf("expected one series, got %+v", got.VMs)
+	}
+	// Only the post-restart interval is a valid rate: 15s over 30s.
+	if len(got.VMs[0].CPUCoresUsed) != 1 || got.VMs[0].CPUCoresUsed[0].Value != 0.5 {
+		t.Fatalf("expected the reset to be skipped and only the valid interval kept, got %+v", got.VMs[0].CPUCoresUsed)
+	}
+}

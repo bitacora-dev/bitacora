@@ -32,10 +32,21 @@ export function diskUsage(attrs: Record<string, string>): DiskUsage | null {
   };
 }
 
-export const NEARLY_FULL_RATIO = 0.9;
+// 85 %, not 90 %. The threshold is a warning, and a warning that fires at
+// 90 % leaves a 2 TB filesystem about one large backup run from full with
+// nothing on screen having changed yet. Both the disk table's gold usage bar
+// and its spelled-out "nearly full" label read this one constant, so the
+// colour and the words can never disagree.
+export const NEARLY_FULL_RATIO = 0.85;
 
 export function isNearlyFull(usage: DiskUsage) {
   return usage.ratio >= NEARLY_FULL_RATIO;
+}
+
+// How many disks in a group have a filesystem at or past NEARLY_FULL_RATIO,
+// so a folded table can say so beside its worst health state.
+export function nearlyFullDiskCount(disks: Disk[]): number {
+  return disks.filter((disk) => disk.usage !== null && isNearlyFull(disk.usage)).length;
 }
 
 export type SmartStatus = "passed" | "failed";
@@ -222,6 +233,20 @@ export function sumUsage(disks: Disk[]): DiskUsage | null {
   }
   if (counted === 0) return null;
   return diskUsage({ capacity_bytes: String(capacity), used_bytes: String(used), available_bytes: String(Math.max(capacity - used, 0)) });
+}
+
+// worstDiskState is the state a group reports when its per-disk rows are
+// folded away on a phone: the least reassuring one present, so a collapsed
+// group can never read better than the worst disk inside it.
+//
+// `critical` outranks `unknown` because an observed failure outranks a
+// missing reading, and `unknown` outranks `ok` because "one of these never
+// reported" is not "all of these are fine". An empty group has no state.
+export function worstDiskState(disks: Disk[]): DiskState | null {
+  if (disks.length === 0) return null;
+  if (disks.some((disk) => disk.state === "critical")) return "critical";
+  if (disks.some((disk) => disk.state === "unknown")) return "unknown";
+  return "ok";
 }
 
 // groupDisks collapses the mount-level inventory into one entry per

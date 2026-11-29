@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ContainerSeries } from "../api";
-import { readContainerPanelPreferences, summariseContainers } from "./ContainerPanel";
+import { defaultContainerPanelPreferences, readContainerPanelChoice, readContainerPanelPreferences, summariseContainers } from "./ContainerPanel";
 
 function container(name: string, cpu: [string, number][], memory: [string, number][]): ContainerSeries {
   return {
@@ -130,18 +130,40 @@ describe("summariseContainers", () => {
 });
 
 describe("readContainerPanelPreferences", () => {
-  it("starts collapsed, because dozens of containers must not become a wall", () => {
+  it("starts expanded, because the dense overview must answer before a click", () => {
     const storage = { getItem: () => null } as unknown as Storage;
-    expect(readContainerPanelPreferences(storage)).toEqual({ expanded: false });
-  });
-
-  it("falls back to collapsed when stored preferences are malformed", () => {
-    const storage = { getItem: () => "not-json" } as unknown as Storage;
-    expect(readContainerPanelPreferences(storage)).toEqual({ expanded: false });
-  });
-
-  it("restores an operator's expanded choice", () => {
-    const storage = { getItem: () => JSON.stringify({ expanded: true }) } as unknown as Storage;
     expect(readContainerPanelPreferences(storage)).toEqual({ expanded: true });
+  });
+
+  it("falls back to expanded when stored preferences are malformed", () => {
+    const storage = { getItem: () => "not-json" } as unknown as Storage;
+    expect(readContainerPanelPreferences(storage)).toEqual({ expanded: true });
+  });
+
+  it("restores an operator's collapsed choice", () => {
+    const storage = { getItem: () => JSON.stringify({ expanded: false }) } as unknown as Storage;
+    expect(readContainerPanelPreferences(storage)).toEqual({ expanded: false });
+  });
+
+  // ADR-0014's consequence: on a phone the per-container breakdown is detail,
+  // and printing it by default is several screens of a page meant to be read
+  // on one. The header totals stay, so the folded panel still answers.
+  it("starts collapsed on a phone and expanded on a desktop", () => {
+    expect(defaultContainerPanelPreferences(true)).toEqual({ expanded: false });
+    expect(defaultContainerPanelPreferences(false)).toEqual({ expanded: true });
+
+    const storage = { getItem: () => null } as unknown as Storage;
+    expect(readContainerPanelPreferences(storage, true)).toEqual({ expanded: false });
+    expect(readContainerPanelPreferences(storage, false)).toEqual({ expanded: true });
+  });
+
+  // The viewport default must never be written to storage as if the operator
+  // had chosen it: one visit on a phone would then fold the desktop forever.
+  it("separates an operator's own choice from the viewport default", () => {
+    expect(readContainerPanelChoice({ getItem: () => null } as unknown as Storage)).toBeNull();
+    expect(readContainerPanelChoice({ getItem: () => "not-json" } as unknown as Storage)).toBeNull();
+    expect(readContainerPanelChoice({ getItem: () => JSON.stringify({}) } as unknown as Storage)).toBeNull();
+    expect(readContainerPanelChoice({ getItem: () => JSON.stringify({ expanded: false }) } as unknown as Storage)).toBe(false);
+    expect(readContainerPanelChoice({ getItem: () => JSON.stringify({ expanded: true }) } as unknown as Storage)).toBe(true);
   });
 });

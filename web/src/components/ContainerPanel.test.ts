@@ -185,7 +185,7 @@ const shortID = (name: string) => name.slice(0, 12).padEnd(12, "0");
 describe("readContainerStates", () => {
   it("indexes by the same short id the metrics are labelled with", () => {
     const states = readContainerStates(stateInventory([
-      [shortID("web"), { name: "web", state: "running", health: "healthy", image: "nginx:1.25", status: "Up 3 hours", created_at: T1 }],
+      [shortID("web"), { name: "web", state: "running", health: "healthy", image: "nginx:1.25", status: "Up 3 hours", started_at: T1 }],
     ]));
 
     const web = states.get(shortID("web"));
@@ -193,7 +193,7 @@ describe("readContainerStates", () => {
     expect(web?.health).toBe("healthy");
     expect(web?.image).toBe("nginx:1.25");
     expect(web?.status).toBe("Up 3 hours");
-    expect(web?.createdAt).toBe(T1);
+    expect(web?.startedAt).toBe(T1);
   });
 
   // The hub answers 404 for a kind nobody reported, which api.ts turns
@@ -208,7 +208,7 @@ describe("readContainerStates", () => {
     const web = states.get(shortID("web"));
     expect(web?.health).toBeNull();
     expect(web?.image).toBeNull();
-    expect(web?.createdAt).toBeNull();
+    expect(web?.startedAt).toBeNull();
   });
 });
 

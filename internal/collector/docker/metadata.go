@@ -6,8 +6,15 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
+
+// maxConcurrentContainerInspects bounds the extra read-only requests needed
+// to obtain State.StartedAt. A host can have many historical containers; four
+// in-flight responses keep the collector's memory and socket use bounded while
+// letting a normal inventory complete within the collector deadline.
+const maxConcurrentContainerInspects = 4
 
 // MetadataClient reads container and image metadata through
 // docker-socket-proxy — never the real Docker socket directly (ADR-0005:
@@ -66,7 +73,7 @@ const (
 // running or not.
 //
 // Every field is "what Docker said", never a derived judgement. An empty
-// State or a zero CreatedAt is an absence — the proxy did not say — and
+// State or a zero StartedAt is an absence — the proxy did not say — and
 // consumers have to keep treating it as one: ADR-0012's warning against
 // deriving an action from an observation applies just as much to deriving
 // a reassurance from a silence.
@@ -82,20 +89,26 @@ type Container struct {
 	// says how long the current state has lasted, so it travels verbatim
 	// rather than being reformatted here.
 	Status string
-	// CreatedAt is when the container was created, which is not when it
-	// was last started: a restarted container keeps its original creation
-	// instant. Docker's container list carries no start instant at all —
-	// see README.md for why one is not fetched per container.
-	CreatedAt time.Time
+	// StartedAt is Docker's State.StartedAt instant. It is absent for a
+	// container that Docker has never started or whose inspection failed.
+	StartedAt time.Time
 }
 
 type containerListEntry struct {
-	ID      string   `json:"Id"`
-	Names   []string `json:"Names"`
-	State   string   `json:"State"`
-	Status  string   `json:"Status"`
-	Image   string   `json:"Image"`
-	Created int64    `json:"Created"`
+	ID     string   `json:"Id"`
+	Names  []string `json:"Names"`
+	State  string   `json:"State"`
+	Status string   `json:"Status"`
+	Image  string   `json:"Image"`
+}
+
+type containerInspectEntry struct {
+	State struct {
+		StartedAt string `json:"StartedAt"`
+		Health    struct {
+			Status string `json:"Status"`
+		} `json:"Health"`
+	} `json:"State"`
 }
 
 // Containers returns every container the proxy reports, including the
@@ -136,31 +149,82 @@ func (m *MetadataClient) Containers(ctx context.Context) ([]Container, error) {
 		if len(e.Names) > 0 {
 			name = strings.TrimPrefix(e.Names[0], "/")
 		}
-		var created time.Time
-		if e.Created > 0 {
-			created = time.Unix(e.Created, 0).UTC()
-		}
 		containers = append(containers, Container{
-			ID:        e.ID,
-			Name:      name,
-			State:     ContainerState(e.State),
-			Health:    healthFromStatus(e.Status),
-			Image:     e.Image,
-			Status:    e.Status,
-			CreatedAt: created,
+			ID:     e.ID,
+			Name:   name,
+			State:  ContainerState(e.State),
+			Health: healthFromStatus(e.Status),
+			Image:  e.Image,
+			Status: e.Status,
 		})
 	}
+	m.enrichContainers(ctx, containers)
 	return containers, nil
+}
+
+// enrichContainers reads the per-container inspection endpoint, the only
+// Docker API response that carries State.StartedAt. It is best effort: a
+// failed inspection never turns a successful list into an empty inventory.
+// The list still provides the state, image and status line, while an absent
+// StartedAt remains explicitly absent rather than guessed.
+func (m *MetadataClient) enrichContainers(ctx context.Context, containers []Container) {
+	sem := make(chan struct{}, maxConcurrentContainerInspects)
+	var wg sync.WaitGroup
+	for i := range containers {
+		i := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+
+			inspection, err := m.inspectContainer(ctx, containers[i].ID)
+			if err != nil {
+				return
+			}
+			if inspection.State.StartedAt != "" {
+				if startedAt, err := time.Parse(time.RFC3339Nano, inspection.State.StartedAt); err == nil && !startedAt.IsZero() {
+					containers[i].StartedAt = startedAt.UTC()
+				}
+			}
+			if health := ContainerHealth(inspection.State.Health.Status); isKnownHealth(health) {
+				containers[i].Health = health
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func (m *MetadataClient) inspectContainer(ctx context.Context, id string) (containerInspectEntry, error) {
+	var inspection containerInspectEntry
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.BaseURL+"/containers/"+id+"/json", nil)
+	if err != nil {
+		return inspection, fmt.Errorf("building container inspect request: %w", err)
+	}
+	resp, err := m.HTTPClient.Do(req)
+	if err != nil {
+		return inspection, fmt.Errorf("inspecting container: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return inspection, fmt.Errorf("container inspect returned %s", resp.Status)
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&inspection); err != nil {
+		return inspection, fmt.Errorf("decoding container inspect: %w", err)
+	}
+	return inspection, nil
 }
 
 // healthFromStatus reads the healthcheck verdict Docker appends to a
 // container's status line ("Up 2 hours (healthy)").
 //
-// The container list carries no dedicated health field: this suffix is
-// the only place health surfaces, and it is the same string `docker ps`
-// prints. The alternative is one /containers/<id>/json inspection per
-// container per cycle, which ADR-0024 — where the agent is already
-// measured above its 60 MiB budget — is a standing argument against.
+// The container list carries no dedicated health field. This is a fallback
+// for an individual inspect request that fails; a successful inspect provides
+// the authoritative State.Health.Status separately.
 //
 // Matching is on the three exact literals Docker emits rather than a
 // general parse of the parenthesis: a stopped container's
@@ -179,6 +243,10 @@ func healthFromStatus(status string) ContainerHealth {
 	default:
 		return ""
 	}
+}
+
+func isKnownHealth(health ContainerHealth) bool {
+	return health == HealthStarting || health == HealthHealthy || health == HealthUnhealthy
 }
 
 type imageListEntry struct {

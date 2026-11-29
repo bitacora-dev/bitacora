@@ -34,7 +34,7 @@ name is the container's primary Docker name.
 | `health` | `starting`, `healthy` or `unhealthy`. **Absent when the image defines no healthcheck** — which is not the same as healthy. |
 | `image` | e.g. `nginx:1.25`. |
 | `status` | Docker's human-readable line: `Up 3 hours`, `Exited (0) 2 days ago`. |
-| `created_at` | RFC3339 UTC. |
+| `started_at` | Docker's `State.StartedAt`, in RFC3339 UTC. Absent when Docker has never started the container or inspection is unavailable. |
 
 Every attr is omitted when its source is absent rather than written as an
 empty string, so "not reported" stays distinguishable downstream.
@@ -44,17 +44,16 @@ container visible at all: Docker removes a stopped container's cgroup
 scope, so it produces no metrics and would otherwise simply disappear
 from the dashboard.
 
-### Why there is no `started_at`
+### Start time and inspect cost
 
-`GET /containers/json` carries no start instant — only `Created`, which
-does not change when a container restarts. The exact start instant and
-the authoritative `State.Health.Status` would need one
-`GET /containers/<id>/json` **per container per cycle**, and ADR-0024
-measures the agent already above ADR-0001's 60 MiB RSS budget. So this
-collector makes exactly one request per cycle, reports `created_at` and
-Docker's own `status` line (which carries "Up 3 hours"), and reads the
-health verdict from the suffix Docker appends to that line. A per-restart
-start instant is a deliberate omission, not an oversight.
+`GET /containers/json` carries no start instant — only `Created`, which does
+not change when a container restarts. The collector therefore follows the list
+with read-only `GET /containers/<id>/json` calls and reports
+`State.StartedAt`. At most four inspections are in flight at once, bounding
+socket and response-memory use; the collector context still bounds total
+collection time. An individual inspection failure leaves `started_at` absent
+without discarding the list's state, image or status. RSS evidence for this
+extra read path is recorded with the change as required by ADR-0024.
 
 ### Degraded mode
 

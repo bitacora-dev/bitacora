@@ -47,7 +47,7 @@ export interface ContainerStateReport {
   image: string | null;
   // Docker's own status line ("Up 3 hours", "Exited (0) 2 days ago").
   status: string | null;
-  createdAt: string | null;
+  startedAt: string | null;
 }
 
 const RUNNING_STATES = new Set<string>(["running", "restarting"]);
@@ -87,7 +87,7 @@ export function readContainerStates(inventory: Inventory | null): Map<string, Co
       health: attr(item.attrs, "health"),
       image: attr(item.attrs, "image"),
       status: attr(item.attrs, "status"),
-      createdAt: attr(item.attrs, "created_at"),
+      startedAt: attr(item.attrs, "started_at"),
     });
   }
   return states;
@@ -293,13 +293,6 @@ interface Props {
   state?: Inventory | null;
 }
 
-// stoppedForHeader is the stopped count the header prints. With a
-// reported state it is Docker's answer; without one it falls back to "no
-// longer sending samples", the only thing the agent can say by itself.
-function stoppedForHeader(overview: ContainerOverview): number {
-  return overview.stateReported ? overview.stoppedCount : overview.rows.length - overview.activeCount;
-}
-
 // stateClass keeps colour as reinforcement only — the word beside the dot
 // is the answer, exactly as .tunnel-state does for VPN tunnels.
 function stateClass(liveness: ContainerLiveness): string {
@@ -316,12 +309,13 @@ function stateText(t: Dictionary, row: ContainerSnapshot): string {
 }
 
 // containerTitle keeps the identifiers and the detail the cell has no room
-// for — image, Docker's status line, creation instant — on hover, where
+// for — image, Docker's status line, start instant — on hover, where
 // #2077 already put the container id.
 function containerTitle(row: ContainerSnapshot): string {
   const parts = [row.container.container_name, row.container.container_id];
   if (row.report?.image != null) parts.push(row.report.image);
   if (row.report?.status != null) parts.push(row.report.status);
+  if (row.report?.startedAt != null) parts.push(row.report.startedAt);
   return parts.join(" · ");
 }
 
@@ -357,14 +351,15 @@ export default function ContainerPanel({ containers, formatBytes, state = null }
           both the detail and the sum answers nothing. The toggle sits with
           them so the collapsed panel stays one compact band. */}
       <div className="container-panel-totals">
-        {/* Both counts come from overview, which derives them from the
-            same per-row liveness the cells below render, so the header
-            and the grid cannot drift apart. With no state reported they
-            fall back to "is it still sending samples", which is a fact
-            about telemetry the agent can stand behind on its own. */}
-        <span className="container-panel-count">{t.containersActiveCount(overview.stateReported ? overview.runningCount : overview.activeCount)}</span>
-        {overview.stateReported && overview.pausedCount > 0 && <span className="container-panel-count">{t.containersPausedCount(overview.pausedCount)}</span>}
-        {stoppedForHeader(overview) > 0 && <span className="container-panel-count container-panel-stopped">{t.containersStoppedCount(stoppedForHeader(overview))}</span>}
+        {/* Lifecycle counts are shown only when Docker reported lifecycle
+            state. A missing proxy makes resource telemetry possible, but it
+            cannot prove that a quiet container has stopped or that a sampled
+            one is running. */}
+        {overview.stateReported && <>
+          <span className="container-panel-count">{t.containersActiveCount(overview.runningCount)}</span>
+          {overview.pausedCount > 0 && <span className="container-panel-count">{t.containersPausedCount(overview.pausedCount)}</span>}
+          {overview.stoppedCount > 0 && <span className="container-panel-count container-panel-stopped">{t.containersStoppedCount(overview.stoppedCount)}</span>}
+        </>}
         {overview.totalCPUCoresUsed !== null && <strong>{t.containersCoresUsed(cores.format(overview.totalCPUCoresUsed))}</strong>}
         {overview.totalMemoryBytes !== null && <strong className="container-panel-memory">{t.containersMemoryUsed(formatBytes(overview.totalMemoryBytes))}</strong>}
         {overview.rows.length > 0 && <button type="button" className="cpu-details-toggle" aria-expanded={expanded} aria-controls={detailsID} onClick={toggle}>
@@ -393,9 +388,7 @@ export default function ContainerPanel({ containers, formatBytes, state = null }
                   and the telemetry observation only when there is not.
                   Printing both would say the same thing twice in a cell
                   three columns wide. */}
-              {overview.stateReported
-                ? <span className={stateClass(row.liveness)}>{stateText(t, row)}</span>
-                : !row.active && <small className="container-stopped-badge">{t.containersStopped}</small>}
+              {overview.stateReported && <span className={stateClass(row.liveness)}>{stateText(t, row)}</span>}
               {row.report?.health != null && <small className={`container-health container-health--${row.report.health}`}>{t.containersHealthLabel(row.report.health)}</small>}
             </div>
 

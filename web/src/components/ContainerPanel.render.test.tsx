@@ -119,16 +119,15 @@ describe("ContainerPanel without reported state", () => {
     expect(html).toContain(es.containersStateUnavailable);
   });
 
-  it("keeps the telemetry observation it can stand behind", () => {
+  it("does not infer lifecycle counts from telemetry", () => {
     const html = render([
       series("web"),
       { container_id: "quiet0000000", container_name: "quiet", cpu_cores_used: [{ ts: "2026-11-27T09:00:00Z", value: 1 }], memory_bytes: [] },
     ]);
 
-    // "No longer reporting" is a fact about samples, not a claim about
-    // Docker, so it survives the absence of a proxy.
-    expect(html).toContain(es.containersStopped);
-    expect(html).toContain(es.containersActiveCount(1));
+    expect(html).not.toContain(es.containersStopped);
+    expect(html).not.toContain(es.containersActiveCount(1));
+    expect(html).not.toContain(es.containersStoppedCount(1));
   });
 
   it("does not print the proxy note on a host with no containers at all", () => {

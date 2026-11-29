@@ -183,8 +183,8 @@ func inventoryItem(container Container) schema.InventoryItem {
 	if container.Status != "" {
 		attrs["status"] = container.Status
 	}
-	if !container.CreatedAt.IsZero() {
-		attrs["created_at"] = container.CreatedAt.Format(time.RFC3339)
+	if !container.StartedAt.IsZero() {
+		attrs["started_at"] = container.StartedAt.Format(time.RFC3339)
 	}
 
 	return schema.InventoryItem{ID: short, Name: name, Attrs: attrs}

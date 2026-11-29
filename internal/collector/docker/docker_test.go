@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/bitacora-dev/bitacora/internal/collector"
@@ -185,11 +186,8 @@ func TestCollector_RespectsContextCancellation(t *testing.T) {
 // through the metadata list.
 const containerStopped = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 
-// dockerAPI replays a recorded /containers/json?all=true response, the one
-// read-only call this collector makes (ADR-0005, ADR-0012). It fails the
-// test if the request is not that exact GET, so a future change that
-// starts inspecting containers one by one, or that drops all=true and
-// loses the stopped ones again, is caught here rather than in production.
+// dockerAPI replays the read-only list and inspect responses the collector
+// needs. It fails any mutation or unexpected endpoint, preserving ADR-0012.
 func dockerAPI(t *testing.T, entries []containerListEntry) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -198,15 +196,25 @@ func dockerAPI(t *testing.T, entries []containerListEntry) *httptest.Server {
 			http.Error(w, "read-only", http.StatusMethodNotAllowed)
 			return
 		}
-		if r.URL.Path != "/containers/json" {
-			t.Errorf("unexpected proxy endpoint %q: this collector reads the container list and nothing else", r.URL.Path)
-			http.NotFound(w, r)
+		if r.URL.Path == "/containers/json" {
+			if r.URL.Query().Get("all") != "true" {
+				t.Errorf("the container list must be requested with all=true, or stopped containers are invisible; got %q", r.URL.RawQuery)
+			}
+			_ = json.NewEncoder(w).Encode(entries)
 			return
 		}
-		if r.URL.Query().Get("all") != "true" {
-			t.Errorf("the container list must be requested with all=true, or stopped containers are invisible; got %q", r.URL.RawQuery)
+		for _, entry := range entries {
+			if r.URL.Path == "/containers/"+entry.ID+"/json" {
+				_, _ = w.Write([]byte(`{"State":{"StartedAt":"2025-11-24T16:30:00Z"}}`))
+				return
+			}
 		}
-		_ = json.NewEncoder(w).Encode(entries)
+		if strings.HasPrefix(r.URL.Path, "/containers/") {
+			t.Errorf("unexpected container inspection endpoint %q", r.URL.Path)
+		} else {
+			t.Errorf("unexpected proxy endpoint %q", r.URL.Path)
+		}
+		http.NotFound(w, r)
 	}))
 }
 
@@ -262,9 +270,9 @@ func itemByName(t *testing.T, inv collector.Inventory, name string) schema.Inven
 // The four states the panel has to tell apart, from one recorded response.
 func TestCollector_ReportsEveryContainerStateFromTheMetadataList(t *testing.T) {
 	server := dockerAPI(t, []containerListEntry{
-		{ID: containerA, Names: []string{"/web"}, State: "running", Status: "Up 3 hours (healthy)", Image: "nginx:1.25", Created: 1764000000},
-		{ID: containerB, Names: []string{"/db"}, State: "paused", Status: "Up 2 days (Paused)", Image: "postgres:16", Created: 1763000000},
-		{ID: containerStopped, Names: []string{"/backup"}, State: "exited", Status: "Exited (0) 2 days ago", Image: "restic:0.17", Created: 1762000000},
+		{ID: containerA, Names: []string{"/web"}, State: "running", Status: "Up 3 hours (healthy)", Image: "nginx:1.25"},
+		{ID: containerB, Names: []string{"/db"}, State: "paused", Status: "Up 2 days (Paused)", Image: "postgres:16"},
+		{ID: containerStopped, Names: []string{"/backup"}, State: "exited", Status: "Exited (0) 2 days ago", Image: "restic:0.17"},
 	})
 	defer server.Close()
 
@@ -287,8 +295,8 @@ func TestCollector_ReportsEveryContainerStateFromTheMetadataList(t *testing.T) {
 	if web.ID != containerA[:12] {
 		t.Fatalf("expected the 12-char id ADR-0006 asks for, got %q", web.ID)
 	}
-	if web.Attrs["created_at"] != "2025-11-24T16:00:00Z" {
-		t.Fatalf("expected the creation instant in UTC RFC3339, got %q", web.Attrs["created_at"])
+	if web.Attrs["started_at"] != "2025-11-24T16:30:00Z" {
+		t.Fatalf("expected Docker's actual start instant in UTC RFC3339, got %q", web.Attrs["started_at"])
 	}
 
 	db := itemByName(t, inv, "db")

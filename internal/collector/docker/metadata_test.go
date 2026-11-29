@@ -79,15 +79,31 @@ func TestHealthFromStatus(t *testing.T) {
 	}
 }
 
-func TestMetadataClient_Containers_AsksForStoppedContainersToo(t *testing.T) {
+func TestMetadataClient_Containers_AsksForStoppedContainersAndReadsTheirStartTimes(t *testing.T) {
 	var gotQuery, gotMethod string
+	inspected := make(chan string, 2)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotQuery, gotMethod = r.URL.RawQuery, r.Method
-		_ = json.NewEncoder(w).Encode([]containerListEntry{
-			{ID: "aaaaaaaaaaaaaaaaaaaa", Names: []string{"/web", "/web-alias"}, State: "running", Status: "Up 1 hour", Image: "nginx:1.25", Created: 1764000000},
-			{ID: "bbbbbbbbbbbbbbbbbbbb", Names: []string{"/old"}, State: "exited", Status: "Exited (0) 3 days ago"},
-			{ID: "", Names: []string{"/nameless"}, State: "running"}, // no id: unusable, dropped
-		})
+		switch r.URL.Path {
+		case "/containers/json":
+			gotQuery, gotMethod = r.URL.RawQuery, r.Method
+			_ = json.NewEncoder(w).Encode([]containerListEntry{
+				{ID: "aaaaaaaaaaaaaaaaaaaa", Names: []string{"/web", "/web-alias"}, State: "running", Status: "Up 1 hour", Image: "nginx:1.25"},
+				{ID: "bbbbbbbbbbbbbbbbbbbb", Names: []string{"/old"}, State: "exited", Status: "Exited (0) 3 days ago"},
+				{ID: "", Names: []string{"/nameless"}, State: "running"}, // no id: unusable, dropped
+			})
+		case "/containers/aaaaaaaaaaaaaaaaaaaa/json":
+			if r.Method == http.MethodGet {
+				inspected <- "web"
+			}
+			_, _ = w.Write([]byte(`{"State":{"StartedAt":"2025-11-24T16:30:00.123456789Z","Health":{"Status":"healthy"}}}`))
+		case "/containers/bbbbbbbbbbbbbbbbbbbb/json":
+			if r.Method == http.MethodGet {
+				inspected <- "old"
+			}
+			_, _ = w.Write([]byte(`{"State":{"StartedAt":"2025-11-21T12:00:00Z"}}`))
+		default:
+			http.NotFound(w, r)
+		}
 	}))
 	defer server.Close()
 
@@ -114,15 +130,21 @@ func TestMetadataClient_Containers_AsksForStoppedContainersToo(t *testing.T) {
 	if containers[0].State != StateRunning || containers[0].Image != "nginx:1.25" {
 		t.Fatalf("unexpected first container: %+v", containers[0])
 	}
-	if containers[0].CreatedAt.IsZero() || containers[0].CreatedAt.Location() != time.UTC {
-		t.Fatalf("expected a UTC creation instant, got %v", containers[0].CreatedAt)
+	if got := containers[0].StartedAt; !got.Equal(time.Date(2025, 11, 24, 16, 30, 0, 123456789, time.UTC)) {
+		t.Fatalf("expected the actual UTC start instant, got %v", got)
 	}
 	if containers[1].State != StateExited {
 		t.Fatalf("expected the stopped container reported as exited, got %+v", containers[1])
 	}
-	// Created absent from the response is an absence, not 1970.
-	if !containers[1].CreatedAt.IsZero() {
-		t.Fatalf("expected no creation instant when Docker reported none, got %v", containers[1].CreatedAt)
+	gotInspections := map[string]bool{}
+	for range 2 {
+		gotInspections[<-inspected] = true
+	}
+	if !gotInspections["web"] || !gotInspections["old"] {
+		t.Fatalf("each listed container must be inspected with a read-only GET, got %+v", gotInspections)
+	}
+	if containers[0].Health != HealthHealthy {
+		t.Fatalf("expected inspect health to be emitted, got %q", containers[0].Health)
 	}
 }
 

@@ -3,7 +3,7 @@ import QRCode from "qrcode";
 import { claimPairing, fetchActionAvailability, fetchEventHistory, fetchHosts, fetchInventory, fetchLogHistory, fetchSummary, getDeviceToken, hasInstant, setDeviceToken, startPairing, type BitacoraEvent, type Host, type Inventory, type LogEntry, type SeriesPoint, type Summary } from "./api";
 import { LOG_PAGE_SIZE, logRefPageOffset, logRefRange, type LogRefTarget } from "./logrefs";
 import TimeSeriesChart from "./components/TimeSeriesChart";
-import EventsList from "./components/EventsList";
+import EventsList, { FoldedEventsList } from "./components/EventsList";
 import LogsList from "./components/LogsList";
 import AddServerPanel from "./components/AddServerPanel";
 import DiskArrayPanel from "./components/DiskArrayPanel";
@@ -21,7 +21,7 @@ import AccessTunnelsPanel from "./components/AccessTunnelsPanel";
 import SharesPanel from "./components/SharesPanel";
 import ContainerPanel from "./components/ContainerPanel";
 import { newestSampleAt } from "./overview";
-import { startPolling } from "./polling";
+import { pollInto, startPolling } from "./polling";
 import { formatBytes } from "./bytes";
 import { useTranslation } from "./i18n";
 import LoginPanel from "./components/LoginPanel";
@@ -72,14 +72,6 @@ const formatRatio = (v: number, locale: string) =>
 
 function latest(points: SeriesPoint[]): SeriesPoint | null {
   return points.length > 0 ? points[points.length - 1] : null;
-}
-
-// The severity of the most recent event, so a folded list still reports the
-// worst thing an operator would have seen at the top of it. An empty list
-// never reaches the disclosure, so "info" is only ever a type-level floor.
-export function newestEventSeverity(events: BitacoraEvent[]): BitacoraEvent["severity"] {
-  const newest = events.reduce<BitacoraEvent | null>((best, event) => !best || event.ts > best.ts ? event : best, null);
-  return newest?.severity ?? "info";
 }
 
 interface PairPanelData {
@@ -394,9 +386,7 @@ export default function App() {
   useEffect(() => {
     if (!token) return;
     return startPolling(
-      (alive) => fetchHosts()
-        .then((nextHosts) => { if (alive()) setHosts(nextHosts); })
-        .catch(() => { if (alive()) setHosts([]); }),
+      (alive) => pollInto(fetchHosts, setHosts, alive),
       POLL_INTERVAL_MS,
     );
   }, [token]);
@@ -661,16 +651,11 @@ export default function App() {
                 {/* The event list is the page's longest block and it is
                     history, not current state: everything it says about now
                     is already in the panels above. On a phone it folds, with
-                    the count and the newest severity stated in words in the
-                    summary line, so a closed list still says whether the
-                    most recent thing to happen was an error. "Ver todos"
+                    the count and the number of errors and warnings stated in
+                    words in the summary line, so a closed list still says
+                    whether anything in it went wrong. "Ver todos"
                     stays outside the disclosure. */}
-                <NarrowCollapse
-                  className="events-list-collapse"
-                  summary={t.narrowEventsListSummary(summary.events.length, t.severity[newestEventSeverity(summary.events)])}
-                >
-                  <EventsList key={summary.host_id} events={summary.events} maxRows={OVERVIEW_EVENT_ROWS} highlightNew onShowLogs={(event, target) => showReferencedLogs(event.title, target)} />
-                </NarrowCollapse>
+                <FoldedEventsList key={summary.host_id} events={summary.events} maxRows={OVERVIEW_EVENT_ROWS} highlightNew onShowLogs={(event, target) => showReferencedLogs(event.title, target)} />
               </article>
             </section>
           </div>

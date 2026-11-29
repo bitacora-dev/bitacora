@@ -3,6 +3,8 @@ import { hasInstant, type BitacoraEvent } from "../api";
 import { groupByDay } from "../dayGroups";
 import { eventLogTarget, logEntryID, type LogRefTarget } from "../logrefs";
 import { useTranslation } from "../i18n";
+import { summariseEventSeverities } from "../overview";
+import NarrowCollapse from "./NarrowCollapse";
 import RowInstant, { DayHeading } from "./RowInstant";
 
 // Every severity here clears 4.5:1 on --panel. neutral-500 measured 3.93:1,
@@ -184,5 +186,21 @@ export default function EventsList({ events, emptyHeading, emptyBody, onShowLogs
         </section>
       ))}
     </div>
+  );
+}
+
+// The overview's event list. It is history, so on a phone it folds behind a
+// line stating the count and how many of the listed events are errors or
+// warnings: a closed list must say whether anything in it went wrong, not only
+// how the newest row ended. An empty list has nothing to fold and renders the
+// same empty state as the desktop.
+export function FoldedEventsList(props: Props) {
+  const { t } = useTranslation();
+  if (props.events.length === 0) return <EventsList {...props} />;
+  const { count, errors, warnings } = summariseEventSeverities(props.events, props.maxRows);
+  return (
+    <NarrowCollapse className="events-list-collapse" summary={t.narrowEventsListSummary(count, errors, warnings)}>
+      <EventsList {...props} />
+    </NarrowCollapse>
   );
 }

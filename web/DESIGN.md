@@ -122,6 +122,10 @@ Three rules hold for every one of them:
   Atención requerida", not "Ver discos". A folded block that only labels
   itself has made the page answer less. A summary may never read better than
   the worst thing inside it: the disk table's uses `worstDiskState`.
+  A folded summary must state the worst state it hides, as counts and not
+  only the newest item's state: jobs count runs that did not succeed, events
+  count errors and warnings, disks add how many are nearly full. A list with
+  nothing in it is not folded.
 - Above `760px` nothing is wrapped at all — the component renders its
   children directly. The three columns have the room, and a disclosure the
   operator has to open on a desktop would undo the dense layout.

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { InventoryItem } from "./api";
-import { diskUsage, groupDisks, isNearlyFull, STANDALONE_GROUP, sumUsage, worstDiskState } from "./disks";
+import { diskUsage, groupDisks, isNearlyFull, nearlyFullDiskCount, STANDALONE_GROUP, sumUsage, worstDiskState } from "./disks";
 import type { Disk } from "./disks";
 
 function item(name: string, attrs: Record<string, string>): InventoryItem {
@@ -260,5 +260,16 @@ describe("worstDiskState", () => {
 
   it("has no state for an empty group", () => {
     expect(worstDiskState([])).toBeNull();
+  });
+});
+
+describe("nearlyFullDiskCount", () => {
+  it("counts the disks past the nearly-full threshold, so a folded table can say so", () => {
+    const [group] = groupDisks([
+      item("/a", { device: "/dev/sda1", capacity_bytes: "100", used_bytes: "90", available_bytes: "10" }),
+      item("/b", { device: "/dev/sdb1", capacity_bytes: "100", used_bytes: "10", available_bytes: "90" }),
+      item("/c", { device: "/dev/sdc1" }),
+    ]);
+    expect(nearlyFullDiskCount(group.disks)).toBe(1);
   });
 });

@@ -174,7 +174,7 @@ export default function PublicSurfacePanel({ surface, windowMinutes, compact = f
         </dl>
         {compact && (
           <details className="public-surface-details">
-            <summary>{t.inspectedValueLabel}</summary>
+            <summary>{t.publicSurfaceDetailsLabel}</summary>
             <p className="public-surface-note">{t.publicSurfaceIntro}</p>
             <TimeSeriesChart
               title={t.sshFailedLoginsTitle}

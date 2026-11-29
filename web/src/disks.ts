@@ -43,6 +43,12 @@ export function isNearlyFull(usage: DiskUsage) {
   return usage.ratio >= NEARLY_FULL_RATIO;
 }
 
+// How many disks in a group have a filesystem at or past NEARLY_FULL_RATIO,
+// so a folded table can say so beside its worst health state.
+export function nearlyFullDiskCount(disks: Disk[]): number {
+  return disks.filter((disk) => disk.usage !== null && isNearlyFull(disk.usage)).length;
+}
+
 export type SmartStatus = "passed" | "failed";
 export type ArrayHealth = "healthy" | "degraded" | "unknown";
 

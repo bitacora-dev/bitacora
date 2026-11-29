@@ -118,6 +118,7 @@ export const en: Dictionary = {
   containersSubtitle: "Per-container CPU and memory, measured from cgroup v2.",
   containersPending: "This server is not reporting containers. Either it runs none, or the agent cannot find the cgroup v2 unified hierarchy.",
   containersActiveCount: (count) => (count === 1 ? "1 container running" : `${count} containers running`),
+  containersStoppedCount: (count) => `${count} stopped`,
   containersCoresUsed: (cores) => `${cores} cores`,
   containersMemoryUsed: (memory) => `${memory} in memory`,
   containersDetailsShow: "Show per-container detail",
@@ -143,6 +144,7 @@ export const en: Dictionary = {
   windowLabel: (minutes) => `${minutes} min window`,
   currentValueLabel: "Latest sample",
   inspectedValueLabel: "Inspected sample",
+  publicSurfaceDetailsLabel: "Failed SSH logins over time and how the totals are counted",
   noSamples: "No samples yet",
   memoryOfTotal: (used, total) => `${used} of ${total}`,
   memoryAvailable: (available) => `${available} available`,
@@ -254,15 +256,23 @@ export const en: Dictionary = {
     standalone: "Standalone disks",
   })[group] ?? group,
   diskGroupSummary: (used, capacity, percentage) => `${used} used of ${capacity} (${percentage})`,
-  narrowDiskTableSummary: (count, worstState) =>
-    `${count === 1 ? "1 disk" : `${count} disks`} · ${worstState}`,
+  narrowDiskTableSummary: (count, worstState, nearlyFull) =>
+    `${count === 1 ? "1 disk" : `${count} disks`} · ${worstState}${nearlyFull > 0 ? ` · ${nearlyFull} nearly full` : ""}`,
   narrowUpdatesListSummary: (count) =>
     count === 1 ? "1 pending update, with its version" : `${count} pending updates, with their versions`,
-  narrowEventsListSummary: (count, newestSeverity) =>
-    `${count === 1 ? "1 event" : `${count} events`} · most recent: ${newestSeverity}`,
+  narrowEventsListSummary: (count, errors, warnings) =>
+    [
+      count === 1 ? "1 event" : `${count} events`,
+      ...(errors > 0 ? [errors === 1 ? "1 error" : `${errors} errors`] : []),
+      ...(warnings > 0 ? [warnings === 1 ? "1 warning" : `${warnings} warnings`] : []),
+    ].join(" · "),
   narrowMotherboardSummary: (board) => `Board and BIOS identity: ${board}`,
-  narrowJobsHistorySummary: (count, lastStatus) =>
-    `${count === 1 ? "1 earlier run" : `${count} earlier runs`} · last one: ${lastStatus}`,
+  narrowJobsHistorySummary: (count, problems, successes) =>
+    `${count === 1 ? "1 earlier run" : `${count} earlier runs`} · ${
+      problems > 0
+        ? `${problems} unsuccessful`
+        : successes === count ? (count === 1 ? "it succeeded" : "all succeeded") : `${successes} succeeded`
+    }`,
   narrowSharesListSummary: (count) =>
     count === 1 ? "1 share, with its protocol and size" : `${count} shares, with their protocol and size`,
   narrowWindowDetailSummary: "Window series with a cursor: CPU and memory used",

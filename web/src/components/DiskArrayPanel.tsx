@@ -1,7 +1,7 @@
 import type { CSSProperties } from "react";
 import type { Inventory } from "../api";
 import type { Disk, DiskGroup, DiskUsage } from "../disks";
-import { groupDisks, isNearlyFull, sumUsage, worstDiskState } from "../disks";
+import { groupDisks, isNearlyFull, nearlyFullDiskCount, sumUsage, worstDiskState } from "../disks";
 import NarrowCollapse from "./NarrowCollapse";
 import { formatBytes } from "../bytes";
 import { useTranslation } from "../i18n";
@@ -79,7 +79,7 @@ function DiskGroupTable({ group, intlTag }: { group: DiskGroup; intlTag: string 
           than the disk inside it. On a desktop nothing is wrapped. */}
       <NarrowCollapse
         className="disk-table-collapse"
-        summary={t.narrowDiskTableSummary(group.disks.length, worst === null ? t.diskValueUnknown : t.diskStateLabel[worst])}
+        summary={t.narrowDiskTableSummary(group.disks.length, worst === null ? t.diskValueUnknown : t.diskStateLabel[worst], nearlyFullDiskCount(group.disks))}
       >
       <table className="disk-table">
         <colgroup>

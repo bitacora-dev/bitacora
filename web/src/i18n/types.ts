@@ -119,6 +119,7 @@ export interface Dictionary {
   containersSubtitle: string;
   containersPending: string;
   containersActiveCount: (count: number) => string;
+  containersStoppedCount: (count: number) => string;
   containersCoresUsed: (cores: string) => string;
   containersMemoryUsed: (memory: string) => string;
   containersDetailsShow: string;
@@ -144,6 +145,7 @@ export interface Dictionary {
   windowLabel: (minutes: number) => string;
   currentValueLabel: string;
   inspectedValueLabel: string;
+  publicSurfaceDetailsLabel: string;
   noSamples: string;
   memoryOfTotal: (used: string, total: string) => string;
   memoryAvailable: (available: string) => string;
@@ -248,11 +250,11 @@ export interface Dictionary {
   // Summary lines for the disclosures the one-column layout folds detail
   // into (<=760px). Each one states, in words, the status of what it hides:
   // a closed block on a phone still answers "is this part OK?".
-  narrowDiskTableSummary: (count: number, worstState: string) => string;
+  narrowDiskTableSummary: (count: number, worstState: string, nearlyFull: number) => string;
   narrowUpdatesListSummary: (count: number) => string;
-  narrowEventsListSummary: (count: number, newestSeverity: string) => string;
+  narrowEventsListSummary: (count: number, errors: number, warnings: number) => string;
   narrowMotherboardSummary: (board: string) => string;
-  narrowJobsHistorySummary: (count: number, lastStatus: string) => string;
+  narrowJobsHistorySummary: (count: number, problems: number, successes: number) => string;
   narrowSharesListSummary: (count: number) => string;
   narrowWindowDetailSummary: string;
   narrowCoverageSummary: string;

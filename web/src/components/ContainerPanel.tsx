@@ -184,6 +184,7 @@ export default function ContainerPanel({ containers, formatBytes }: Props) {
           them so the collapsed panel stays one compact band. */}
       <div className="container-panel-totals">
         <span className="container-panel-count">{t.containersActiveCount(overview.activeCount)}</span>
+        {overview.rows.length - overview.activeCount > 0 && <span className="container-panel-count container-panel-stopped">{t.containersStoppedCount(overview.rows.length - overview.activeCount)}</span>}
         {overview.totalCPUCoresUsed !== null && <strong>{t.containersCoresUsed(cores.format(overview.totalCPUCoresUsed))}</strong>}
         {overview.totalMemoryBytes !== null && <strong className="container-panel-memory">{t.containersMemoryUsed(formatBytes(overview.totalMemoryBytes))}</strong>}
         {overview.rows.length > 0 && <button type="button" className="cpu-details-toggle" aria-expanded={expanded} aria-controls={detailsID} onClick={toggle}>

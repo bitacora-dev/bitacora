@@ -1,4 +1,4 @@
-import type { Inventory, InventoryItem, Job, SeriesPoint, Summary } from "./api";
+import type { BitacoraEvent, Inventory, InventoryItem, Job, SeriesPoint, Summary } from "./api";
 import { groupDisks, sumUsage, type DiskUsage, type SmartStatus } from "./disks";
 
 // Pure derivation of the dense overview's readouts. The constants band and
@@ -176,4 +176,30 @@ export function isRunning(job: Job): boolean {
 // still going would sink below three fast ones that finished since.
 export function splitJobs(jobs: Job[]): { running: Job[]; finished: Job[] } {
   return { running: jobs.filter(isRunning), finished: jobs.filter((job) => !isRunning(job)) };
+}
+
+// How the finished runs behind a folded history ended. `problems` is every
+// status that is not a clean success and not still going (warning, failed,
+// timeout, killed); `successes` is success only. A status outside the known
+// set counts as neither, so it can never make a fold read better than it is.
+export function summariseFinishedJobs(jobs: Job[]): { count: number; problems: number; successes: number } {
+  const problemStatuses: Job["status"][] = ["warning", "failed", "timeout", "killed"];
+  return {
+    count: jobs.length,
+    problems: jobs.filter((job) => problemStatuses.includes(job.status)).length,
+    successes: jobs.filter((job) => job.status === "success").length,
+  };
+}
+
+// The error- and warning-level events among the newest `maxRows` (the ones the
+// overview actually lists), so a folded list states the worst thing it hides
+// rather than only the severity of the newest row.
+export function summariseEventSeverities(events: BitacoraEvent[], maxRows?: number): { count: number; errors: number; warnings: number } {
+  const sorted = [...events].sort((a, b) => b.ts.localeCompare(a.ts));
+  const shown = maxRows === undefined ? sorted : sorted.slice(0, maxRows);
+  return {
+    count: shown.length,
+    errors: shown.filter((event) => event.severity === "error" || event.severity === "critical").length,
+    warnings: shown.filter((event) => event.severity === "warn").length,
+  };
 }

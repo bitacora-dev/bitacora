@@ -2,7 +2,7 @@ import { hasInstant, type Job } from "../api";
 import { groupByDay } from "../dayGroups";
 import { jobLogTarget, type LogRefTarget } from "../logrefs";
 import { useTranslation } from "../i18n";
-import { jobProgressRatio, splitJobs } from "../overview";
+import { jobProgressRatio, splitJobs, summariseFinishedJobs } from "../overview";
 import { formatBytes } from "../bytes";
 import RowInstant, { DayHeading } from "./RowInstant";
 import NarrowCollapse from "./NarrowCollapse";
@@ -80,13 +80,13 @@ export default function JobsList({ jobs, onShowLogs, maxRows }: Props) {
       )}
 
       {/* The run in progress is status and is never folded. The finished
-          runs are history: on a phone they collapse behind a line that still
-          names how the last one ended, which is the only part of that
-          history an operator reads at a glance. */}
+          runs are history: on a phone they collapse behind a line that states
+          how many of them did not succeed, so a failed run is never hidden
+          by a newer success. */}
       {shown.length > 0 && (
         <NarrowCollapse
           className="jobs-history-collapse"
-          summary={t.narrowJobsHistorySummary(shown.length, t.jobStatus[shown[0].status])}
+          summary={(({ count, problems, successes }) => t.narrowJobsHistorySummary(count, problems, successes))(summariseFinishedJobs(shown))}
         >
           <div className="event-days">
             {groupByDay(shown, jobInstant).map((day) => (

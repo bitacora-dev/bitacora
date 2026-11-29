@@ -629,7 +629,7 @@ export default function App() {
                 <JobsList jobs={summary.jobs} maxRows={OVERVIEW_JOB_ROWS} onShowLogs={(job, target) => showReferencedLogs(job.job_name, target)} />
               </article>
 
-              <DiskArrayPanel inventory={disks} />
+              <DiskArrayPanel inventory={disks} jobs={summary.jobs} />
 
               <article className="control-panel events-panel">
                 <div className="panel-title-row">

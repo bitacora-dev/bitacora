@@ -23,6 +23,18 @@ func TestRun_CollectsResultsFromEveryDevice(t *testing.T) {
 	if _, ok := result.Devices["sda"]; !ok {
 		t.Fatal("expected sda in the result")
 	}
+	if result.SpinStates["sda"] != "active" {
+		t.Fatalf("expected an active disk, got %q", result.SpinStates["sda"])
+	}
+}
+
+func TestRun_RecordsStandbyWithoutInventingSMARTFields(t *testing.T) {
+	result, errs := Run(context.Background(), func() ([]string, error) { return []string{"sda"}, nil }, func(context.Context, string) ([]byte, error) {
+		return []byte(`{"messages":[{"string":"Device is in STANDBY mode, exit(2)"}]}`), nil
+	})
+	if len(errs) != 0 || result.SpinStates["sda"] != "standby" {
+		t.Fatalf("unexpected standby result: %+v, errors=%v", result, errs)
+	}
 }
 
 func TestRun_OneFailingDeviceDoesNotBlockTheRest(t *testing.T) {

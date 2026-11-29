@@ -51,6 +51,7 @@ export function nearlyFullDiskCount(disks: Disk[]): number {
 
 export type SmartStatus = "passed" | "failed";
 export type ArrayHealth = "healthy" | "degraded" | "unknown";
+export type DiskSpinState = "active" | "standby" | "unknown";
 
 // The state behind the row's status light. `unknown` is not a failure: it
 // means no collector reported a health verdict for this device, which is
@@ -82,6 +83,7 @@ export interface Disk {
   serial: string | null;
   temperatureCelsius: number | null;
   smartStatus: SmartStatus | null;
+  spinState: DiskSpinState;
   arrayType: string | null;
   arrayLevel: string | null;
   arrayMemberCount: string | null;
@@ -108,7 +110,7 @@ export const STANDALONE_GROUP = "standalone";
 // that protect the array, then the disks that hold it, then whatever else
 // the host mounts. Any array type not listed here still groups on its own,
 // ordered after the known ones and before the standalone disks.
-const GROUP_ORDER = ["storage.snapraid:parity", "storage.snapraid:data", "storage.mdraid", "storage.unraid_array", "storage.mergerfs"];
+const GROUP_ORDER = ["storage.snapraid:parity", "storage.snapraid:data", "storage.mdraid", "storage.zfs", "storage.unraid_array", "storage.mergerfs"];
 
 function groupKey(attrs: Record<string, string>): string {
   const arrayType = attrs.array_type;
@@ -134,6 +136,10 @@ function temperature(attrs: Record<string, string>): number | null {
 
 function smartStatus(attrs: Record<string, string>): SmartStatus | null {
   return attrs.smart_status === "passed" || attrs.smart_status === "failed" ? attrs.smart_status : null;
+}
+
+function spinState(attrs: Record<string, string>): DiskSpinState {
+  return attrs.spin_state === "active" || attrs.spin_state === "standby" ? attrs.spin_state : "unknown";
 }
 
 function arrayHealth(attrs: Record<string, string>): ArrayHealth | null {
@@ -302,6 +308,7 @@ export function groupDisks(items: InventoryItem[]): DiskGroup[] {
       serial: optional(attrs.serial),
       temperatureCelsius: temperature(attrs),
       smartStatus: smartStatus(attrs),
+      spinState: spinState(attrs),
       arrayType: optional(attrs.array_type),
       arrayLevel: optional(attrs.array_level),
       arrayMemberCount: optional(attrs.array_member_count),

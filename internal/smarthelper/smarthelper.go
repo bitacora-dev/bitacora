@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // DeviceLister returns the block device names to query (e.g. "sda",
@@ -23,7 +24,8 @@ type CommandRunner func(ctx context.Context, device string) ([]byte, error)
 
 // Result is the "data" payload written into the spool entry.
 type Result struct {
-	Devices map[string]json.RawMessage `json:"devices"`
+	Devices    map[string]json.RawMessage `json:"devices"`
+	SpinStates map[string]string          `json:"spin_states,omitempty"`
 }
 
 // Run lists devices and queries each one. A failure on a single device is
@@ -35,7 +37,7 @@ func Run(ctx context.Context, list DeviceLister, run CommandRunner) (Result, []s
 		return Result{Devices: map[string]json.RawMessage{}}, []string{fmt.Sprintf("listing devices: %v", err)}
 	}
 
-	result := Result{Devices: make(map[string]json.RawMessage, len(devices))}
+	result := Result{Devices: make(map[string]json.RawMessage, len(devices)), SpinStates: make(map[string]string, len(devices))}
 	var errs []string
 
 	for _, device := range devices {
@@ -49,6 +51,14 @@ func Run(ctx context.Context, list DeviceLister, run CommandRunner) (Result, []s
 			continue
 		}
 		result.Devices[device] = json.RawMessage(out)
+		// smartctl -n standby emits a valid JSON diagnostic instead of opening
+		// a parked drive. Preserve that fact separately from SMART fields, which
+		// are intentionally absent in this response.
+		if strings.Contains(strings.ToLower(string(out)), "standby") {
+			result.SpinStates[device] = "standby"
+		} else {
+			result.SpinStates[device] = "active"
+		}
 	}
 
 	return result, errs

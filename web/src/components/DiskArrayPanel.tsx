@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import type { Inventory } from "../api";
+import type { Inventory, Job } from "../api";
 import type { Disk, DiskGroup, DiskUsage } from "../disks";
 import { groupDisks, isNearlyFull, nearlyFullDiskCount, sumUsage, worstDiskState } from "../disks";
 import NarrowCollapse from "./NarrowCollapse";
@@ -12,7 +12,7 @@ import { useTranslation } from "../i18n";
 // usage summary per group. The grouping and the totals live in ../disks so
 // they can be tested without rendering anything.
 
-export default function DiskArrayPanel({ inventory }: { inventory: Inventory | null }) {
+export default function DiskArrayPanel({ inventory, jobs = [] }: { inventory: Inventory | null; jobs?: Job[] }) {
   const { t, intlTag } = useTranslation();
   const groups = inventory ? groupDisks(inventory.items) : [];
   const devices = groups.flatMap((group) => group.disks);
@@ -33,6 +33,7 @@ export default function DiskArrayPanel({ inventory }: { inventory: Inventory | n
           <span className="inventory-count">{devices.length}</span>
         </div>}
       </div>
+      <ParityStatus inventory={inventory} jobs={jobs} />
       {!inventory ? (
         <p className="inventory-empty">{t.inventoryPending}</p>
       ) : devices.length === 0 ? (
@@ -85,6 +86,7 @@ function DiskGroupTable({ group, intlTag }: { group: DiskGroup; intlTag: string 
         <colgroup>
           <col className="disk-col-device" />
           <col className="disk-col-state" />
+          <col className="disk-col-state" />
           <col className="disk-col-temperature" />
           <col className="disk-col-smart" />
           <col className="disk-col-usage" />
@@ -93,6 +95,7 @@ function DiskGroupTable({ group, intlTag }: { group: DiskGroup; intlTag: string 
           <tr>
             <th scope="col">{t.diskTableHeading.device}</th>
             <th scope="col">{t.diskTableHeading.state}</th>
+            <th scope="col">{t.diskTableHeading.spin}</th>
             <th scope="col">{t.diskTableHeading.temperature}</th>
             <th scope="col">{t.diskTableHeading.smart}</th>
             <th scope="col">{t.diskTableHeading.usage}</th>
@@ -124,6 +127,7 @@ function DiskTableRow({ disk, intlTag }: { disk: Disk; intlTag: string }) {
         <span className={`disk-status-light disk-status-light--${disk.state}`} aria-hidden="true" />
         {t.diskStateLabel[disk.state]}
       </td>
+      <td className="disk-cell-state" data-label={t.diskTableHeading.spin}>{t.diskSpinState[disk.spinState]}</td>
       <td className="disk-cell-numeric" data-label={t.diskTableHeading.temperature}>
         {disk.temperatureCelsius === null ? t.diskValueUnknown : t.diskTemperatureValue(String(disk.temperatureCelsius))}
       </td>
@@ -133,6 +137,33 @@ function DiskTableRow({ disk, intlTag }: { disk: Disk; intlTag: string }) {
       </td>
     </tr>
   );
+}
+
+function ParityStatus({ inventory, jobs }: { inventory: Inventory | null; jobs: Job[] }) {
+  const { t, intlTag } = useTranslation();
+  const mdraid = inventory?.items.find((item) => item.attrs.array_type === "storage.mdraid" && item.attrs.parity_action);
+  if (mdraid) {
+    const action = mdraid.attrs.parity_action;
+    const progress = mdraid.attrs.parity_progress;
+    const mismatches = mdraid.attrs.parity_mismatch_count;
+    if (action !== "idle" && action !== "none") {
+      return <p className="inventory-reported">{t.parityMDRunning(action, progress || t.parityProgressUnknown)}</p>;
+    }
+    return <p className="inventory-reported">{t.parityMDLastCheck(mdraid.attrs.parity_last_action || t.diskValueUnknown, mismatches || t.diskValueUnknown)}</p>;
+  }
+  const snapraid = jobs.filter((job) => /(^|\/)snapraid(?:\s|$)/i.test(job.job_name));
+  if (snapraid.length === 0) return <p className="inventory-empty">{t.parityUnknown}</p>;
+  const latest = [...snapraid].sort((a, b) => b.started_at.localeCompare(a.started_at))[0];
+  const errors = Number(latest.stats?.errors);
+  const errorText = Number.isFinite(errors) ? t.parityErrors(String(errors)) : t.diskValueUnknown;
+  if (latest.status === "running") {
+    const done = Number(latest.stats?.files_checked);
+    const total = Number(latest.stats?.files_total);
+    const progress = Number.isFinite(done) && Number.isFinite(total) && total > 0 ? `${Math.min(100, Math.round(done / total * 100))}%` : t.parityProgressUnknown;
+    return <p className="inventory-reported">{t.parityRunning(progress)}</p>;
+  }
+  const verdict = latest.status === "success" && (!Number.isFinite(errors) || errors === 0) ? t.parityValid : t.parityNotValid;
+  return <p className="inventory-reported">{t.parityLastCheck(verdict, new Date(latest.finished_at).toLocaleString(intlTag), errorText)}</p>;
 }
 
 // One device can carry several mountpoints — a root device commonly carries

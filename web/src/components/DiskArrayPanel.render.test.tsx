@@ -40,4 +40,18 @@ describe("DiskArrayPanel", () => {
 
     expect(html).toContain('<span class="inventory-count">0</span>');
   });
+
+  it("spells out an unknown parity state instead of presenting it as valid", () => {
+    const html = renderToStaticMarkup(<LocaleProvider><DiskArrayPanel inventory={inventory([])} jobs={[]} /></LocaleProvider>);
+    expect(html).toContain("Estado de paridad desconocido");
+    expect(html).not.toContain("Paridad Válida");
+  });
+
+  it("shows supplied parity progress for a running SnapRAID job", () => {
+    const html = renderToStaticMarkup(<LocaleProvider><DiskArrayPanel inventory={inventory([])} jobs={[{
+      id: "job-1", job_name: "snapraid scrub", host_id: "host-a", started_at: "2026-10-08T10:00:00Z", finished_at: "", duration_seconds: 0,
+      status: "running", exit_code: 0, stats: { files_checked: 25, files_total: 100 }, schema: 1,
+    }]} /></LocaleProvider>);
+    expect(html).toContain("Comprobación de paridad en curso: 25%");
+  });
 });

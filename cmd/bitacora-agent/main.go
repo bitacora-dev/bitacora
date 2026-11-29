@@ -108,7 +108,14 @@ func main() {
 	}
 	defer buffer.Close()
 
-	regs, disabled := reg.Resolve(ctx, collector.Config{}, host, manifest.Available())
+	// Resolve hands one flat Config to every collector, so the keys are
+	// global by design. docker and pkgupdates both read this one: until it
+	// was passed here, every collector got an empty Config and the
+	// docker-socket-proxy path could not be reached in production at all,
+	// whatever the operator had deployed.
+	regs, disabled := reg.Resolve(ctx, collector.Config{
+		"docker_socket_proxy_url": cfg.dockerProxyURL,
+	}, host, manifest.Available())
 	if cfg.hubURL == "" {
 		logger.Printf("sending to no configured hub as %s, %d collectors enabled; telemetry will remain buffered locally", hostID, len(regs))
 	} else {
@@ -328,6 +335,12 @@ type config struct {
 	hostIDPath   string
 	actionsFile  string
 	blackboxPath string
+	// dockerProxyURL is the read-only docker-socket-proxy base URL
+	// (ADR-0005: the agent is never in the docker group). Empty means no
+	// proxy is deployed, which is a supported degraded mode, not a fault:
+	// the docker collector keeps reporting cgroup metrics and simply has
+	// no container names, state or health to report.
+	dockerProxyURL string
 }
 
 func parseConfig() (config, error) {
@@ -338,6 +351,7 @@ func parseConfig() (config, error) {
 	flag.StringVar(&cfg.hostIDPath, "host-id-path", schema.DefaultHostIDPath, "path to the persistent host ID")
 	flag.StringVar(&cfg.actionsFile, "actions-file", os.Getenv("BITACORA_ACTIONS_FILE"), "path to local package action allowlist")
 	flag.StringVar(&cfg.blackboxPath, "blackbox-path", DefaultBlackboxPath, "path to the persistent blackbox recorder")
+	flag.StringVar(&cfg.dockerProxyURL, "docker-socket-proxy-url", os.Getenv("BITACORA_DOCKER_SOCKET_PROXY_URL"), "read-only docker-socket-proxy base URL, e.g. http://127.0.0.1:2375")
 	flag.Parse()
 
 	token, err := readToken(cfg.tokenFile, os.Getenv("BITACORA_TOKEN"))

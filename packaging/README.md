@@ -54,7 +54,12 @@ Then install and start the service:
    host reachable from the internet, also uncomment
    `BITACORA_PUBLIC_EXPOSED=1`: the public-surface collector is gated on it
    and stays off otherwise, so the dashboard's public surface panel will
-   report that nothing was measured rather than a reassuring zero.
+   report that nothing was measured rather than a reassuring zero. If a
+   read-only docker-socket-proxy is deployed, also set
+   `BITACORA_DOCKER_SOCKET_PROXY_URL`: without it the docker collector
+   still reports per-container CPU and memory from cgroup v2, but the
+   dashboard has no container names, images or lifecycle states, so it
+   cannot say which containers are stopped.
 4. Write the enrollment token to the configured token path, owned by
    `root:bitacora` with mode `0640`. The enrollment command displayed by the
    hub creates those permissions automatically.

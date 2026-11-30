@@ -41,17 +41,64 @@ describe("DiskArrayPanel", () => {
     expect(html).toContain('<span class="inventory-count">0</span>');
   });
 
-  it("spells out an unknown parity state instead of presenting it as valid", () => {
-    const html = renderToStaticMarkup(<LocaleProvider><DiskArrayPanel inventory={inventory([])} jobs={[]} /></LocaleProvider>);
-    expect(html).toContain("Estado de paridad desconocido");
-    expect(html).not.toContain("Paridad Válida");
+  const job = (name: string, status: string, stats: Record<string, unknown>, finished = "2026-10-08T11:00:00Z") => ({
+    id: "job-1", job_name: name, host_id: "host-a", started_at: "2026-10-08T10:00:00Z", finished_at: finished, duration_seconds: 0,
+    status, exit_code: 0, stats, schema: 1,
+  }) as never;
+  const render = (items: Inventory["items"], jobs: never[]) =>
+    renderToStaticMarkup(<LocaleProvider><DiskArrayPanel inventory={inventory(items)} jobs={jobs} /></LocaleProvider>);
+
+  it("paints no parity line on a host without md arrays or SnapRAID", () => {
+    const html = render([{ id: "/", name: "/", attrs: { device: "/dev/sda1", fstype: "ext4" } }], []);
+    expect(html).not.toContain("parity-status");
+    expect(html).not.toContain("paridad");
   });
 
-  it("shows supplied parity progress for a running SnapRAID job", () => {
-    const html = renderToStaticMarkup(<LocaleProvider><DiskArrayPanel inventory={inventory([])} jobs={[{
-      id: "job-1", job_name: "snapraid scrub", host_id: "host-a", started_at: "2026-10-08T10:00:00Z", finished_at: "", duration_seconds: 0,
-      status: "running", exit_code: 0, stats: { files_checked: 25, files_total: 100 }, schema: 1,
-    }]} /></LocaleProvider>);
-    expect(html).toContain("Comprobación de paridad en curso: 25%");
+  it("says the parity state is unknown when SnapRAID is configured but never ran sync or scrub", () => {
+    const html = render([{ id: "/mnt/d1", name: "/mnt/d1", attrs: { device: "/dev/sdb1", array_type: "storage.snapraid", array_role: "data" } }], [job("snapraid status", "success", { errors: 0, files_checked: 9 })]);
+    expect(html).toContain("Estado de paridad desconocido");
+    expect(html).not.toContain("paridad válida");
+  });
+
+  it("ignores non-parity SnapRAID commands and never calls them valid", () => {
+    const html = render([], [job("snapraid diff", "success", { errors: 0, files_checked: 9 })]);
+    expect(html).not.toContain("parity-status");
+  });
+
+  it("claims validity only for a successful sync with zero errors and checked files", () => {
+    expect(render([], [job("snapraid sync", "success", { errors: 0, files_checked: 9 })])).toContain("paridad válida");
+    const noEvidence = render([], [job("snapraid sync", "success", {})]);
+    expect(noEvidence).not.toContain("paridad válida");
+    expect(noEvidence).toContain("número de errores no informado");
+  });
+
+  it("shows supplied progress for a running SnapRAID scrub", () => {
+    const html = render([], [job("snapraid scrub", "running", { files_checked: 25, files_total: 100 }, "0001-01-01T00:00:00Z")]);
+    expect(html).toContain("SnapRAID scrub en curso, 25");
+  });
+
+  it("lists every md array, with a real percentage and wording true for the level", () => {
+    const md = (device: string, level: string, attrs: Record<string, string>) => ({ id: device, name: device, attrs: { device, array_type: "storage.mdraid", array_level: level, ...attrs } });
+    const html = render([
+      md("/dev/md0", "raid1", { parity_action: "idle", parity_mismatch_count: "0", parity_last_action: "check" }),
+      md("/dev/md1", "raid5", { parity_action: "resync", parity_progress: "25 / 100" }),
+      md("/dev/md2", "raid0", { parity_action: "idle" }),
+    ], []);
+    const parity = html.slice(html.indexOf('class="parity-status"'), html.indexOf("</div>", html.indexOf('class="parity-status"')));
+    expect(parity).toContain("/dev/md1 · Paridad: resincronización en curso, 25");
+    expect(parity).toContain("/dev/md0 · Espejo");
+    expect(parity).not.toContain("/dev/md2");
+    expect(parity).not.toContain("25 / 100");
+  });
+
+  it("does not print a number for an md action without usable progress", () => {
+    const html = render([{ id: "m", name: "m", attrs: { device: "/dev/md1", array_type: "storage.mdraid", array_level: "raid6", parity_action: "check", parity_progress: "none" } }], []);
+    expect(html).toContain("progreso desconocido");
+  });
+
+  it("words an unknown ZFS member count instead of printing a raw string", () => {
+    const html = render([{ id: "t", name: "t", attrs: { device: "tank/data", array_type: "storage.zfs", array_level: "tank", array_health: "healthy" } }], []);
+    expect(html).toContain("número de discos desconocido");
+    expect(html).not.toContain("unknown discos");
   });
 });

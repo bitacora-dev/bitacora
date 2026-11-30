@@ -2,6 +2,7 @@ import type { CSSProperties } from "react";
 import type { Inventory, Job } from "../api";
 import type { Disk, DiskGroup, DiskUsage } from "../disks";
 import { groupDisks, isNearlyFull, nearlyFullDiskCount, sumUsage, worstDiskState } from "../disks";
+import { hasSnapraidInventory, latestSnapraidParity, mdParityLines } from "../parity";
 import NarrowCollapse from "./NarrowCollapse";
 import { formatBytes } from "../bytes";
 import { useTranslation } from "../i18n";
@@ -56,7 +57,7 @@ function DiskGroupTable({ group, intlTag }: { group: DiskGroup; intlTag: string 
         <h3>{t.diskGroupLabel(group.key)}</h3>
         {group.arrayType && (
           <span className={degraded ? "array-badge array-badge--degraded" : "array-badge"}>
-            {t.diskArrayMembership(t.diskArrayType(group.arrayType), group.arrayLevel ?? "", group.arrayMemberCount ?? "")}
+            {t.diskArrayMembership(t.diskArrayType(group.arrayType), group.arrayLevel ?? "", group.arrayMemberCount)}
             {/* Spelled out, not only coloured: a red border alone says
                 nothing to a reader who cannot tell it apart. `unknown` is
                 left unsaid because the badge never claimed a verdict. */}
@@ -139,31 +140,50 @@ function DiskTableRow({ disk, intlTag }: { disk: Disk; intlTag: string }) {
   );
 }
 
+// Paints only what the host reports: md arrays that expose kernel state, and
+// SnapRAID sync/scrub runs. A host with neither (plain ext4) gets no parity
+// line at all, because "unknown" there would imply parity should exist.
 function ParityStatus({ inventory, jobs }: { inventory: Inventory | null; jobs: Job[] }) {
   const { t, intlTag } = useTranslation();
-  const mdraid = inventory?.items.find((item) => item.attrs.array_type === "storage.mdraid" && item.attrs.parity_action);
-  if (mdraid) {
-    const action = mdraid.attrs.parity_action;
-    const progress = mdraid.attrs.parity_progress;
-    const mismatches = mdraid.attrs.parity_mismatch_count;
-    if (action !== "idle" && action !== "none") {
-      return <p className="inventory-reported">{t.parityMDRunning(action, progress || t.parityProgressUnknown)}</p>;
-    }
-    return <p className="inventory-reported">{t.parityMDLastCheck(mdraid.attrs.parity_last_action || t.diskValueUnknown, mismatches || t.diskValueUnknown)}</p>;
-  }
-  const snapraid = jobs.filter((job) => /(^|\/)snapraid(?:\s|$)/i.test(job.job_name));
-  if (snapraid.length === 0) return <p className="inventory-empty">{t.parityUnknown}</p>;
-  const latest = [...snapraid].sort((a, b) => b.started_at.localeCompare(a.started_at))[0];
-  const errors = Number(latest.stats?.errors);
-  const errorText = Number.isFinite(errors) ? t.parityErrors(String(errors)) : t.diskValueUnknown;
-  if (latest.status === "running") {
-    const done = Number(latest.stats?.files_checked);
-    const total = Number(latest.stats?.files_total);
-    const progress = Number.isFinite(done) && Number.isFinite(total) && total > 0 ? `${Math.min(100, Math.round(done / total * 100))}%` : t.parityProgressUnknown;
-    return <p className="inventory-reported">{t.parityRunning(progress)}</p>;
-  }
-  const verdict = latest.status === "success" && (!Number.isFinite(errors) || errors === 0) ? t.parityValid : t.parityNotValid;
-  return <p className="inventory-reported">{t.parityLastCheck(verdict, new Date(latest.finished_at).toLocaleString(intlTag), errorText)}</p>;
+  const items = inventory?.items ?? [];
+  const md = mdParityLines(items);
+  const snapraid = latestSnapraidParity(jobs);
+  if (md.length === 0 && snapraid === null && !hasSnapraidInventory(items)) return null;
+
+  const when = (iso: string | null) => (iso === null ? t.diskValueUnknown : new Date(iso).toLocaleString(intlTag));
+  const percentText = (percent: number | null) => (percent === null ? t.parityProgressUnknown : formatPercentage(percent / 100, intlTag, 0));
+
+  return (
+    <div className="parity-status">
+      {md.map((line) => {
+        const kind = t.parityMDKind[line.kind];
+        if (line.running) {
+          return <p key={line.device} className="inventory-reported">{t.parityMDRunning(line.device, kind, t.parityMDAction[line.action ?? "unknown"], percentText(line.percent))}</p>;
+        }
+        return (
+          <p key={line.device} className="inventory-reported">
+            {t.parityMDIdle(line.device, kind, t.parityMDAction[line.lastAction ?? "unknown"], line.mismatches === null ? t.diskValueUnknown : String(line.mismatches))}
+          </p>
+        );
+      })}
+      {snapraid === null ? (
+        hasSnapraidInventory(items) && <p className="inventory-empty">{t.parityUnknown}</p>
+      ) : snapraid.status === "running" ? (
+        <p className="inventory-reported">{t.paritySnapraidRunning(t.paritySnapraidKind[snapraid.kind], percentText(snapraid.percent))}</p>
+      ) : snapraid.verified ? (
+        <p className="inventory-reported">{t.paritySnapraidValid(t.paritySnapraidKind[snapraid.kind], when(snapraid.at))}</p>
+      ) : (
+        <p className="inventory-reported">
+          {t.paritySnapraidFinished(
+            t.paritySnapraidKind[snapraid.kind],
+            t.jobStatus[snapraid.status],
+            when(snapraid.at),
+            snapraid.errors === null ? t.parityErrorsNotReported : t.parityErrors(String(snapraid.errors)),
+          )}
+        </p>
+      )}
+    </div>
+  );
 }
 
 // One device can carry several mountpoints — a root device commonly carries

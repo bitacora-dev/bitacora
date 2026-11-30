@@ -53,7 +53,9 @@ to report, so no capability gate is needed.
   calls `smartctl --json -n standby -a`: its closed command list and a device
   name enumerated from `/sys/block` keep this within ADR-0005/0012, while
   `-n standby` prevents waking a parked drive. It writes `spin_states` into
-  the SMART spool entry and this collector emits `spin_state=active|standby`.
+  the SMART spool entry, decided only from the reply's ATA `power_mode.name`
+  (never a substring of the reply, which echoes its own `argv`; NVMe/SCSI
+  replies carry none and stay unknown) and this collector emits `spin_state=active|standby`.
   A missing helper result remains absent; the web UI spells that state as
   unknown rather than active.
 
@@ -65,5 +67,5 @@ to report, so no capability gate is needed.
 | `/sys/block/md*/md/{sync_action,sync_completed,mismatch_cnt,last_sync_action}` | Yes | Current action, kernel completion fraction, mismatch count, and last action for mounted md arrays | Arrays without a mount still have no inventory row; those require a schema extension rather than a fabricated disk. |
 | Unraid `/proc/mdstat` and `/var/local/emhttp/*.ini` | `/proc/mdstat` only | Standard md membership and degraded state from the same parser (covered by an Unraid-shaped fixture) | The `.ini` files are Unraid-private and have no versioned schema contract yet; no guessed `mdNumInvalid`, `mdResync*`, `sbSynced`, or `sbSyncErrs` field is shown as valid parity. |
 | ZFS `/proc/spl/kstat/zfs/<pool>/state` and kstats | Pool `state` for mounted ZFS datasets | ZFS group, pool name, and ONLINE/degraded state | Scrub progress needs `zpool status`, which is intentionally not run and would require a helper. |
-| SnapRAID `sync`/`scrub` runstats | Yes, at the web boundary | The parity panel reads finished/running `snapraid` jobs produced by `bitacora-run`, including its observed status, time, errors, and supplied progress. | The disk collector never runs SnapRAID or turns an absent run into “valid”. Progress is only a percentage when the job reports both `files_checked` and `files_total`; otherwise it is explicitly unknown. |
+| SnapRAID `sync`/`scrub` runstats | Yes, at the web boundary | The parity panel reads finished/running `snapraid sync`/`snapraid scrub` jobs produced by `bitacora-run` (other subcommands are ignored), including status, time, errors, and supplied progress. | The disk collector never runs SnapRAID or turns an absent run into “valid”; “valid” is worded only for a successful run with zero errors and checked files. Progress is only a percentage when the job reports both `files_checked` and `files_total`; otherwise it is explicitly unknown. |
 | Generic spin state | Yes, from the SMART helper spool | `active` or `standby` only when the helper observed it without waking the device. | No `smartctl` result means unknown; no status is inferred from temperature, I/O, or SMART health. |

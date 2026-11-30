@@ -62,14 +62,15 @@ Two different absences, two different answers:
 - **No proxy configured.** No snapshot is emitted at all, so the hub has
   none and the dashboard reports that it was never told. Resource metrics
   keep flowing.
-- **Proxy configured but unreachable.** No snapshot is emitted and Collect
-  returns the error once the cgroup metrics are out. An inventory replaces
-  the stored one in full, so an empty snapshot would wipe every known state
-  on one failed request. The last good snapshot stays, with its own
-  `reported_at`; the collector's error backoff (up to 10 intervals) also
-  applies to the cgroup metrics while the proxy is down. The hub cannot tell
-  this case from "never configured" in the data it holds, so the dashboard
-  wording covers both.
+- **Proxy configured but unreachable.** No snapshot is emitted, so the
+  last good one stays with its own `reported_at` (the dashboard shows its
+  age once it is older than a few collection intervals). Collect still
+  returns nil: the proxy is optional, and returning an error would put the
+  whole collector, cgroup metrics included, into the runtime's backoff. The
+  failure is reported as one `docker.state_source` event (warn) when it
+  starts and one (info) when the proxy is back, not once per cycle. The hub
+  cannot tell this case from "never configured" in the data it holds, so the
+  dashboard wording covers both.
 
 A context that expires while container details are being inspected is
 treated the same way: nothing is published rather than a half-enriched list.

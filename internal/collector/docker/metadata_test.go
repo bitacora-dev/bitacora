@@ -260,3 +260,17 @@ func TestMetadataClient_Containers_ContextExpiringMidInspectIsAnError(t *testing
 		t.Fatalf("expected no partial list, got %+v", containers)
 	}
 }
+
+func TestMetadataClient_Containers_OversizedListBodyIsAnError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[{"Id":"aaaaaaaaaaaaaaaaaaaa","Image":"`))
+		_, _ = w.Write([]byte(strings.Repeat("x", maxListResponseBytes+1024)))
+		_, _ = w.Write([]byte(`"}]`))
+	}))
+	defer server.Close()
+
+	containers, err := NewMetadataClient(server.URL).Containers(context.Background())
+	if err == nil {
+		t.Fatalf("an oversized list body must be an error, got %d containers", len(containers))
+	}
+}

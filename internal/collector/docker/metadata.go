@@ -19,6 +19,12 @@ import (
 // decode and is treated like any other failed inspection.
 const maxInspectResponseBytes = 4 << 20
 
+// maxListResponseBytes bounds the /containers/json list. An entry is about
+// 1-2 KiB (labels and port bindings dominate), so 16 MiB covers well over ten
+// thousand containers; anything larger is a misbehaving proxy and fails to
+// decode as an error instead of growing the agent's heap (ADR-0024).
+const maxListResponseBytes = 16 << 20
+
 // maxConcurrentContainerInspects bounds the extra read-only requests needed
 // to obtain State.StartedAt. A host can have many historical containers; four
 // in-flight responses keep the collector's memory and socket use bounded while
@@ -145,7 +151,7 @@ func (m *MetadataClient) Containers(ctx context.Context) ([]Container, error) {
 	}
 
 	var entries []containerListEntry
-	if err := json.NewDecoder(resp.Body).Decode(&entries); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxListResponseBytes)).Decode(&entries); err != nil {
 		return nil, fmt.Errorf("decoding response: %w", err)
 	}
 

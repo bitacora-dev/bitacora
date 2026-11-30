@@ -21,6 +21,7 @@ type recordingSink struct {
 	counters    []call
 	gauges      []call
 	inventories []collector.Inventory
+	events      []collector.Event
 }
 
 type call struct {
@@ -35,7 +36,7 @@ func (s *recordingSink) Gauge(name string, value float64, labels collector.Label
 func (s *recordingSink) Counter(name string, value float64, labels collector.Labels) {
 	s.counters = append(s.counters, call{name, value, labels})
 }
-func (s *recordingSink) Event(collector.Event)                {}
+func (s *recordingSink) Event(e collector.Event)              { s.events = append(s.events, e) }
 func (s *recordingSink) LogLines(string, []collector.LogLine) {}
 func (s *recordingSink) Inventory(inv collector.Inventory) {
 	s.inventories = append(s.inventories, inv)
@@ -137,7 +138,7 @@ func TestCollector_WithMetadataUsesRealContainerNames(t *testing.T) {
 	}
 }
 
-func TestCollector_MetadataProxyDownKeepsResourceMetricsAndReportsTheError(t *testing.T) {
+func TestCollector_MetadataProxyDownKeepsResourceMetricsAndReturnsNil(t *testing.T) {
 	c := New()
 	if err := c.Init(context.Background(), collector.Config{
 		"cgroup_root":             "testdata/cgroup",
@@ -147,8 +148,8 @@ func TestCollector_MetadataProxyDownKeepsResourceMetricsAndReportsTheError(t *te
 	}
 
 	sink := &recordingSink{}
-	if err := c.Collect(context.Background(), sink); err == nil {
-		t.Fatal("expected the unreachable proxy to be reported as an error")
+	if err := c.Collect(context.Background(), sink); err != nil {
+		t.Fatalf("an unreachable optional proxy must not fail the collector: %v", err)
 	}
 	if len(sink.gauges) != 2 {
 		t.Fatalf("expected resource metrics to still be emitted in degraded mode, got %d gauges", len(sink.gauges))
@@ -369,8 +370,10 @@ func TestCollector_WithoutProxyAssertsNoContainerState(t *testing.T) {
 // A proxy that is configured but unreachable is the subtle case: an
 // Inventory replaces the stored snapshot in full, so publishing an empty
 // one would wipe every known state for a cycle on a single failed request.
-// The collector publishes nothing and returns the error, so the last good
+// The collector publishes nothing, so the last good
 // snapshot (with its own reported_at) stays; resource metrics still flow.
+// Collect returns nil: the proxy is an optional enrichment, and an error
+// would back the whole collector (cgroup metrics included) off.
 func TestCollector_UnreachableProxyPublishesNoSnapshotAndKeepsMetrics(t *testing.T) {
 	c := New()
 	if err := c.Init(context.Background(), collector.Config{
@@ -381,8 +384,8 @@ func TestCollector_UnreachableProxyPublishesNoSnapshotAndKeepsMetrics(t *testing
 	}
 
 	sink := &recordingSink{}
-	if err := c.Collect(context.Background(), sink); err == nil {
-		t.Fatal("expected the unreachable proxy to be returned as an error")
+	if err := c.Collect(context.Background(), sink); err != nil {
+		t.Fatalf("an unreachable optional proxy must not fail the collector: %v", err)
 	}
 
 	if len(sink.inventories) != 0 {
@@ -458,5 +461,40 @@ func TestCollector_UnnamedContainerFallsBackToItsShortID(t *testing.T) {
 	}
 	if inv.Items[0].Name != containerA[:12] {
 		t.Fatalf("expected the short id as the fallback name, got %q", inv.Items[0].Name)
+	}
+}
+
+// The failure is made visible once per transition, not once per cycle.
+func TestCollector_ProxyFailureIsReportedOnTransitionsOnly(t *testing.T) {
+	c := New()
+	if err := c.Init(context.Background(), collector.Config{
+		"cgroup_root":             "testdata/cgroup",
+		"docker_socket_proxy_url": "http://127.0.0.1:1",
+	}, &collector.HostInfo{ID: "host-1"}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	sink := &recordingSink{}
+	for range 3 {
+		if err := c.Collect(context.Background(), sink); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+	if len(sink.events) != 1 || sink.events[0].Severity != schema.SeverityWarn {
+		t.Fatalf("expected exactly one warning for three failing cycles, got %+v", sink.events)
+	}
+	if err := sink.events[0].Validate(); err != nil {
+		t.Fatalf("the event must be valid: %v", err)
+	}
+
+	server := dockerAPI(t, []containerListEntry{{ID: containerA, Names: []string{"/web"}, State: "running"}})
+	c.metadata = NewMetadataClient(server.URL)
+	for range 2 {
+		if err := c.Collect(context.Background(), sink); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+	if len(sink.events) != 2 || sink.events[1].Severity != schema.SeverityInfo {
+		t.Fatalf("expected one recovery event, got %+v", sink.events)
 	}
 }

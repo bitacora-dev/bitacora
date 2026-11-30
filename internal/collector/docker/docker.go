@@ -8,6 +8,7 @@ package docker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"github.com/bitacora-dev/bitacora/internal/capabilities"
 	"github.com/bitacora-dev/bitacora/internal/collector"
 	"github.com/bitacora-dev/bitacora/internal/schema"
+	"github.com/oklog/ulid/v2"
 )
 
 // DefaultCgroupRoot is where systemd puts container scopes on a
@@ -30,6 +32,11 @@ type Collector struct {
 	cgroupRoot string
 	metadata   *MetadataClient // nil when no docker-socket-proxy is configured
 	hostID     string
+
+	// proxyDown is true while the last metadata request failed. It makes the
+	// failure visible once per transition (an event when it starts, another
+	// when it ends) instead of once per cycle.
+	proxyDown bool
 }
 
 // New returns a collector reading the real cgroup v2 hierarchy.
@@ -75,7 +82,7 @@ func (c *Collector) Collect(ctx context.Context, sink collector.Sink) error {
 		return fmt.Errorf("listing container cgroup scopes: %w", err)
 	}
 
-	names, inventoryErr := c.reportContainers(ctx, sink)
+	names := c.reportContainers(ctx, sink)
 
 	for _, id := range ids {
 		scopeDir := filepath.Join(c.cgroupRoot, "docker-"+id+".scope")
@@ -89,7 +96,7 @@ func (c *Collector) Collect(ctx context.Context, sink collector.Sink) error {
 		}
 	}
 
-	return inventoryErr
+	return nil
 }
 
 // Close implements collector.Collector.
@@ -109,22 +116,27 @@ func (c *Collector) Close() error { return nil }
 //     the hub has no snapshot and the panel says it was never told. The
 //     collector keeps emitting cgroup metrics, as it always has.
 //   - A proxy configured but unreachable or erroring. Nothing is emitted
-//     either, and the error is returned from Collect once the cgroup
-//     metrics are out. An Inventory replaces its stored copy in full, so
-//     publishing an empty snapshot here would wipe every state the hub
-//     knew for a cycle on one failed request; the previous snapshot,
-//     with its own reported_at, stays until a request succeeds.
+//     either. An Inventory replaces its stored copy in full, so publishing
+//     an empty snapshot here would wipe every known state on one failed
+//     request; the previous snapshot, with its own reported_at, stays until
+//     a request succeeds (the dashboard shows its age). The failure is
+//     not returned from Collect: the proxy is an optional enrichment, and
+//     an error would put the whole collector, cgroup metrics included, into
+//     the runtime's exponential backoff. It is reported as a timeline event
+//     on the transition instead.
 //
 // Either way the panel never gets a state nobody reported.
-func (c *Collector) reportContainers(ctx context.Context, sink collector.Sink) (map[string]string, error) {
+func (c *Collector) reportContainers(ctx context.Context, sink collector.Sink) map[string]string {
 	if c.metadata == nil {
-		return nil, nil
+		return nil
 	}
 
 	containers, err := c.metadata.Containers(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("reading container state from docker-socket-proxy: %w", err)
+		c.noteProxy(sink, err)
+		return nil
 	}
+	c.noteProxy(sink, nil)
 
 	names := make(map[string]string, len(containers))
 	items := make([]schema.InventoryItem, 0, len(containers))
@@ -142,7 +154,7 @@ func (c *Collector) reportContainers(ctx context.Context, sink collector.Sink) (
 		Schema:     schema.CurrentSchemaVersion,
 		Items:      items,
 	})
-	return names, nil
+	return names
 }
 
 // Upper bounds, in characters, for the free-form strings the proxy supplies
@@ -164,6 +176,40 @@ func truncate(s string, limit int) string {
 		return s
 	}
 	return string([]rune(s)[:limit])
+}
+
+// noteProxy emits one timeline event when the proxy goes from working to
+// failing and one when it comes back, so a degraded optional source is
+// visible without a line per cycle. A context cancelled by shutdown is not a
+// proxy failure and is ignored.
+func (c *Collector) noteProxy(sink collector.Sink, err error) {
+	if err != nil && errors.Is(err, context.Canceled) {
+		return
+	}
+	failing := err != nil
+	if failing == c.proxyDown {
+		return
+	}
+	c.proxyDown = failing
+
+	event := collector.Event{
+		ID:     ulid.Make().String(),
+		TS:     time.Now().UTC(),
+		HostID: c.hostID,
+		Source: "agent",
+		Type:   "docker.state_source",
+		Schema: schema.CurrentSchemaVersion,
+	}
+	if failing {
+		event.Severity = schema.SeverityWarn
+		event.Title = "docker-socket-proxy unreachable: container state is not being refreshed"
+		event.Attrs = collector.Labels{"collector": "docker", "reason": truncate(err.Error(), 200)}
+	} else {
+		event.Severity = schema.SeverityInfo
+		event.Title = "docker-socket-proxy reachable again: container state is refreshed"
+		event.Attrs = collector.Labels{"collector": "docker"}
+	}
+	sink.Event(event)
 }
 
 // inventoryItem turns one container into its inventory entry.

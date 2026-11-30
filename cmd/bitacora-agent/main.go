@@ -22,7 +22,9 @@ import (
 	"github.com/bitacora-dev/bitacora/internal/collector"
 	"github.com/bitacora-dev/bitacora/internal/collector/cpu"
 	"github.com/bitacora-dev/bitacora/internal/collector/diskarray"
+	"github.com/bitacora-dev/bitacora/internal/collector/diskio"
 	"github.com/bitacora-dev/bitacora/internal/collector/docker"
+	"github.com/bitacora-dev/bitacora/internal/collector/hostvitals"
 	"github.com/bitacora-dev/bitacora/internal/collector/hwidentity"
 	"github.com/bitacora-dev/bitacora/internal/collector/hwmon"
 	"github.com/bitacora-dev/bitacora/internal/collector/journald"
@@ -274,6 +276,11 @@ func buildRegistry(requestCollection func(string), actionLists ...agentactions.A
 	}
 	reg.Register(cpu.New(), 10*time.Second, 5*time.Second)
 	reg.Register(memory.New(), 10*time.Second, 5*time.Second)
+	// diskio, like network, reports raw cumulative counters the hub
+	// differentiates, so it shares their 10s cadence: a rate needs
+	// consecutive samples close enough to say what the disks do now.
+	reg.Register(diskio.New(), 10*time.Second, 5*time.Second)
+	reg.Register(hostvitals.New(), 10*time.Second, 5*time.Second)
 	// network runs at the same 10s cadence as cpu and memory, not the 30s
 	// it used to: the traffic panel derives a rate from consecutive
 	// samples, so a third of the resolution meant a third of the detail

@@ -29,7 +29,9 @@ Convenciones obligatorias:
 
 - Prefijo `bitacora_` en todos los nombres.
 - Unidades base del SI en el nombre: `_bytes`, `_seconds`, `_celsius`, `_ratio`
-  (0-1, nunca porcentaje), `_total` para contadores monótonos.
+  (0-1, nunca porcentaje), `_total` para contadores monótonos, `_tasks` para
+  un número medio de tareas (la carga media del sistema, que supera 1 y por
+  tanto no puede ser un `_ratio`).
 - `host_id` presente **siempre**.
 - Cardinalidad acotada. Prohibido usar como etiqueta: PID, ID completo de
   contenedor, ruta de fichero, dirección IP de cliente. Un ID de contenedor va

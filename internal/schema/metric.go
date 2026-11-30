@@ -15,7 +15,7 @@ const requiredPrefix = "bitacora_"
 // allowedUnitSuffixes are the SI-derived suffixes ADR-0006 lists as the
 // obligatory convention. Extending this list needs a matching ADR note, not
 // a silent addition, since it's a public naming contract.
-var allowedUnitSuffixes = []string{"_bytes", "_seconds", "_celsius", "_ratio", "_total"}
+var allowedUnitSuffixes = []string{"_bytes", "_seconds", "_celsius", "_ratio", "_total", "_tasks"}
 
 // forbiddenLabelKeys can never appear on a metric: they blow up cardinality
 // or leak unstable identity (ADR-0006).

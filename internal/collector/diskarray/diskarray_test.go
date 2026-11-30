@@ -304,6 +304,22 @@ func TestCollector_ReadsMDKernelParityStateAndZFSKstat(t *testing.T) {
 	if got := byDevice["tank/data"]; got["array_type"] != "storage.zfs" || got["array_level"] != "tank" || got["array_health"] != "healthy" {
 		t.Fatalf("ZFS kstat attributes missing: %+v", got)
 	}
+	if _, ok := byDevice["tank/data"]["array_member_count"]; ok {
+		t.Fatalf("an unknown ZFS member count must be omitted, got %+v", byDevice["tank/data"])
+	}
+}
+
+func TestZFSHealthMapsEveryPoolState(t *testing.T) {
+	for state, want := range map[string]string{
+		"ONLINE": "healthy", "online\n": "healthy",
+		"DEGRADED": "degraded", "FAULTED": "degraded", "OFFLINE": "degraded",
+		"UNAVAIL": "degraded", "REMOVED": "degraded", "SUSPENDED": "degraded",
+		"": "unknown", "SOMETHING": "unknown",
+	} {
+		if got := zfsHealth(state); got != want {
+			t.Errorf("zfsHealth(%q) = %q, want %q", state, got, want)
+		}
+	}
 }
 
 func TestMDStatFixturesRepresentLinuxAndUnraidArrays(t *testing.T) {

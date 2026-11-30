@@ -175,9 +175,11 @@ func (c *Collector) readArrayMembership(mounts []mountEntry) map[string]schema.L
 		if err != nil {
 			continue
 		}
+		// No array_member_count: it is unknown here (needs `zpool status`), and
+		// an absent attribute is how that is expressed.
 		membership[mount.device] = schema.Labels{
 			"array_type": "storage.zfs", "array_level": pool,
-			"array_member_count": "unknown", "array_health": zfsHealth(string(state)),
+			"array_health": zfsHealth(string(state)),
 		}
 	}
 
@@ -229,7 +231,9 @@ func zfsHealth(state string) string {
 	switch strings.ToUpper(strings.TrimSpace(state)) {
 	case "ONLINE":
 		return "healthy"
-	case "DEGRADED", "FAULTED", "OFFLINE", "UNAVAIL", "REMOVED":
+	// SUSPENDED is a pool that stopped doing I/O after failures: as severe as
+	// FAULTED, never "unknown".
+	case "DEGRADED", "FAULTED", "OFFLINE", "UNAVAIL", "REMOVED", "SUSPENDED":
 		return "degraded"
 	default:
 		return "unknown"

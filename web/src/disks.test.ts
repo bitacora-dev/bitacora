@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { InventoryItem } from "./api";
-import { diskUsage, groupDisks, isNearlyFull, STANDALONE_GROUP, sumUsage } from "./disks";
+import { diskUsage, groupDisks, isNearlyFull, nearlyFullDiskCount, STANDALONE_GROUP, sumUsage, worstDiskState } from "./disks";
+import type { Disk } from "./disks";
 
 function item(name: string, attrs: Record<string, string>): InventoryItem {
   return { id: name, name, attrs };
@@ -210,6 +211,11 @@ describe("disk state", () => {
     expect(disk.usage && isNearlyFull(disk.usage)).toBe(true);
   });
 
+  it("warns from 85 %, and not below it", () => {
+    expect(isNearlyFull({ capacity: 100, used: 85, available: 15, ratio: 0.85 })).toBe(true);
+    expect(isNearlyFull({ capacity: 100, used: 84, available: 16, ratio: 0.84 })).toBe(false);
+  });
+
   it("ignores a non-numeric temperature instead of showing NaN", () => {
     expect(groupDisks([item("/", { device: "/dev/sda1", temperature_celsius: "n/a" })])[0].disks[0].temperatureCelsius).toBeNull();
   });
@@ -229,7 +235,61 @@ describe("sumUsage", () => {
     });
   });
 
+  it("counts a ZFS pool's free space once however many datasets it has", () => {
+    // Each dataset reports its own used + the whole pool's free space.
+    const dataset = (name: string, used: number) => item(`/${name}`, {
+      device: `tank/${name}`, fstype: "zfs", array_type: "storage.zfs", array_level: "tank",
+      capacity_bytes: String(used + 80), used_bytes: String(used), available_bytes: "80",
+    });
+    const groups = groupDisks([dataset("a", 10), dataset("b", 6), dataset("c", 4)]);
+    expect(sumUsage(groups[0].disks)).toEqual({ capacity: 100, used: 20, available: 80, ratio: 0.2 });
+    expect(groups[0].total?.capacity).toBe(100);
+  });
+
+  it("sums separate ZFS pools independently and leaves a pool without free space out", () => {
+    const ds = (pool: string, name: string, used: number, available?: string) => item(`/${pool}/${name}`, {
+      device: `${pool}/${name}`, array_type: "storage.zfs", array_level: pool,
+      capacity_bytes: String(used + 50), used_bytes: String(used), ...(available ? { available_bytes: available } : {}),
+    });
+    const groups = groupDisks([ds("tank", "a", 10, "50"), ds("tank", "b", 10, "50"), ds("fast", "a", 5, "20"), ds("lost", "a", 7)]);
+    expect(sumUsage(groups[0].disks)).toEqual({ capacity: 70 + 25, used: 25, available: 70, ratio: 25 / 95 });
+  });
+
   it("is null when nothing in the group reported usage", () => {
     expect(sumUsage(groupDisks([item("/mnt/data1", { device: "/dev/sdf1" })])[0].disks)).toBeNull();
+  });
+});
+
+// What a folded disk table is allowed to claim about itself on a phone.
+describe("worstDiskState", () => {
+  const disk = (state: Disk["state"]) => ({ state } as Disk);
+
+  it("reports the least reassuring state present", () => {
+    expect(worstDiskState([disk("ok"), disk("critical"), disk("unknown")])).toBe("critical");
+  });
+
+  it("does not let a missing reading pass as healthy", () => {
+    // "One of these never reported" is not "all of these are fine", and a
+    // collapsed group that read "Correcto" would be saying the second.
+    expect(worstDiskState([disk("ok"), disk("unknown")])).toBe("unknown");
+  });
+
+  it("reports ok only when every disk is ok", () => {
+    expect(worstDiskState([disk("ok"), disk("ok")])).toBe("ok");
+  });
+
+  it("has no state for an empty group", () => {
+    expect(worstDiskState([])).toBeNull();
+  });
+});
+
+describe("nearlyFullDiskCount", () => {
+  it("counts the disks past the nearly-full threshold, so a folded table can say so", () => {
+    const [group] = groupDisks([
+      item("/a", { device: "/dev/sda1", capacity_bytes: "100", used_bytes: "90", available_bytes: "10" }),
+      item("/b", { device: "/dev/sdb1", capacity_bytes: "100", used_bytes: "10", available_bytes: "90" }),
+      item("/c", { device: "/dev/sdc1" }),
+    ]);
+    expect(nearlyFullDiskCount(group.disks)).toBe(1);
   });
 });

@@ -1,5 +1,24 @@
 import type { Dictionary } from "../types";
 
+// Docker's state and health vocabulary. A word missing from these tables
+// is printed as Docker sent it (see containersStateLabel): a state this
+// build has not seen is still information.
+const CONTAINER_STATES_EN: Record<string, string> = {
+  created: "Created",
+  running: "Running",
+  paused: "Paused",
+  restarting: "Restarting",
+  removing: "Removing",
+  exited: "Stopped",
+  dead: "Dead",
+};
+
+const CONTAINER_HEALTH_EN: Record<string, string> = {
+  starting: "Health starting",
+  healthy: "Healthy",
+  unhealthy: "Unhealthy",
+};
+
 export const en: Dictionary = {
   brand: "Bitácora",
   signInHeading: "Sign in to Bitácora",
@@ -118,6 +137,7 @@ export const en: Dictionary = {
   containersSubtitle: "Per-container CPU and memory, measured from cgroup v2.",
   containersPending: "This server is not reporting containers. Either it runs none, or the agent cannot find the cgroup v2 unified hierarchy.",
   containersActiveCount: (count) => (count === 1 ? "1 container running" : `${count} containers running`),
+  containersStoppedCount: (count) => `${count} stopped`,
   containersCoresUsed: (cores) => `${cores} cores`,
   containersMemoryUsed: (memory) => `${memory} in memory`,
   containersDetailsShow: "Show per-container detail",
@@ -125,6 +145,42 @@ export const en: Dictionary = {
   containersStopped: "No longer reporting",
   containersCPUReading: (container, cores) => `${container}: ${cores} cores in use`,
   containersMemoryReading: (container, memory) => `${container}: ${memory} of memory`,
+  containersPausedCount: (count) => `${count} paused`,
+  containersStateAge: (age) => `State from ${age}`,
+  containersUnhealthyCount: (count) => `${count} unhealthy`,
+  containersRestartingCount: (count) => `${count} restarting`,
+  containersUnreportedCount: (count) => `${count} without state`,
+  containersStateLabel: (state) => CONTAINER_STATES_EN[state] ?? state,
+  containersStateUnreported: "No state reported",
+  containersStateUnavailable: "No per-container state is available. It comes from docker-socket-proxy, which is either not configured on this host or could not be reached. Without it there is no way to know which containers are stopped, and this panel does not assume: it shows only the ones reporting resources.",
+  containersStateReading: (container, state) => `${container}: ${state}`,
+  containersHealthLabel: (health) => CONTAINER_HEALTH_EN[health] ?? health,
+  containersStoppedReading: "stopped",
+  vmTitle: "Virtual machines",
+  vmSubtitle: "State and declared allocation per domain, read from libvirt's read-only socket.",
+  vmNoReading: "No reading",
+  vmRunningCount: (count) => (count === 1 ? "1 running" : `${count} running`),
+  vmNotRunningCount: (count) => (count === 1 ? "1 not running" : `${count} not running`),
+  vmColumnName: "Machine",
+  vmColumnVCPU: "vCPU",
+  vmColumnMemory: "Memory",
+  vmColumnCPU: "CPU",
+  vmState: (state) => {
+    switch (state) {
+      case "running": return "Running";
+      case "blocked": return "Running (waiting on I/O)";
+      case "paused": return "Paused";
+      case "shutdown": return "Shutting down";
+      case "shutoff": return "Shut off";
+      case "crashed": return "Crashed";
+      case "pmsuspended": return "Suspended by the guest";
+      case "nostate": return "Unknown state";
+      default: return `Unrecognised state (${state})`;
+    }
+  },
+  vmVCPUCount: (count) => (count === 1 ? "1 vCPU" : `${count} vCPU`),
+  vmMemoryMax: (memory) => `of ${memory} max`,
+  vmCPUReading: (name, percent) => `${name}: ${percent} of its assigned vCPUs`,
   motherboardTitle: "Motherboard",
   motherboardLabel: "Manufacturer and model",
   motherboardVersionLabel: "Board version",
@@ -139,22 +195,16 @@ export const en: Dictionary = {
   networkTrafficTitle: "Network traffic",
   networkReceiveLabel: "Receive",
   networkTransmitLabel: "Transmit",
-  dashboardSubtitle: "Server operating state",
-  updatedAtLabel: "Updated",
-  agentVersionLabel: "Agent",
-  lastSeenLabel: "Last seen",
   hostStale: "no recent signal",
-  windowMetadataLabel: "Time window",
   windowLabel: (minutes) => `${minutes} min window`,
   currentValueLabel: "Latest sample",
   inspectedValueLabel: "Inspected sample",
+  publicSurfaceDetailsLabel: "Failed SSH logins over time and how the totals are counted",
   noSamples: "No samples yet",
   memoryOfTotal: (used, total) => `${used} of ${total}`,
   memoryAvailable: (available) => `${available} available`,
   memoryUsedRatio: (ratio) => `${ratio} of RAM`,
-  swapFree: (free, total) => `Swap: ${free} free of ${total}`,
   bytesPerSecond: (value) => `${value}/s`,
-  publicSurfaceSectionLabel: "Public surface",
   publicSurfaceHeading: "Public surface",
   publicSurfaceIntro:
     "Signals from the internet-facing host: how fast failed login attempts are arriving, how many addresses are banned, and how many firewall rules are active.",
@@ -186,7 +236,6 @@ export const en: Dictionary = {
   powerOnMains: "On mains power",
   powerStateUnknown: "No power state reported",
   powerStatusWord: (status) => `status ${status}`,
-  accessSectionLabel: "Remote access",
   tunnelsHeading: "Access tunnels",
   tunnelsActiveCount: (active, total) => `${active}/${total} active`,
   tunnelsActivityNote:
@@ -195,11 +244,7 @@ export const en: Dictionary = {
   tunnelActive: "Active",
   tunnelInactive: "Inactive",
   tunnelStateUnreported: "Not reported",
-  tunnelBackendLabel: "Service state",
   tunnelBackendState: (state) => ({ Running: "Running", Stopped: "Stopped", NeedsLogin: "Needs sign-in", NeedsMachineAuth: "Needs machine authorization", Starting: "Starting", NoState: "No state" })[state] ?? state,
-  tunnelPeerLabel: "Peer",
-  tunnelEndpointLabel: "Endpoint",
-  tunnelHandshakeLabel: "Last handshake",
   tunnelHandshakeNever: "Never",
   collectorStateHeading: "Signal coverage",
   collectorStateIntro:
@@ -208,7 +253,6 @@ export const en: Dictionary = {
   collectorCoreValue: "CPU, memory, and events in one request",
   collectorOptionalLabel: "Optional collectors",
   collectorOptionalValue: "Inventory, network, disks, UPS, and public surface will appear when their endpoints are connected",
-  inventorySectionLabel: "Operational inventory",
   disksHeading: "Disks",
   updatesHeading: "Pending updates",
   inventoryReportedAt: (time) => `Reported: ${time}`,
@@ -248,11 +292,24 @@ export const en: Dictionary = {
   diskUsedLabel: " used",
   diskCapacityLabel: (capacity) => `of ${capacity}`,
   diskAvailableLabel: (available) => `${available} available`,
-  diskArrayType: (type) => ({ "storage.mdraid": "RAID", "storage.snapraid": "SnapRAID" })[type] ?? type,
-  diskArrayMembership: (type, level, members) => `${type} ${level} · ${members} disks`,
+  diskArrayType: (type) => ({ "storage.mdraid": "RAID", "storage.snapraid": "SnapRAID", "storage.zfs": "ZFS" })[type] ?? type,
+  diskArrayMembership: (type, level, members) => `${type} ${level} · ${members === null ? "disk count unknown" : `${members} disks`}`,
   diskArrayHealth: { healthy: "Healthy array", degraded: "Degraded array", unknown: "Array status unknown" },
-  diskTableHeading: { device: "Device", state: "State", temperature: "Temp", smart: "SMART", usage: "Usage" },
+  diskTableHeading: { device: "Device", state: "State", spin: "Spin", temperature: "Temp", smart: "SMART", usage: "Usage" },
   diskStateLabel: { ok: "Healthy", critical: "Needs attention", unknown: "No data" },
+  diskSpinState: { active: "Active", standby: "Standby", unknown: "Unknown" },
+  parityUnknown: "Parity status unknown: no run named as a SnapRAID sync or scrub has been reported.",
+  parityProgressUnknown: "progress unknown",
+  parityMDKind: { parity: "Parity", mirror: "Mirror" },
+  parityMDAction: { resync: "resync", recover: "rebuild", check: "check", repair: "repair", reshape: "reshape", idle: "idle", frozen: "paused", unknown: "activity" },
+  parityMDRunning: (device, kind, action, progress) => `${device} · ${kind}: ${action} in progress, ${progress}`,
+  parityMDIdle: (device, kind, lastAction, mismatches) => `${device} · ${kind}: no run in progress · last: ${lastAction} · mismatches: ${mismatches}`,
+  paritySnapraidKind: { sync: "sync", scrub: "scrub" },
+  paritySnapraidRunning: (kind, progress) => `SnapRAID ${kind} in progress, ${progress}`,
+  paritySnapraidValid: (kind, when) => `SnapRAID ${kind}: parity valid as of ${when} · 0 errors`,
+  paritySnapraidFinished: (kind, status, when, errors) => `SnapRAID ${kind}: last run ${status} on ${when} · ${errors}`,
+  parityErrors: (errors) => `${errors} errors`,
+  parityErrorsNotReported: "error count not reported",
   diskNearlyFull: "Nearly full",
   diskSmartVerdict: { passed: "Healthy", failed: "Failure reported" },
   diskTemperatureValue: (celsius) => `${celsius} °C`,
@@ -262,11 +319,33 @@ export const en: Dictionary = {
     "storage.snapraid:parity": "Parity",
     "storage.snapraid:data": "Data",
     "storage.mdraid": "RAID",
+    "storage.zfs": "ZFS",
     "storage.unraid_array": "UnRaid array",
     "storage.mergerfs": "mergerfs",
     standalone: "Standalone disks",
   })[group] ?? group,
   diskGroupSummary: (used, capacity, percentage) => `${used} used of ${capacity} (${percentage})`,
+  narrowDiskTableSummary: (count, worstState, nearlyFull) =>
+    `${count === 1 ? "1 disk" : `${count} disks`} · ${worstState}${nearlyFull > 0 ? ` · ${nearlyFull} nearly full` : ""}`,
+  narrowUpdatesListSummary: (count) =>
+    count === 1 ? "1 pending update, with its version" : `${count} pending updates, with their versions`,
+  narrowEventsListSummary: (count, errors, warnings) =>
+    [
+      count === 1 ? "1 event" : `${count} events`,
+      ...(errors > 0 ? [errors === 1 ? "1 error" : `${errors} errors`] : []),
+      ...(warnings > 0 ? [warnings === 1 ? "1 warning" : `${warnings} warnings`] : []),
+    ].join(" · "),
+  narrowMotherboardSummary: (board) => `Board and BIOS identity: ${board}`,
+  narrowJobsHistorySummary: (count, problems, successes) =>
+    `${count === 1 ? "1 earlier run" : `${count} earlier runs`} · ${
+      problems > 0
+        ? `${problems} unsuccessful`
+        : successes === count ? (count === 1 ? "it succeeded" : "all succeeded") : `${successes} succeeded`
+    }`,
+  narrowSharesListSummary: (count) =>
+    count === 1 ? "1 share, with its protocol and size" : `${count} shares, with their protocol and size`,
+  narrowWindowDetailSummary: "Window series with a cursor: CPU and memory used",
+  narrowCoverageSummary: "Which signals are connected and which are still pending",
   sharesHeading: "Shared folders",
   shareProtocol: (protocol) => ({ smb: "SMB", nfs: "NFS" })[protocol] ?? protocol,
   shareMode: (mode) => ({ public: "Public", private: "Private" })[mode] ?? mode,
@@ -311,7 +390,6 @@ export const en: Dictionary = {
   dayYesterday: "Yesterday",
   dayUnknown: "Undated",
   rowInstantAria: (instant) => `Recorded ${instant}`,
-  eventDetails: "Details",
   eventLogsButton: "View its logs",
   eventLogsAria: (title) => `View the log lines behind "${title}"`,
   eventsHistoryButton: "View history",
@@ -352,7 +430,6 @@ export const en: Dictionary = {
   jobNextExpected: (time) => `Next run expected: ${time}`,
   jobSignal: (signal) => `Signal ${signal}`,
   jobPeer: (hostID) => `With ${hostID}`,
-  jobStatsLabel: "Result",
   jobStat: (key) => ({
     files_transferred: "Files transferred",
     bytes_transferred: "Bytes transferred",
@@ -363,8 +440,48 @@ export const en: Dictionary = {
   jobLogsButton: "View its logs",
   jobLogsAria: (jobName) => `View the log lines for operation ${jobName}`,
   jobStatus: { success: "success", warning: "warning", failed: "failed", timeout: "timed out", killed: "killed", running: "running" },
+  bandSectionLabel: "Server constants",
+  bandMemoryLabel: "Memory",
+  bandNetworkInLabel: "Network · in",
+  bandNetworkOutLabel: "Network · out",
+  bandStorageLabel: "Storage",
+  bandPeak: (value) => `peak ${value}`,
+  bandSwapUsed: (used, total) => `swap ${used} of ${total}`,
+  bandStorageDevices: (count) => (count === 1 ? "1 disk" : `${count} disks`),
+  bandSmartPassed: (count) => (count === 1 ? "1 SMART passed" : `${count} SMART passed`),
+  bandSmartFailed: (count) => (count === 1 ? "1 SMART failure" : `${count} SMART failures`),
+  bandSmartUnreported: (count) => (count === 1 ? "1 with no SMART verdict" : `${count} with no SMART verdict`),
+  bandArraysDegraded: (count) => (count === 1 ? "1 degraded array" : `${count} degraded arrays`),
+  bandTemperatureHottestCore: (temperature) => `${temperature} °C on the hottest core`,
+  bandNoContext: "No context reported",
+  bandStorageUnreported: "The agent has not reported any disks yet",
+  hostBarUpdatesPending: (count) => (count === 0 ? "No pending updates" : count === 1 ? "1 pending update" : `${count} pending updates`),
+  hostBarAgent: (version) => `Agent ${version}`,
+  hostBarLastSeen: (age) => `Agent last seen ${age}`,
+  hostBarSampleAge: (age) => `last sample ${age}`,
+  columnSystemLabel: "System",
+  columnServicesLabel: "Services",
+  columnOperationsLabel: "Storage and operations",
+  windowDetailLabel: "Window detail",
+  memorySwapLabel: "Swap",
+  memorySwapNone: "This server has no swap configured.",
+  memorySwapUsage: (ratio) => `Swap: ${ratio} in use`,
+  powerOnBatteryShort: "On battery",
+  tunnelTableHeading: { tunnel: "Tunnel", state: "State", peer: "Peer", handshake: "Last handshake" },
+  tunnelHandshakeNotApplicable: "Not applicable",
+  packageVersionUnreported: "not reported",
+  packageVersionTransition: "moves to",
+  packageRowDetails: "More package detail",
+  updatesWholePlanNote:
+    "This button applies the whole pending update plan. The list describes that plan; individual packages are not sent to the host.",
+  eventSource: (source) => `Source: ${source}`,
+  eventsSeeAll: "See all",
+  jobsRunningLabel: "Operations in progress",
+  jobProgressUnknown: "Running. This tool does not report how much is left, so no progress bar is drawn.",
+  jobProgressAria: (jobName, percentage) => `${jobName}: ${percentage} complete`,
+  jobTriggerUnreported: "Trigger not reported",
+  jobDuration: (seconds) => `${seconds} s`,
   loading: "Loading…",
-  noEvents: "No events in this window.",
   unexpectedErrorHeading: "Bitácora could not load",
   unexpectedErrorBody: "The application encountered an unexpected problem. Reload the page to try again.",
   reloadPage: "Reload page",

@@ -119,6 +119,7 @@ export interface Dictionary {
   containersSubtitle: string;
   containersPending: string;
   containersActiveCount: (count: number) => string;
+  containersStoppedCount: (count: number) => string;
   containersCoresUsed: (cores: string) => string;
   containersMemoryUsed: (memory: string) => string;
   containersDetailsShow: string;
@@ -126,6 +127,36 @@ export interface Dictionary {
   containersStopped: string;
   containersCPUReading: (container: string, cores: string) => string;
   containersMemoryReading: (container: string, memory: string) => string;
+  containersPausedCount: (count: number) => string;
+  containersStateAge: (age: string) => string;
+  containersUnhealthyCount: (count: number) => string;
+  containersRestartingCount: (count: number) => string;
+  containersUnreportedCount: (count: number) => string;
+  // containersStateLabel takes Docker's own state word and returns a
+  // readable one, falling back to the raw word for a state this build
+  // does not know rather than hiding it behind "unknown".
+  containersStateLabel: (state: string) => string;
+  containersStateUnreported: string;
+  containersStateUnavailable: string;
+  containersStateReading: (container: string, state: string) => string;
+  containersHealthLabel: (health: string) => string;
+  containersStoppedReading: string;
+  // Virtual machines (ADR-0015). vmState takes libvirt's own state key and
+  // is deliberately total: a state added to libvirt after this build must
+  // still render as something readable, not as a blank cell.
+  vmTitle: string;
+  vmSubtitle: string;
+  vmNoReading: string;
+  vmRunningCount: (count: number) => string;
+  vmNotRunningCount: (count: number) => string;
+  vmColumnName: string;
+  vmColumnVCPU: string;
+  vmColumnMemory: string;
+  vmColumnCPU: string;
+  vmState: (state: string) => string;
+  vmVCPUCount: (count: number) => string;
+  vmMemoryMax: (memory: string) => string;
+  vmCPUReading: (name: string, percent: string) => string;
   motherboardTitle: string;
   motherboardLabel: string;
   motherboardVersionLabel: string;
@@ -140,22 +171,16 @@ export interface Dictionary {
   networkTrafficTitle: string;
   networkReceiveLabel: string;
   networkTransmitLabel: string;
-  dashboardSubtitle: string;
-  updatedAtLabel: string;
-  agentVersionLabel: string;
-  lastSeenLabel: string;
   hostStale: string;
-  windowMetadataLabel: string;
   windowLabel: (minutes: number) => string;
   currentValueLabel: string;
   inspectedValueLabel: string;
+  publicSurfaceDetailsLabel: string;
   noSamples: string;
   memoryOfTotal: (used: string, total: string) => string;
   memoryAvailable: (available: string) => string;
   memoryUsedRatio: (ratio: string) => string;
-  swapFree: (free: string, total: string) => string;
   bytesPerSecond: (value: string) => string;
-  publicSurfaceSectionLabel: string;
   publicSurfaceHeading: string;
   publicSurfaceIntro: string;
   publicSurfacePendingHeading: string;
@@ -183,7 +208,6 @@ export interface Dictionary {
   powerOnMains: string;
   powerStateUnknown: string;
   powerStatusWord: (status: string) => string;
-  accessSectionLabel: string;
   tunnelsHeading: string;
   tunnelsActiveCount: (active: number, total: number) => string;
   tunnelsActivityNote: string;
@@ -191,11 +215,7 @@ export interface Dictionary {
   tunnelActive: string;
   tunnelInactive: string;
   tunnelStateUnreported: string;
-  tunnelBackendLabel: string;
   tunnelBackendState: (state: string) => string;
-  tunnelPeerLabel: string;
-  tunnelEndpointLabel: string;
-  tunnelHandshakeLabel: string;
   tunnelHandshakeNever: string;
   collectorStateHeading: string;
   collectorStateIntro: string;
@@ -203,7 +223,6 @@ export interface Dictionary {
   collectorCoreValue: string;
   collectorOptionalLabel: string;
   collectorOptionalValue: string;
-  inventorySectionLabel: string;
   disksHeading: string;
   updatesHeading: string;
   inventoryReportedAt: (time: string) => string;
@@ -247,10 +266,23 @@ export interface Dictionary {
   diskCapacityLabel: (capacity: string) => string;
   diskAvailableLabel: (available: string) => string;
   diskArrayType: (type: string) => string;
-  diskArrayMembership: (type: string, level: string, members: string) => string;
+  diskArrayMembership: (type: string, level: string, members: string | null) => string;
   diskArrayHealth: Record<"healthy" | "degraded" | "unknown", string>;
-  diskTableHeading: Record<"device" | "state" | "temperature" | "smart" | "usage", string>;
+  diskTableHeading: Record<"device" | "state" | "spin" | "temperature" | "smart" | "usage", string>;
   diskStateLabel: Record<"ok" | "critical" | "unknown", string>;
+  diskSpinState: Record<"active" | "standby" | "unknown", string>;
+  parityUnknown: string;
+  parityProgressUnknown: string;
+  parityMDKind: Record<"parity" | "mirror", string>;
+  parityMDAction: Record<"resync" | "recover" | "check" | "repair" | "reshape" | "idle" | "frozen" | "unknown", string>;
+  parityMDRunning: (device: string, kind: string, action: string, progress: string) => string;
+  parityMDIdle: (device: string, kind: string, lastAction: string, mismatches: string) => string;
+  paritySnapraidKind: Record<"sync" | "scrub", string>;
+  paritySnapraidRunning: (kind: string, progress: string) => string;
+  paritySnapraidValid: (kind: string, when: string) => string;
+  paritySnapraidFinished: (kind: string, status: string, when: string, errors: string) => string;
+  parityErrors: (errors: string) => string;
+  parityErrorsNotReported: string;
   diskNearlyFull: string;
   diskSmartVerdict: Record<"passed" | "failed", string>;
   diskTemperatureValue: (celsius: string) => string;
@@ -258,6 +290,17 @@ export interface Dictionary {
   diskMountpointsSummary: (count: string) => string;
   diskGroupLabel: (group: string) => string;
   diskGroupSummary: (used: string, capacity: string, percentage: string) => string;
+  // Summary lines for the disclosures the one-column layout folds detail
+  // into (<=760px). Each one states, in words, the status of what it hides:
+  // a closed block on a phone still answers "is this part OK?".
+  narrowDiskTableSummary: (count: number, worstState: string, nearlyFull: number) => string;
+  narrowUpdatesListSummary: (count: number) => string;
+  narrowEventsListSummary: (count: number, errors: number, warnings: number) => string;
+  narrowMotherboardSummary: (board: string) => string;
+  narrowJobsHistorySummary: (count: number, problems: number, successes: number) => string;
+  narrowSharesListSummary: (count: number) => string;
+  narrowWindowDetailSummary: string;
+  narrowCoverageSummary: string;
   sharesHeading: string;
   shareProtocol: (protocol: string) => string;
   shareMode: (mode: string) => string;
@@ -286,7 +329,6 @@ export interface Dictionary {
   dayYesterday: string;
   dayUnknown: string;
   rowInstantAria: (instant: string) => string;
-  eventDetails: string;
   eventLogsButton: string;
   eventLogsAria: (title: string) => string;
   eventsHistoryButton: string;
@@ -328,13 +370,54 @@ export interface Dictionary {
   jobNextExpected: (time: string) => string;
   jobSignal: (signal: string) => string;
   jobPeer: (hostID: string) => string;
-  jobStatsLabel: string;
   jobStat: (key: string) => string;
   jobLogsButton: string;
   jobLogsAria: (jobName: string) => string;
   jobStatus: Record<"success" | "warning" | "failed" | "timeout" | "killed" | "running", string>;
+  // Dense overview: the band of constants, the host bar and the three
+  // columns. Every label here names a host-wide fact, so the wording has to
+  // work in a cell about 11 rem wide.
+  bandSectionLabel: string;
+  bandMemoryLabel: string;
+  bandNetworkInLabel: string;
+  bandNetworkOutLabel: string;
+  bandStorageLabel: string;
+  bandPeak: (value: string) => string;
+  bandTemperatureHottestCore: (temperature: string) => string;
+  bandSwapUsed: (used: string, total: string) => string;
+  bandStorageDevices: (count: number) => string;
+  bandSmartPassed: (count: number) => string;
+  bandSmartFailed: (count: number) => string;
+  bandSmartUnreported: (count: number) => string;
+  bandArraysDegraded: (count: number) => string;
+  bandNoContext: string;
+  bandStorageUnreported: string;
+  hostBarUpdatesPending: (count: number) => string;
+  hostBarAgent: (version: string) => string;
+  hostBarLastSeen: (age: string) => string;
+  hostBarSampleAge: (age: string) => string;
+  columnSystemLabel: string;
+  columnServicesLabel: string;
+  columnOperationsLabel: string;
+  windowDetailLabel: string;
+  memorySwapLabel: string;
+  memorySwapNone: string;
+  memorySwapUsage: (ratio: string) => string;
+  powerOnBatteryShort: string;
+  tunnelTableHeading: Record<"tunnel" | "state" | "peer" | "handshake", string>;
+  tunnelHandshakeNotApplicable: string;
+  packageVersionUnreported: string;
+  packageVersionTransition: string;
+  packageRowDetails: string;
+  updatesWholePlanNote: string;
+  eventSource: (source: string) => string;
+  eventsSeeAll: string;
+  jobsRunningLabel: string;
+  jobProgressUnknown: string;
+  jobProgressAria: (jobName: string, percentage: string) => string;
+  jobTriggerUnreported: string;
+  jobDuration: (seconds: string) => string;
   loading: string;
-  noEvents: string;
   unexpectedErrorHeading: string;
   unexpectedErrorBody: string;
   reloadPage: string;

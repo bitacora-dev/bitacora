@@ -75,7 +75,9 @@ func runSmartctl(ctx context.Context, device string) ([]byte, error) {
 	cctx, cancel := context.WithTimeout(ctx, perDeviceLimit)
 	defer cancel()
 
-	out, err := exec.CommandContext(cctx, "smartctl", "--json", "-a", "/dev/"+device).Output()
+	// -n standby must precede the query: smartctl then returns its JSON
+	// diagnostic for a parked drive without spinning it up.
+	out, err := exec.CommandContext(cctx, "smartctl", "--json", "-n", "standby", "-a", "/dev/"+device).Output()
 	if err != nil {
 		// smartctl's exit code encodes device health bits, not just
 		// success/failure — it can legitimately exit non-zero while still

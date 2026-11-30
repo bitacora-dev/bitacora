@@ -1,7 +1,7 @@
 import type { Summary } from "../api";
 import { formatBytes } from "../bytes";
 import { useTranslation } from "../i18n";
-import { memorySnapshot } from "../overview";
+import { memoryBreakdown, memorySnapshot } from "../overview";
 import Sparkline from "./Sparkline";
 
 // Memory as a meter, not a chart. The question is "how much room is left",
@@ -10,6 +10,12 @@ import Sparkline from "./Sparkline";
 // that has been climbing all window looks different from one that is simply
 // busy.
 //
+// The bar is segmented when the host reports enough to split it: in use, ZFS
+// cache (only on ZFS hosts), cache, and free. Each segment is named in a
+// legend with its size, so no segment is told apart by colour alone. A host
+// that reports no cache split gets in use and available, and the panel says
+// the split is missing rather than drawing a cache of zero.
+//
 // Swap is a separate bar because it answers a separate question: RAM at 80 %
 // is a well-used machine, swap at 80 % is a machine in trouble.
 export default function MemoryPanel({ summary }: { summary: Summary }) {
@@ -17,6 +23,16 @@ export default function MemoryPanel({ summary }: { summary: Summary }) {
   const memory = memorySnapshot(summary);
   const percent = new Intl.NumberFormat(intlTag, { style: "percent", maximumFractionDigits: 1 });
   const bytes = (value: number) => formatBytes(value, intlTag);
+
+  const breakdown = memoryBreakdown(summary);
+  const segments = breakdown === null
+    ? []
+    : [
+        { key: "used", label: t.memoryLegendUsed, value: breakdown.usedBytes },
+        ...(breakdown.zfsArcBytes === null ? [] : [{ key: "arc", label: t.memoryLegendZfsArc, value: breakdown.zfsArcBytes }]),
+        ...(breakdown.cacheBytes === null ? [] : [{ key: "cache", label: t.memoryLegendCache, value: breakdown.cacheBytes }]),
+        { key: "free", label: breakdown.cacheReported ? t.memoryLegendFree : t.memoryLegendAvailable, value: breakdown.freeBytes },
+      ];
 
   const swapRatio =
     memory.swapTotalBytes !== null && memory.swapUsedBytes !== null && memory.swapTotalBytes > 0
@@ -32,14 +48,41 @@ export default function MemoryPanel({ summary }: { summary: Summary }) {
 
       <div className="memory-meter">
         <Sparkline points={summary.memory} ceiling={1} tone="gold" />
-        <div
-          className="usage-bar usage-bar--memory"
-          role="img"
-          aria-label={memory.usedRatio === null ? t.noSamples : t.memoryUsedRatio(percent.format(memory.usedRatio))}
-        >
-          <span style={{ width: `${(memory.usedRatio ?? 0) * 100}%` }} />
-        </div>
+        {breakdown === null ? (
+          <div
+            className="usage-bar usage-bar--memory"
+            role="img"
+            aria-label={memory.usedRatio === null ? t.noSamples : t.memoryUsedRatio(percent.format(memory.usedRatio))}
+          >
+            <span style={{ width: `${(memory.usedRatio ?? 0) * 100}%` }} />
+          </div>
+        ) : (
+          <div
+            className="usage-bar memory-segments"
+            role="img"
+            aria-label={t.memoryBreakdownAria(segments.map((segment) => `${segment.label} ${bytes(segment.value)}`).join(", "))}
+          >
+            {segments.map((segment) => (
+              <span key={segment.key} className={`memory-segment memory-segment--${segment.key}`} style={{ width: `${(segment.value / breakdown.totalBytes) * 100}%` }} />
+            ))}
+          </div>
+        )}
       </div>
+
+      {breakdown !== null && (
+        <>
+          <ul className="memory-legend">
+            {segments.map((segment) => (
+              <li key={segment.key}>
+                <span className={`memory-swatch memory-swatch--${segment.key}`} aria-hidden="true" />
+                <span>{segment.label}</span>
+                <strong>{bytes(segment.value)}</strong>
+              </li>
+            ))}
+          </ul>
+          {!breakdown.cacheReported && <p className="memory-panel-context">{t.memoryCacheUnreported}</p>}
+        </>
+      )}
 
       <p className="memory-panel-context">
         {memory.usedBytes !== null && memory.totalBytes !== null

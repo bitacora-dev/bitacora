@@ -36,6 +36,9 @@ function render(overrides: Partial<Parameters<typeof HostBar>[0]> = {}) {
         hostStale={false}
         ups={null}
         updates={null}
+        uptime={null}
+        load={null}
+        system={{ os: null, kernel: null }}
         hostIDCopyStatus="idle"
         onCopyHostID={() => {}}
         onAddServer={() => {}}
@@ -50,6 +53,32 @@ function render(overrides: Partial<Parameters<typeof HostBar>[0]> = {}) {
 }
 
 describe("HostBar", () => {
+  it("shows uptime, load, OS and kernel in words when the host reported them", () => {
+    const markup = render({
+      uptime: { days: 12, hours: 3, minutes: 4 },
+      load: { one: 0.5, five: 1.25, fifteen: 2 },
+      system: { os: "Debian GNU/Linux 12 (bookworm)", kernel: "6.1.0-18-amd64" },
+    });
+    expect(markup).toContain("Encendido 12 d 3 h");
+    expect(markup).toContain("Carga 0,50 · 1,25 · 2,00 (1, 5, 15 min)");
+    expect(markup).toContain("Debian GNU/Linux 12 (bookworm)");
+    expect(markup).toContain("Kernel 6.1.0-18-amd64");
+  });
+
+  // Absent is not zero: a host that never reported uptime or load must not
+  // read "up 0 min" or "load 0.00".
+  it("draws no uptime, load, OS or kernel chip for what the host never reported", () => {
+    const markup = render();
+    expect(markup).not.toContain("Encendido");
+    expect(markup).not.toContain("Carga");
+    expect(markup).not.toContain("Kernel");
+    expect(markup).not.toContain("host-bar-system");
+  });
+
+  it("keeps a measured zero uptime as a measurement", () => {
+    expect(render({ uptime: { days: 0, hours: 0, minutes: 0 } })).toContain("Encendido 0 min");
+  });
+
   it("states the averaging window the hub reported", () => {
     expect(render({ windowMinutes: 15 })).toContain(es.windowLabel(15));
   });

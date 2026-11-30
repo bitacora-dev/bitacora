@@ -2277,6 +2277,7 @@ body {
 }
 
 .host-bar-window,
+.host-bar-system,
 .host-bar-agent,
 .host-bar-lastseen,
 .host-bar-updates {
@@ -2383,7 +2384,7 @@ body {
 
 .constants-band {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -2619,6 +2620,48 @@ body {
 }
 
 .usage-bar--memory span { background: var(--gold); }
+
+/* The segmented bar. Segments sit side by side inside the existing track and
+   never overlap; the legend below names each one in words, so the fills are
+   an aid and not the only carrier of meaning. The widths are shares of total
+   RAM, so what the track leaves uncovered is rounding only. */
+.memory-segments { display: flex; }
+.memory-segments .memory-segment { flex: none; display: block; height: 100%; border-radius: 0; }
+.memory-segments .memory-segment--used,
+.memory-swatch--used { background: var(--gold); }
+.memory-segments .memory-segment--arc,
+.memory-swatch--arc { background: var(--muted); }
+.memory-segments .memory-segment--cache,
+.memory-swatch--cache { background: var(--cyan); }
+.memory-segments .memory-segment--free,
+.memory-swatch--free { background: var(--line); }
+
+.memory-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--label);
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.memory-legend li {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.35rem;
+}
+
+.memory-legend strong { color: var(--text); }
+
+.memory-swatch {
+  width: 0.7rem;
+  height: 0.7rem;
+  border-radius: 2px;
+  align-self: center;
+}
 .usage-bar--swap span { background: var(--red); }
 
 /* --- containers: a grid of cells ---------------------------------- */
@@ -3066,14 +3109,23 @@ body {
   .band-cell-context { font-size: 0.6875rem; }
 }
 
+/* Six cells need about 150 px each to keep their number and context legible,
+   which a tablet-width band no longer has, so between the phone layout and
+   980 px they take two rows of three. */
+@media (width > 760px) and (width < 980px) {
+  .constants-band { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .band-cell:nth-child(3n + 1) { border-left: none; }
+  .band-cell:nth-child(n + 4) { border-top: 1px solid var(--line-soft); }
+}
+
 @media (width < 980px) {
   .window-detail { grid-template-columns: 1fr; }
   .chart-canvas { height: 220px; }
   .container-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-/* One column. The band keeps two columns because five cells side by side at
-   390 px is five unreadable slivers, and every control grows to a 44 px
+/* One column. The band keeps two columns because six cells side by side at
+   390 px is six unreadable slivers, and every control grows to a 44 px
    touch target. */
 @media (width <= 760px) {
   .overview-columns { grid-template-columns: 1fr; }
@@ -3085,7 +3137,7 @@ body {
   .band-cell:nth-child(odd) { border-left: none; }
   .band-cell:first-child,
   .band-cell:nth-child(2) { border-top: none; }
-  /* The fifth cell has no neighbour, so it takes the full width instead of
+  /* An odd last cell (a host that hides one) takes the full width instead of
      leaving a hole beside it. */
   .band-cell:last-child:nth-child(odd) { grid-column: 1 / -1; }
 
@@ -3304,5 +3356,5 @@ body {
   .dashboard-shell--tall-portrait .overview-column:last-child { grid-column: auto; }
   .dashboard-shell--tall-portrait .window-detail { grid-template-columns: 1fr; }
   .dashboard-shell--tall-portrait .chart-canvas { height: clamp(16rem, 18vh, 20rem); }
-  .dashboard-shell--tall-portrait .constants-band { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .dashboard-shell--tall-portrait .constants-band { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 }

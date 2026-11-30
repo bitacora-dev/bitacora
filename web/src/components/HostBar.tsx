@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { Host, Inventory } from "../api";
 import { useTranslation } from "../i18n";
 import { ageSeconds, formatAge } from "../relativeTime";
-import { pendingUpdateItems } from "../overview";
+import { pendingUpdateItems, type LoadAverage, type SystemIdentity, type UptimeParts } from "../overview";
 import { PowerChip } from "./PowerPanel";
 
 // Six collector cycles without a sample, the same threshold the processor
@@ -34,6 +34,12 @@ interface Props {
   hostStale: boolean;
   ups: Inventory | null;
   updates: Inventory | null;
+  // Each of these is null when the agent has not reported it, and a null
+  // draws no chip at all: an uptime or a load the host never gave is not
+  // "up 0 min" or "load 0.00".
+  uptime: UptimeParts | null;
+  load: LoadAverage | null;
+  system: SystemIdentity;
   hostIDCopyStatus: "idle" | "copied" | "failed";
   onCopyHostID: () => void;
   onAddServer: () => void;
@@ -53,6 +59,9 @@ export default function HostBar({
   hostStale,
   ups,
   updates,
+  uptime,
+  load,
+  system,
   hostIDCopyStatus,
   onCopyHostID,
   onAddServer,
@@ -67,6 +76,7 @@ export default function HostBar({
   const lastSeenAge = formatAge(lastSeenAt, intlTag);
   // Absent inventory is "the collector has not reported", which is not
   // "nothing is pending": the count only appears once a list exists.
+  const loadFormat = new Intl.NumberFormat(intlTag, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const pending = updates === null ? null : pendingUpdateItems(updates).length;
 
   return (
@@ -101,6 +111,14 @@ export default function HostBar({
         {hostStale && lastSeenAge !== null && (
           <span className="host-bar-lastseen host-bar-lastseen--stale">
             {t.hostBarLastSeen(lastSeenAge)}
+          </span>
+        )}
+        {system.os !== null && <span className="host-bar-system">{system.os}</span>}
+        {system.kernel !== null && <span className="host-bar-system">{t.hostBarKernel(system.kernel)}</span>}
+        {uptime !== null && <span className="host-bar-system">{t.hostBarUptime(uptime.days, uptime.hours, uptime.minutes)}</span>}
+        {load !== null && (
+          <span className="host-bar-system">
+            {t.hostBarLoad(loadFormat.format(load.one), loadFormat.format(load.five), loadFormat.format(load.fifteen))}
           </span>
         )}
         <PowerChip inventory={ups} />

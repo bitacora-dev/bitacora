@@ -21,7 +21,7 @@ import AccessTunnelsPanel from "./components/AccessTunnelsPanel";
 import SharesPanel from "./components/SharesPanel";
 import ContainerPanel from "./components/ContainerPanel";
 import VirtualMachinePanel from "./components/VirtualMachinePanel";
-import { newestSampleAt } from "./overview";
+import { loadAverage, newestSampleAt, systemIdentity, uptimeParts } from "./overview";
 import { pollInto, startPolling } from "./polling";
 import { formatBytes } from "./bytes";
 import { useTranslation } from "./i18n";
@@ -510,6 +510,12 @@ export default function App() {
         hostStale={hostStale}
         ups={ups}
         updates={updates}
+        // A silent host's last uptime and load would read as current, so the
+        // bar drops them until the agent is heard from again. OS and kernel
+        // are identity, not liveness, and stay.
+        uptime={hostStale || !summary ? null : uptimeParts(summary)}
+        load={hostStale || !summary ? null : loadAverage(summary)}
+        system={systemIdentity(hardwareIdentity)}
         hostIDCopyStatus={hostIDCopyStatus}
         onCopyHostID={() => { void copyHostID(); }}
         onAddServer={() => setAddServerOpen((open) => !open)}

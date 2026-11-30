@@ -131,6 +131,12 @@ export interface BitacoraEvent {
   schema?: number;
 }
 
+export interface DiskIOSeries {
+  device: string;
+  read_bytes_per_second: SeriesPoint[];
+  written_bytes_per_second: SeriesPoint[];
+}
+
 export interface Summary {
   host_id: string;
   generated_at: string;
@@ -146,6 +152,20 @@ export interface Summary {
   memory_swap_free_bytes: SeriesPoint[];
   network_rx_bytes_per_second: SeriesPoint[];
   network_tx_bytes_per_second: SeriesPoint[];
+  // Host-wide disk throughput over the physical devices the agent reports.
+  // An empty series is "not reported", never an idle disk.
+  disk_read_bytes_per_second: SeriesPoint[];
+  disk_written_bytes_per_second: SeriesPoint[];
+  disk_io: DiskIOSeries[];
+  uptime_seconds: SeriesPoint[];
+  load_average_1m: SeriesPoint[];
+  load_average_5m: SeriesPoint[];
+  load_average_15m: SeriesPoint[];
+  // Reclaimable cache (Buffers + Cached - Shmem + SReclaimable), tmpfs and
+  // shared memory, and the ZFS ARC size (only on hosts with ZFS).
+  memory_cache_bytes: SeriesPoint[];
+  memory_shmem_bytes: SeriesPoint[];
+  memory_zfs_arc_bytes: SeriesPoint[];
   public_surface: PublicSurface;
   containers: ContainerSeries[];
   vms: VMSeries[];

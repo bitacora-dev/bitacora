@@ -38,6 +38,19 @@ const (
 	// replace-the-whole-snapshot semantics means whichever collector
 	// wrote last would otherwise silently erase the other's fields.
 	InventoryShareUsage InventoryKind = "share_usage"
+	// InventoryDockerContainer is the per-container state, health, image
+	// and creation instant the docker collector reads through
+	// docker-socket-proxy (ADR-0005 lists exactly this metadata as the
+	// proxy's reason to exist).
+	//
+	// It is an Inventory rather than a metric series because that is the
+	// shape the data has: a container's state is a declarative list
+	// entry, not a number sampled over time, and ADR-0006 caps a host at
+	// 2000 active series — one series per container per state would spend
+	// that budget on encoding a word as a number. The snapshot's
+	// replace-in-full semantics also match the question being asked:
+	// "which containers exist right now, and what is each one doing".
+	InventoryDockerContainer InventoryKind = "docker_container"
 )
 
 // InventoryItem is one entry of an Inventory snapshot — one share, one VM,

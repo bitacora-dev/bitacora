@@ -104,15 +104,16 @@ const renderContainers = (containers: ContainerSeries[]) =>
   renderToStaticMarkup(<LocaleProvider><ContainerPanel containers={containers} formatBytes={(n) => `${n} B`} /></LocaleProvider>);
 
 describe("containers header", () => {
-  it("states the stopped count beside the running count", () => {
+  it("does not infer lifecycle counts from telemetry alone", () => {
     phone();
     const html = renderContainers([
       series("a", "2026-11-27T09:01:00Z"),
       series("b", "2026-11-27T09:01:00Z"),
       series("old", "2026-11-27T09:00:00Z"),
     ]);
-    expect(html).toContain(dictionaries.es.containersActiveCount(2));
-    expect(html).toContain(dictionaries.es.containersStoppedCount(1));
+    expect(html).not.toContain(dictionaries.es.containersActiveCount(2));
+    expect(html).not.toContain(dictionaries.es.containersStoppedCount(1));
+    expect(html).toContain(dictionaries.es.containersStateUnavailable);
   });
 
   it("never prints a zero stopped count", () => {

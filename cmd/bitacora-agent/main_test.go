@@ -295,3 +295,57 @@ func TestBuildRegistryIncludesProductionCollectors(t *testing.T) {
 		t.Fatalf("unexpected production collector catalog: got %v, want %v", got, want)
 	}
 }
+
+// The docker collector's metadata client only exists when it is handed a
+// proxy URL, and until this was wired the agent resolved every collector
+// with an empty Config — so the socket-proxy path was unreachable in
+// production no matter what the operator deployed.
+func TestParseConfig_ReadsDockerSocketProxyURL(t *testing.T) {
+	t.Setenv("BITACORA_HUB_URL", "")
+	t.Setenv("BITACORA_TOKEN", "")
+	t.Setenv("BITACORA_TOKEN_FILE", "")
+	t.Setenv("BITACORA_DOCKER_SOCKET_PROXY_URL", "http://127.0.0.1:2375")
+
+	oldArgs := os.Args
+	oldCommandLine := flag.CommandLine
+	t.Cleanup(func() {
+		os.Args = oldArgs
+		flag.CommandLine = oldCommandLine
+	})
+	os.Args = []string{"bitacora-agent"}
+	flag.CommandLine = flag.NewFlagSet(os.Args[0], flag.ContinueOnError)
+
+	cfg, err := parseConfig()
+	if err != nil {
+		t.Fatalf("unexpected error parsing config: %v", err)
+	}
+	if cfg.dockerProxyURL != "http://127.0.0.1:2375" {
+		t.Fatalf("expected the docker-socket-proxy URL from the environment, got %q", cfg.dockerProxyURL)
+	}
+}
+
+// No proxy deployed is a supported degraded mode (ADR-0005), not a
+// startup error.
+func TestParseConfig_DockerSocketProxyURLIsOptional(t *testing.T) {
+	t.Setenv("BITACORA_HUB_URL", "")
+	t.Setenv("BITACORA_TOKEN", "")
+	t.Setenv("BITACORA_TOKEN_FILE", "")
+	t.Setenv("BITACORA_DOCKER_SOCKET_PROXY_URL", "")
+
+	oldArgs := os.Args
+	oldCommandLine := flag.CommandLine
+	t.Cleanup(func() {
+		os.Args = oldArgs
+		flag.CommandLine = oldCommandLine
+	})
+	os.Args = []string{"bitacora-agent"}
+	flag.CommandLine = flag.NewFlagSet(os.Args[0], flag.ContinueOnError)
+
+	cfg, err := parseConfig()
+	if err != nil {
+		t.Fatalf("a missing docker-socket-proxy must not fail startup: %v", err)
+	}
+	if cfg.dockerProxyURL != "" {
+		t.Fatalf("expected no proxy URL, got %q", cfg.dockerProxyURL)
+	}
+}

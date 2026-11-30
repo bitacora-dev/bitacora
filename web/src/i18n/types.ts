@@ -127,6 +127,20 @@ export interface Dictionary {
   containersStopped: string;
   containersCPUReading: (container: string, cores: string) => string;
   containersMemoryReading: (container: string, memory: string) => string;
+  containersPausedCount: (count: number) => string;
+  containersStateAge: (age: string) => string;
+  containersUnhealthyCount: (count: number) => string;
+  containersRestartingCount: (count: number) => string;
+  containersUnreportedCount: (count: number) => string;
+  // containersStateLabel takes Docker's own state word and returns a
+  // readable one, falling back to the raw word for a state this build
+  // does not know rather than hiding it behind "unknown".
+  containersStateLabel: (state: string) => string;
+  containersStateUnreported: string;
+  containersStateUnavailable: string;
+  containersStateReading: (container: string, state: string) => string;
+  containersHealthLabel: (health: string) => string;
+  containersStoppedReading: string;
   // Virtual machines (ADR-0015). vmState takes libvirt's own state key and
   // is deliberately total: a state added to libvirt after this build must
   // still render as something readable, not as a blank cell.

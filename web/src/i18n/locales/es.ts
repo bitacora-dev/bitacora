@@ -1,5 +1,24 @@
 import type { Dictionary } from "../types";
 
+// Docker's state and health vocabulary. A word missing from these tables
+// is printed as Docker sent it (see containersStateLabel): a state this
+// build has not seen is still information.
+const CONTAINER_STATES_ES: Record<string, string> = {
+  created: "Creado",
+  running: "En marcha",
+  paused: "En pausa",
+  restarting: "Reiniciando",
+  removing: "Eliminando",
+  exited: "Detenido",
+  dead: "Muerto",
+};
+
+const CONTAINER_HEALTH_ES: Record<string, string> = {
+  starting: "Comprobando salud",
+  healthy: "Saludable",
+  unhealthy: "Sin salud",
+};
+
 export const es: Dictionary = {
   brand: "Bitácora",
   signInHeading: "Acceder a Bitácora",
@@ -126,6 +145,17 @@ export const es: Dictionary = {
   containersStopped: "Ya no reporta",
   containersCPUReading: (container, cores) => `${container}: ${cores} núcleos en uso`,
   containersMemoryReading: (container, memory) => `${container}: ${memory} de memoria`,
+  containersPausedCount: (count) => (count === 1 ? "1 en pausa" : `${count} en pausa`),
+  containersStateAge: (age) => `Estado de ${age}`,
+  containersUnhealthyCount: (count) => (count === 1 ? "1 no saludable" : `${count} no saludables`),
+  containersRestartingCount: (count) => (count === 1 ? "1 reiniciándose" : `${count} reiniciándose`),
+  containersUnreportedCount: (count) => `${count} sin estado`,
+  containersStateLabel: (state) => CONTAINER_STATES_ES[state] ?? state,
+  containersStateUnreported: "Sin estado",
+  containersStateUnavailable: "No hay estado por contenedor disponible. Lo da docker-socket-proxy, que o no está configurado en este servidor o no se pudo alcanzar. Sin él no se sabe cuáles están detenidos, y este panel no lo da por supuesto: solo muestra los que reportan recursos.",
+  containersStateReading: (container, state) => `${container}: ${state}`,
+  containersHealthLabel: (health) => CONTAINER_HEALTH_ES[health] ?? health,
+  containersStoppedReading: "detenido",
   vmTitle: "Máquinas virtuales",
   vmSubtitle: "Estado y asignación declarada por dominio, leídos del socket de solo lectura de libvirt.",
   vmNoReading: "Sin lectura",

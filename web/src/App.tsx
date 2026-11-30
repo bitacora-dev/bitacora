@@ -109,6 +109,7 @@ export default function App() {
   const [shares, setShares] = useState<Inventory | null>(null);
   const [shareUsage, setShareUsage] = useState<Inventory | null>(null);
   const [shareUsers, setShareUsers] = useState<Inventory | null>(null);
+  const [containerState, setContainerState] = useState<Inventory | null>(null);
   const [secondFactorAvailable, setSecondFactorAvailable] = useState(false);
 
   const [token, setToken] = useState<string | null>(getDeviceToken);
@@ -190,13 +191,17 @@ export default function App() {
     // The UPS reports every minute and the VPN helper every thirty seconds:
     // both describe the server's current state, so they poll with the rest of
     // the live dashboard rather than on the slow inventory cadence.
-    const [nextDisks, nextUpdates, nextHardwareIdentity, nextCPUTopology, nextUPS, nextTunnels, nextVMs] = await Promise.all([
+    // Container state belongs in this group, not the slow one: the docker
+    // collector runs every 30s and the answer is "what is running right
+    // now", which goes stale as fast as the rest of the live dashboard.
+    const [nextDisks, nextUpdates, nextHardwareIdentity, nextCPUTopology, nextUPS, nextTunnels, nextContainerState, nextVMs] = await Promise.all([
       fetchInventory(hostID, "disk"),
       fetchInventory(hostID, "package_update"),
       fetchInventory(hostID, "hardware_identity"),
       fetchInventory(hostID, "cpu_topology"),
       fetchInventory(hostID, "ups"),
       fetchInventory(hostID, "vpn_tunnel"),
+      fetchInventory(hostID, "docker_container"),
       // VMs poll with the live dashboard, not on the slow inventory
       // cadence: the panel pairs this snapshot with the CPU rate in
       // summary.vms, and a stale state next to a live percentage would
@@ -209,6 +214,7 @@ export default function App() {
     setCPUTopology(nextCPUTopology);
     setUPS(nextUPS);
     setTunnels(nextTunnels);
+    setContainerState(nextContainerState);
     setVMs(nextVMs);
     return nextUpdates;
   }, [hostID]);
@@ -245,6 +251,8 @@ export default function App() {
     setCPUTopology(null);
     setUPS(null);
     setTunnels(null);
+    setContainerState(null);
+    setVMs(null);
     setShares(null);
     setShareUsage(null);
     setShareUsers(null);
@@ -622,7 +630,7 @@ export default function App() {
             </section>
 
             <section className="overview-column" aria-label={t.columnServicesLabel}>
-              <ContainerPanel containers={summary.containers ?? []} formatBytes={bytes} />
+              <ContainerPanel containers={summary.containers ?? []} formatBytes={bytes} state={containerState} />
               {/* "What is this host running" is the services column's
                   question, and a VM is the heavier half of the answer, so
                   the panel sits directly under the containers it is

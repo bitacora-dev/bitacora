@@ -61,6 +61,19 @@ export interface ContainerSeries {
   memory_bytes: SeriesPoint[];
 }
 
+// ContainerState is Docker's own lifecycle vocabulary, as the agent reads
+// it from docker-socket-proxy and puts it in the "docker_container"
+// inventory's `state` attr.
+//
+// The union stays open on purpose: a newer Docker can report a state this
+// build has no word for, and the panel has to print it rather than
+// silently reclassify it as something it recognises.
+export type ContainerState = "created" | "running" | "paused" | "restarting" | "removing" | "exited" | "dead" | (string & {});
+
+// ContainerHealth only exists for an image that declares a healthcheck.
+// Its absence is "this image has no healthcheck", which is not the same
+// claim as "healthy" and must never be drawn as one.
+export type ContainerHealth = "starting" | "healthy" | "unhealthy" | (string & {});
 // VMSeries mirrors hubapi.VMSeries: one libvirt domain's own CPU series,
 // already differentiated per domain by the hub (ADR-0015).
 //

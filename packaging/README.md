@@ -54,7 +54,17 @@ Then install and start the service:
    host reachable from the internet, also uncomment
    `BITACORA_PUBLIC_EXPOSED=1`: the public-surface collector is gated on it
    and stays off otherwise, so the dashboard's public surface panel will
-   report that nothing was measured rather than a reassuring zero.
+   report that nothing was measured rather than a reassuring zero. If a
+   read-only docker-socket-proxy is deployed, also set
+   `BITACORA_DOCKER_SOCKET_PROXY_URL`: without it the docker collector
+   still reports per-container CPU and memory from cgroup v2, but the
+   dashboard has no container names, images or lifecycle states, so it
+   cannot say which containers are stopped.
+
+   Setting this URL also turns on the `pkgupdates` collector's Docker image
+   check, because both collectors read the same key. That check makes
+   outbound HTTPS requests to container registries (see "Outbound registry
+   checks" below). Leave the URL unset if the host must not contact them.
 4. Write the enrollment token to the configured token path, owned by
    `root:bitacora` with mode `0640`. The enrollment command displayed by the
    hub creates those permissions automatically.
@@ -67,6 +77,30 @@ Then install and start the service:
 Do not put `BITACORA_TOKEN` directly in the environment file. Keep the token
 in the configured root-owned file so the service reads it without exposing it
 in process environment inspection.
+
+## Outbound registry checks
+
+Setting `BITACORA_DOCKER_SOCKET_PROXY_URL` is the only switch for two
+behaviours: the docker collector's container state, and the `pkgupdates`
+collector's pending-image-update check (ADR-0017). There is no separate
+opt-out for the second one.
+
+What the image check does, every 6 hours (the first run happens one interval
+after the agent starts, not at startup):
+
+- One `GET /images/json` to the proxy, then, for each local image that has a
+  real tag and a registry digest (running or not), one `HEAD` of the image's
+  manifest on its registry (`registry-1.docker.io` for Docker Hub images,
+  the image's own host otherwise).
+- If the registry answers `401`, one `GET` to the token endpoint named in
+  its `WWW-Authenticate` header (`auth.docker.io` for Docker Hub) and a
+  second `HEAD`. Anonymous only: no credentials are ever sent.
+- Requests are sequential, each capped at 10 seconds; the whole collection
+  is capped at 2 minutes. Nothing is cached between runs.
+
+Before the docker proxy URL was passed to the collectors, these checks could
+not run in production at all. An operator who sets the URL now will see this
+new outbound traffic from the host.
 
 ## Spool directions
 

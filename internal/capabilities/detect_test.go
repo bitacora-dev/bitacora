@@ -223,6 +223,21 @@ func TestDetect_SurfaceCapabilities(t *testing.T) {
 	}
 }
 
+// A host running only the modular libvirt daemons has no libvirt-sock-ro,
+// but virtqemud-sock-ro is the same read-only protocol.
+func TestDetect_LibvirtDetectedViaModularSocket(t *testing.T) {
+	cfg := fakeRoot(t, nil, []string{"/var/run/libvirt"})
+	if err := os.WriteFile(filepath.Join(cfg.Root, "/var/run/libvirt/virtqemud-sock-ro"), nil, 0o644); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	m := Detect(cfg, "01HOST", "myhost", "0.1.0", time.Unix(0, 0).UTC())
+
+	if got := m.Capabilities[VMLibvirt]; !got.Available {
+		t.Errorf("expected %s to be available via the modular socket, got %+v", VMLibvirt, got)
+	}
+}
+
 func TestDetect_SurfaceCapabilitiesAbsent(t *testing.T) {
 	cfg := fakeRoot(t, nil, nil)
 	m := Detect(cfg, "01HOST", "myhost", "0.1.0", time.Unix(0, 0).UTC())

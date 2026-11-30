@@ -126,6 +126,31 @@ export const en: Dictionary = {
   containersStopped: "No longer reporting",
   containersCPUReading: (container, cores) => `${container}: ${cores} cores in use`,
   containersMemoryReading: (container, memory) => `${container}: ${memory} of memory`,
+  vmTitle: "Virtual machines",
+  vmSubtitle: "State and declared allocation per domain, read from libvirt's read-only socket.",
+  vmNoReading: "No reading",
+  vmRunningCount: (count) => (count === 1 ? "1 running" : `${count} running`),
+  vmNotRunningCount: (count) => (count === 1 ? "1 not running" : `${count} not running`),
+  vmColumnName: "Machine",
+  vmColumnVCPU: "vCPU",
+  vmColumnMemory: "Memory",
+  vmColumnCPU: "CPU",
+  vmState: (state) => {
+    switch (state) {
+      case "running": return "Running";
+      case "blocked": return "Running (waiting on I/O)";
+      case "paused": return "Paused";
+      case "shutdown": return "Shutting down";
+      case "shutoff": return "Shut off";
+      case "crashed": return "Crashed";
+      case "pmsuspended": return "Suspended by the guest";
+      case "nostate": return "Unknown state";
+      default: return `Unrecognised state (${state})`;
+    }
+  },
+  vmVCPUCount: (count) => (count === 1 ? "1 vCPU" : `${count} vCPU`),
+  vmMemoryMax: (memory) => `of ${memory} max`,
+  vmCPUReading: (name, percent) => `${name}: ${percent} of its assigned vCPUs`,
   motherboardTitle: "Motherboard",
   motherboardLabel: "Manufacturer and model",
   motherboardVersionLabel: "Board version",

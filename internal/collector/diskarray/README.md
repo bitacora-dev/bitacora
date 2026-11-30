@@ -53,7 +53,7 @@ to report, so no capability gate is needed.
   calls `smartctl --json -n standby -a`: its closed command list and a device
   name enumerated from `/sys/block` keep this within ADR-0005/0012, while
   `-n standby` prevents waking a parked drive. It writes `spin_states` into
-  the SMART spool entry, decided only from the reply's ATA `power_mode.name`
+  the SMART spool entry, decided only from structured fields (ATA `power_mode.name` on smartctl >= 7.5, else the "Device is in STANDBY mode" message, else ATA replies carrying SMART data)
   (never a substring of the reply, which echoes its own `argv`; NVMe/SCSI
   replies carry none and stay unknown) and this collector emits `spin_state=active|standby`.
   A missing helper result remains absent; the web UI spells that state as

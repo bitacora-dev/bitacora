@@ -63,16 +63,46 @@ func TestRun_ParkedDriveIsStandbyWithoutInventingSMARTFields(t *testing.T) {
 	}
 }
 
-func TestRun_NoPowerModeOrMalformedReplyHasNoSpinState(t *testing.T) {
+func TestRun_74ActiveATAWithoutPowerModeIsActive(t *testing.T) {
+	// smartctl 7.4 has no power_mode, and the argv still says "standby".
+	reply := `{"json_format_version":[1,0],` + fmt.Sprintf(argvFmt, 0) +
+		`,"device":{"name":"/dev/sda","type":"sat","protocol":"ATA"},"smart_status":{"passed":true},"ata_smart_attributes":{"revision":16}}`
+	if got := runOne(t, reply).SpinStates["sda"]; got != "active" {
+		t.Fatalf("expected active from SMART data on an ATA device, got %q", got)
+	}
+}
+
+func TestRun_74ParkedReplyWithOnlyTheMessageIsStandby(t *testing.T) {
+	for _, mode := range []string{"STANDBY", "SLEEP", "STANDBY_Y"} {
+		reply := `{"smartctl":{"argv":["smartctl","--json","-n","standby","-a","/dev/sda"],"exit_status":2,` +
+			`"messages":[{"string":"Device is in ` + mode + ` mode, exit(2)","severity":"information"}]}}`
+		if got := runOne(t, reply).SpinStates["sda"]; got != "standby" {
+			t.Fatalf("%s: expected standby, got %q", mode, got)
+		}
+	}
+}
+
+func TestRun_PowerModeNameWinsOverOtherEvidence(t *testing.T) {
+	reply := `{"power_mode":{"name":"STANDBY"},"device":{"protocol":"ATA"},"smart_status":{"passed":true}}`
+	if got := runOne(t, reply).SpinStates["sda"]; got != "standby" {
+		t.Fatalf("expected power_mode to decide, got %q", got)
+	}
+}
+
+func TestRun_NoSpinStateWhenEvidenceIsMissingOrNotATA(t *testing.T) {
 	for name, reply := range map[string]string{
-		"nvme without power_mode": `{` + fmt.Sprintf(argvFmt, 0) + `,"model_name":"nvme"}`,
-		"unknown name":            `{"power_mode":{"name":"WEIRD"}}`,
-		"wrong type":              `{"power_mode":42}`,
-		"not an object":           `[1,2]`,
+		"argv mentions standby only":       `{` + fmt.Sprintf(argvFmt, 0) + `,"device":{"protocol":"ATA"}}`,
+		"ata without smart data":           `{"device":{"protocol":"ATA"},"model_name":"x"}`,
+		"nvme with smart status":           `{"device":{"protocol":"NVMe"},"smart_status":{"passed":true}}`,
+		"scsi with smart status":           `{"device":{"protocol":"SCSI"},"smart_status":{"passed":true}}`,
+		"non-standby mode in message":      `{"smartctl":{"messages":[{"string":"Device is in IDLE mode, exit(2)"}]},"device":{"protocol":"ATA"}}`,
+		"standby text but not the message": `{"smartctl":{"messages":[{"string":"standby disabled by user"}]},"device":{"protocol":"ATA"}}`,
+		"unknown power_mode name":          `{"power_mode":{"name":"WEIRD"}}`,
+		"wrong type":                       `{"power_mode":42}`,
+		"not an object":                    `[1,2]`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			result := runOne(t, reply)
-			if state, ok := result.SpinStates["sda"]; ok {
+			if state, ok := runOne(t, reply).SpinStates["sda"]; ok {
 				t.Fatalf("expected no spin state, got %q", state)
 			}
 		})

@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -61,24 +62,74 @@ func Run(ctx context.Context, list DeviceLister, run CommandRunner) (Result, []s
 	return result, errs
 }
 
-// spinState decides from smartctl's `power_mode` JSON value, never from a
-// substring of the whole reply: the reply echoes its own invocation at
-// smartctl.argv, which contains "standby" because of -n standby.
+// spinState decides from structured fields of smartctl's JSON reply, never
+// from a substring of the whole document: the reply echoes its own invocation
+// at smartctl.argv, which contains "standby" because of -n standby.
 //
-// Source: smartmontools ataprint.cpp (ataPrintMain) emits
-// jglb["power_mode"] = {ata_value, name} from ATA CHECK POWER MODE when -n is
-// given, with name one of SLEEP, STANDBY, STANDBY_Y, IDLE, IDLE_A/B/C,
-// ACTIVE_NV_DOWN, ACTIVE_NV_UP or "ACTIVE or IDLE". Parked drives are
-// SLEEP/STANDBY*, where -n standby stops (exit bit 2) before reading SMART
-// data. The field is ATA-only; NVMe and SCSI replies carry none, so they, and
-// any unrecognised or malformed value, yield "" (unknown).
+// Decision order (first match wins):
+//
+//	(a) power_mode.name. smartmontools added the JSON value 'power_mode.*'
+//	    (ATA only) in release 7.5 (NEWS, 2025-04-30: "smartctl '-j -n ...':
+//	    New JSON values 'power_mode.*' (ATA only)"). Release 7.4 does not emit
+//	    it, so it cannot be the only source. name is one of SLEEP, STANDBY,
+//	    STANDBY_Y, IDLE*, ACTIVE_NV_*, "ACTIVE or IDLE".
+//	(b) smartctl.messages[].string "Device is in <MODE> mode, exit(N)", emitted
+//	    by ataprint.cpp (jinf, already in RELEASE_7_4) exactly when -n made
+//	    smartctl skip the drive. The MODE token is parsed; only SLEEP, STANDBY
+//	    and STANDBY_Y mean parked, any other mode there is unknown.
+//	(c) active: an ATA device (device.protocol "ATA") whose reply carries SMART
+//	    data a skipped drive cannot have (smart_status or ata_smart_attributes).
+//	    With -n standby a drive that answered was by definition not parked.
+//	(d) everything else (NVMe, SCSI, errors, malformed JSON) yields "":
+//	    unknown, never invented.
 func spinState(out []byte) string {
 	var reply struct {
 		PowerMode json.RawMessage `json:"power_mode"`
+		Smartctl  struct {
+			Messages []struct {
+				String string `json:"string"`
+			} `json:"messages"`
+		} `json:"smartctl"`
+		Device struct {
+			Protocol string `json:"protocol"`
+		} `json:"device"`
+		SmartStatus        json.RawMessage `json:"smart_status"`
+		ATASmartAttributes json.RawMessage `json:"ata_smart_attributes"`
 	}
-	if json.Unmarshal(out, &reply) != nil || len(reply.PowerMode) == 0 {
+	if json.Unmarshal(out, &reply) != nil {
 		return ""
 	}
+
+	if hasValue(reply.PowerMode) {
+		if state := powerModeState(reply.PowerMode); state != "" {
+			return state
+		}
+	}
+
+	for _, m := range reply.Smartctl.Messages {
+		if match := skippedModeMessage.FindStringSubmatch(m.String); match != nil {
+			switch strings.ToUpper(match[1]) {
+			case "SLEEP", "STANDBY", "STANDBY_Y":
+				return "standby"
+			}
+			return ""
+		}
+	}
+
+	if strings.EqualFold(reply.Device.Protocol, "ATA") && (hasValue(reply.SmartStatus) || hasValue(reply.ATASmartAttributes)) {
+		return "active"
+	}
+	return ""
+}
+
+// skippedModeMessage matches smartctl's diagnostic for a drive skipped by -n.
+var skippedModeMessage = regexp.MustCompile(`^\s*Device is in ([A-Za-z_]+(?: or [A-Za-z_]+)?) mode, exit\(\d+\)`)
+
+func hasValue(raw json.RawMessage) bool {
+	return len(raw) > 0 && string(raw) != "null"
+}
+
+func powerModeState(raw json.RawMessage) string {
 	var name string
 	var obj struct {
 		Name string `json:"name"`
@@ -87,10 +138,10 @@ func spinState(out []byte) string {
 		Name string `json:"name"`
 	}
 	switch {
-	case json.Unmarshal(reply.PowerMode, &name) == nil:
-	case json.Unmarshal(reply.PowerMode, &obj) == nil:
+	case json.Unmarshal(raw, &name) == nil:
+	case json.Unmarshal(raw, &obj) == nil:
 		name = obj.Name
-	case json.Unmarshal(reply.PowerMode, &list) == nil && len(list) == 1:
+	case json.Unmarshal(raw, &list) == nil && len(list) == 1:
 		name = list[0].Name
 	}
 	switch strings.ToUpper(name) {

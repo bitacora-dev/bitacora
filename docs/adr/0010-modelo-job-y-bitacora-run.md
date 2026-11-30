@@ -2,6 +2,8 @@
 
 - **Estado:** Aceptado
 - **Fecha:** 2026-08-28
+- **Enmendado parcialmente por:** ADR-0030 (`next_expected` deja de ser la
+  fuente de la programación de un trabajo).
 
 ## Contexto
 

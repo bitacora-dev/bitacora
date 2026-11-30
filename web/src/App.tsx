@@ -20,6 +20,7 @@ import PowerPanel from "./components/PowerPanel";
 import AccessTunnelsPanel from "./components/AccessTunnelsPanel";
 import SharesPanel from "./components/SharesPanel";
 import ContainerPanel from "./components/ContainerPanel";
+import VirtualMachinePanel from "./components/VirtualMachinePanel";
 import { newestSampleAt } from "./overview";
 import { pollInto, startPolling } from "./polling";
 import { formatBytes } from "./bytes";
@@ -104,6 +105,7 @@ export default function App() {
   const [cpuTopology, setCPUTopology] = useState<Inventory | null>(null);
   const [ups, setUPS] = useState<Inventory | null>(null);
   const [tunnels, setTunnels] = useState<Inventory | null>(null);
+  const [vms, setVMs] = useState<Inventory | null>(null);
   const [shares, setShares] = useState<Inventory | null>(null);
   const [shareUsage, setShareUsage] = useState<Inventory | null>(null);
   const [shareUsers, setShareUsers] = useState<Inventory | null>(null);
@@ -192,7 +194,7 @@ export default function App() {
     // Container state belongs in this group, not the slow one: the docker
     // collector runs every 30s and the answer is "what is running right
     // now", which goes stale as fast as the rest of the live dashboard.
-    const [nextDisks, nextUpdates, nextHardwareIdentity, nextCPUTopology, nextUPS, nextTunnels, nextContainerState] = await Promise.all([
+    const [nextDisks, nextUpdates, nextHardwareIdentity, nextCPUTopology, nextUPS, nextTunnels, nextContainerState, nextVMs] = await Promise.all([
       fetchInventory(hostID, "disk"),
       fetchInventory(hostID, "package_update"),
       fetchInventory(hostID, "hardware_identity"),
@@ -200,6 +202,11 @@ export default function App() {
       fetchInventory(hostID, "ups"),
       fetchInventory(hostID, "vpn_tunnel"),
       fetchInventory(hostID, "docker_container"),
+      // VMs poll with the live dashboard, not on the slow inventory
+      // cadence: the panel pairs this snapshot with the CPU rate in
+      // summary.vms, and a stale state next to a live percentage would
+      // show a VM as shut off while it is visibly burning CPU.
+      fetchInventory(hostID, "vm"),
     ]);
     setDisks(nextDisks);
     setUpdates(nextUpdates);
@@ -208,6 +215,7 @@ export default function App() {
     setUPS(nextUPS);
     setTunnels(nextTunnels);
     setContainerState(nextContainerState);
+    setVMs(nextVMs);
     return nextUpdates;
   }, [hostID]);
 
@@ -244,6 +252,7 @@ export default function App() {
     setUPS(null);
     setTunnels(null);
     setContainerState(null);
+    setVMs(null);
     setShares(null);
     setShareUsage(null);
     setShareUsers(null);
@@ -622,6 +631,12 @@ export default function App() {
 
             <section className="overview-column" aria-label={t.columnServicesLabel}>
               <ContainerPanel containers={summary.containers ?? []} formatBytes={bytes} state={containerState} />
+              {/* "What is this host running" is the services column's
+                  question, and a VM is the heavier half of the answer, so
+                  the panel sits directly under the containers it is
+                  comparable to. It renders nothing on a host without
+                  libvirt. */}
+              <VirtualMachinePanel inventory={vms} vms={summary.vms ?? []} formatBytes={bytes} />
               <PackageUpdatePanel key={hostID} hostID={hostID} inventory={updates} secondFactorAvailable={secondFactorAvailable} onRefreshInventory={refreshInventories} />
               <SharesPanel shares={shares} usage={shareUsage} users={shareUsers} />
               <PublicSurfacePanel surface={summary.public_surface} windowMinutes={Math.round(summary.window_secs / 60)} compact />
@@ -636,7 +651,7 @@ export default function App() {
                 <JobsList jobs={summary.jobs} maxRows={OVERVIEW_JOB_ROWS} onShowLogs={(job, target) => showReferencedLogs(job.job_name, target)} />
               </article>
 
-              <DiskArrayPanel inventory={disks} />
+              <DiskArrayPanel inventory={disks} jobs={summary.jobs} />
 
               <article className="control-panel events-panel">
                 <div className="panel-title-row">

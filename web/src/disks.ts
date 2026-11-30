@@ -51,6 +51,7 @@ export function nearlyFullDiskCount(disks: Disk[]): number {
 
 export type SmartStatus = "passed" | "failed";
 export type ArrayHealth = "healthy" | "degraded" | "unknown";
+export type DiskSpinState = "active" | "standby" | "unknown";
 
 // The state behind the row's status light. `unknown` is not a failure: it
 // means no collector reported a health verdict for this device, which is
@@ -82,6 +83,7 @@ export interface Disk {
   serial: string | null;
   temperatureCelsius: number | null;
   smartStatus: SmartStatus | null;
+  spinState: DiskSpinState;
   arrayType: string | null;
   arrayLevel: string | null;
   arrayMemberCount: string | null;
@@ -108,7 +110,7 @@ export const STANDALONE_GROUP = "standalone";
 // that protect the array, then the disks that hold it, then whatever else
 // the host mounts. Any array type not listed here still groups on its own,
 // ordered after the known ones and before the standalone disks.
-const GROUP_ORDER = ["storage.snapraid:parity", "storage.snapraid:data", "storage.mdraid", "storage.unraid_array", "storage.mergerfs"];
+const GROUP_ORDER = ["storage.snapraid:parity", "storage.snapraid:data", "storage.mdraid", "storage.zfs", "storage.unraid_array", "storage.mergerfs"];
 
 function groupKey(attrs: Record<string, string>): string {
   const arrayType = attrs.array_type;
@@ -134,6 +136,10 @@ function temperature(attrs: Record<string, string>): number | null {
 
 function smartStatus(attrs: Record<string, string>): SmartStatus | null {
   return attrs.smart_status === "passed" || attrs.smart_status === "failed" ? attrs.smart_status : null;
+}
+
+function spinState(attrs: Record<string, string>): DiskSpinState {
+  return attrs.spin_state === "active" || attrs.spin_state === "standby" ? attrs.spin_state : "unknown";
 }
 
 function arrayHealth(attrs: Record<string, string>): ArrayHealth | null {
@@ -221,17 +227,39 @@ function sameFilesystem(disk: Disk, fsID: string | null, fstype: string | null, 
 // sumUsage adds up already-deduplicated disks, so a device mounted four
 // times contributes its capacity once. Disks without usage data are left
 // out of the sum instead of counted as empty.
+//
+// ZFS is the exception to "a disk's capacity is its own": every dataset of a
+// pool reports used + the pool's whole free space as its capacity, so adding
+// datasets counts that free space once per dataset. Datasets of one pool are
+// therefore folded into used = sum of the datasets' used, capacity = that +
+// the pool's free space counted once (the largest available any dataset
+// reports, since quotas can only lower it). A pool where no dataset reports
+// available space is left out rather than guessed.
 export function sumUsage(disks: Disk[]): DiskUsage | null {
   let capacity = 0;
   let used = 0;
   let counted = 0;
+  const pools = new Map<string, { used: number; available: number | null }>();
   for (const disk of disks) {
     if (!disk.usage) continue;
+    if (disk.arrayType === "storage.zfs") {
+      const pool = pools.get(disk.arrayLevel ?? "") ?? { used: 0, available: null };
+      pool.used += disk.usage.used;
+      if (disk.usage.available !== null) pool.available = Math.max(pool.available ?? 0, disk.usage.available);
+      pools.set(disk.arrayLevel ?? "", pool);
+      continue;
+    }
     capacity += disk.usage.capacity;
     used += disk.usage.used;
     counted += 1;
   }
-  if (counted === 0) return null;
+  for (const pool of pools.values()) {
+    if (pool.available === null) continue;
+    capacity += pool.used + pool.available;
+    used += pool.used;
+    counted += 1;
+  }
+  if (counted === 0 || capacity <= 0) return null;
   return diskUsage({ capacity_bytes: String(capacity), used_bytes: String(used), available_bytes: String(Math.max(capacity - used, 0)) });
 }
 
@@ -302,6 +330,7 @@ export function groupDisks(items: InventoryItem[]): DiskGroup[] {
       serial: optional(attrs.serial),
       temperatureCelsius: temperature(attrs),
       smartStatus: smartStatus(attrs),
+      spinState: spinState(attrs),
       arrayType: optional(attrs.array_type),
       arrayLevel: optional(attrs.array_level),
       arrayMemberCount: optional(attrs.array_member_count),

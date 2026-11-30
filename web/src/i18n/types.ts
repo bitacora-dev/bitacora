@@ -141,6 +141,22 @@ export interface Dictionary {
   containersStateReading: (container: string, state: string) => string;
   containersHealthLabel: (health: string) => string;
   containersStoppedReading: string;
+  // Virtual machines (ADR-0015). vmState takes libvirt's own state key and
+  // is deliberately total: a state added to libvirt after this build must
+  // still render as something readable, not as a blank cell.
+  vmTitle: string;
+  vmSubtitle: string;
+  vmNoReading: string;
+  vmRunningCount: (count: number) => string;
+  vmNotRunningCount: (count: number) => string;
+  vmColumnName: string;
+  vmColumnVCPU: string;
+  vmColumnMemory: string;
+  vmColumnCPU: string;
+  vmState: (state: string) => string;
+  vmVCPUCount: (count: number) => string;
+  vmMemoryMax: (memory: string) => string;
+  vmCPUReading: (name: string, percent: string) => string;
   motherboardTitle: string;
   motherboardLabel: string;
   motherboardVersionLabel: string;
@@ -250,10 +266,23 @@ export interface Dictionary {
   diskCapacityLabel: (capacity: string) => string;
   diskAvailableLabel: (available: string) => string;
   diskArrayType: (type: string) => string;
-  diskArrayMembership: (type: string, level: string, members: string) => string;
+  diskArrayMembership: (type: string, level: string, members: string | null) => string;
   diskArrayHealth: Record<"healthy" | "degraded" | "unknown", string>;
-  diskTableHeading: Record<"device" | "state" | "temperature" | "smart" | "usage", string>;
+  diskTableHeading: Record<"device" | "state" | "spin" | "temperature" | "smart" | "usage", string>;
   diskStateLabel: Record<"ok" | "critical" | "unknown", string>;
+  diskSpinState: Record<"active" | "standby" | "unknown", string>;
+  parityUnknown: string;
+  parityProgressUnknown: string;
+  parityMDKind: Record<"parity" | "mirror", string>;
+  parityMDAction: Record<"resync" | "recover" | "check" | "repair" | "reshape" | "idle" | "frozen" | "unknown", string>;
+  parityMDRunning: (device: string, kind: string, action: string, progress: string) => string;
+  parityMDIdle: (device: string, kind: string, lastAction: string, mismatches: string) => string;
+  paritySnapraidKind: Record<"sync" | "scrub", string>;
+  paritySnapraidRunning: (kind: string, progress: string) => string;
+  paritySnapraidValid: (kind: string, when: string) => string;
+  paritySnapraidFinished: (kind: string, status: string, when: string, errors: string) => string;
+  parityErrors: (errors: string) => string;
+  parityErrorsNotReported: string;
   diskNearlyFull: string;
   diskSmartVerdict: Record<"passed" | "failed", string>;
   diskTemperatureValue: (celsius: string) => string;

@@ -74,6 +74,22 @@ export type ContainerState = "created" | "running" | "paused" | "restarting" | "
 // Its absence is "this image has no healthcheck", which is not the same
 // claim as "healthy" and must never be drawn as one.
 export type ContainerHealth = "starting" | "healthy" | "unhealthy" | (string & {});
+// VMSeries mirrors hubapi.VMSeries: one libvirt domain's own CPU series,
+// already differentiated per domain by the hub (ADR-0015).
+//
+// cpu_cores_used is a rate in fractions of one logical CPU, the same unit
+// ContainerSeries uses — not a percentage. The percentage the panel shows is
+// this value against the domain's vCPU count, which arrives in the `vm`
+// Inventory rather than here.
+//
+// Only running domains appear. A shut-off VM has no series at all and is
+// listed from the inventory alone, which is why the panel joins the two
+// instead of rendering either on its own.
+export interface VMSeries {
+  uuid: string;
+  name: string;
+  cpu_cores_used: SeriesPoint[];
+}
 
 export interface EventSubject {
   kind: string;
@@ -132,6 +148,7 @@ export interface Summary {
   network_tx_bytes_per_second: SeriesPoint[];
   public_surface: PublicSurface;
   containers: ContainerSeries[];
+  vms: VMSeries[];
   events: BitacoraEvent[];
   jobs: Job[];
 }

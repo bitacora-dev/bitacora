@@ -36,6 +36,7 @@ import (
 	"github.com/bitacora-dev/bitacora/internal/collector/shareusage"
 	"github.com/bitacora-dev/bitacora/internal/collector/ups"
 	"github.com/bitacora-dev/bitacora/internal/collector/users"
+	"github.com/bitacora-dev/bitacora/internal/collector/vm"
 	"github.com/bitacora-dev/bitacora/internal/packageexecutor"
 	"github.com/bitacora-dev/bitacora/internal/pstore"
 	"github.com/bitacora-dev/bitacora/internal/resourcebudget"
@@ -290,6 +291,13 @@ func buildRegistry(requestCollection func(string), actionLists ...agentactions.A
 	reg.Register(shares.New(), 5*time.Minute, 10*time.Second)
 	reg.Register(users.New(), 5*time.Minute, 10*time.Second)
 	reg.Register(ups.New(), time.Minute, 10*time.Second)
+	// The VM collector shares docker's 30s cadence rather than the shares'
+	// 5 minutes: it reports a cumulative CPU counter the hub differentiates
+	// into a percentage, and a rate needs consecutive samples close enough
+	// together for the panel to say what a VM is doing *now*. Its cost is
+	// one UNIX-socket round trip plus one info call per domain, which is
+	// the same order as docker's cgroup reads.
+	reg.Register(vm.New(), 30*time.Second, 10*time.Second)
 	reg.Register(hwidentity.New(), 5*time.Minute, 10*time.Second)
 	reg.Register(hwmon.New(), 10*time.Second, 5*time.Second)
 	reg.Register(diskarray.New(), 5*time.Minute, 10*time.Second)

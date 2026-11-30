@@ -492,6 +492,28 @@ type ContainerSeries struct {
 	MemoryBytes   []SeriesPoint `json:"memory_bytes"`
 }
 
+// VMSeries is one libvirt domain's CPU usage over the window (ADR-0015),
+// grouped and differentiated per domain for exactly the reasons
+// ContainerSeries documents above.
+//
+// CPUCoresUsed is a rate in fractions of one logical CPU, the same unit
+// ContainerSeries uses, not a percentage. The percentage an operator reads
+// in the panel is this figure against the domain's own vCPU count, and that
+// count lives in the `vm` Inventory rather than here: a metric series must
+// not depend on an inventory snapshot having arrived to be meaningful, and
+// a VM whose vCPU count was changed mid-window would otherwise retroactively
+// rewrite its own history.
+//
+// Only running domains appear. A VM that was shut off for the whole window
+// has no series at all, which is not the same thing as a VM that was
+// running and idle — and it is still listed in the panel, from the
+// inventory.
+type VMSeries struct {
+	UUID         string        `json:"uuid"`
+	Name         string        `json:"name"`
+	CPUCoresUsed []SeriesPoint `json:"cpu_cores_used"`
+}
+
 // Summary is GET /v1/summary's response: everything the single-page
 // timeline view needs to render, in one call (ADR-0014: "el endpoint
 // GET /v1/summary?host_id=... debe devolver todo lo necesario para
@@ -517,6 +539,7 @@ type Summary struct {
 	NetworkTXBytesPerSecond []SeriesPoint       `json:"network_tx_bytes_per_second"`
 	PublicSurface           PublicSurface       `json:"public_surface"`
 	Containers              []ContainerSeries   `json:"containers"`
+	VMs                     []VMSeries          `json:"vms"`
 	// Events and Jobs are newest first and have no lower time bound.
 	Events []schema.Event `json:"events"`
 	Jobs   []schema.Job   `json:"jobs"`
@@ -880,6 +903,17 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "querying container memory metrics", http.StatusInternalServerError)
 		return
 	}
+	// The vm collector (ADR-0015) gates itself on the vm.libvirt
+	// capability, so a host without libvirt reports nothing here. Only
+	// *running* domains get a CPU counter at all: a shut-off VM is absent
+	// from this series, not a zero in it. Its name, state and declared
+	// allocation arrive separately, in the `vm` Inventory — a stopped VM is
+	// still part of the host's inventory even with no series to its name.
+	vmCPU, err := s.Metrics.Query(r.Context(), "bitacora_vm_cpu_seconds_total", from, now, hostMatcher)
+	if err != nil {
+		http.Error(w, "querying virtual machine cpu metrics", http.StatusInternalServerError)
+		return
+	}
 	// Events and jobs deliberately ignore `from`: they are the newest
 	// `recent` rows whenever they happened, so the panels answer "what has
 	// this host done lately" instead of going blank during a quiet window.
@@ -921,6 +955,7 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 			OVHTrafficUsedRatio:      toSeries(ovhTraffic),
 		},
 		Containers: containerSeries(containerCPU, containerMemory),
+		VMs:        vmSeries(vmCPU),
 		Events:     events,
 		Jobs:       jobs,
 	}
@@ -1221,6 +1256,67 @@ func containerSeries(cpu, memory []metricstore.Sample) []ContainerSeries {
 		return containers[i].ContainerName < containers[j].ContainerName
 	})
 	return containers
+}
+
+// vmSeries turns the vm collector's CPU counter into one entry per domain,
+// never into one flattened list — same discipline as containerSeries.
+//
+// Grouping is by vm_uuid, the only identity libvirt guarantees stable: a
+// domain can be renamed, and grouping by name would then split one VM's
+// window into two series, each with a gap the rate calculation would read
+// as a counter reset. vm_name is display metadata, so the most recent one
+// seen wins.
+//
+// CPU is differentiated strictly inside each domain's own series. That is
+// not a micro-optimisation: a VM that is started or shut down mid-window
+// begins its cpuTime back at zero, so summing the raw counters first and
+// differentiating afterwards would report a spike that never happened.
+func vmSeries(cpu []metricstore.Sample) []VMSeries {
+	type bucket struct {
+		name   string
+		nameTS time.Time
+		cpu    []metricstore.Sample
+	}
+
+	buckets := make(map[string]*bucket)
+	for _, sample := range cpu {
+		uuid := sample.Labels["vm_uuid"]
+		if uuid == "" {
+			continue // not a per-domain sample; nothing to attribute it to
+		}
+		current, ok := buckets[uuid]
+		if !ok {
+			current = &bucket{}
+			buckets[uuid] = current
+		}
+		if name := sample.Labels["vm_name"]; name != "" && !sample.Timestamp.Before(current.nameTS) {
+			current.name, current.nameTS = name, sample.Timestamp
+		}
+		current.cpu = append(current.cpu, sample)
+	}
+
+	vms := make([]VMSeries, 0, len(buckets))
+	for uuid, current := range buckets {
+		name := current.name
+		if name == "" {
+			name = uuid // never render a blank row
+		}
+		vms = append(vms, VMSeries{
+			UUID:         uuid,
+			Name:         name,
+			CPUCoresUsed: counterRatePoints(current.cpu),
+		})
+	}
+
+	// Sorted by name so the panel keeps a stable order between polls; the
+	// uuid breaks ties between domains sharing a name across hypervisors.
+	sort.Slice(vms, func(i, j int) bool {
+		if vms[i].Name == vms[j].Name {
+			return vms[i].UUID < vms[j].UUID
+		}
+		return vms[i].Name < vms[j].Name
+	})
+	return vms
 }
 
 // labelSetKey builds a stable, order-independent identity for a sample's

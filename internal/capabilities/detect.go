@@ -44,7 +44,7 @@ type Config struct {
 	KernelPath      string
 	SambaConf       string
 	ExportsFile     string
-	LibvirtSocket   string
+	LibvirtSockets  []string
 	WireguardDir    string
 	WireguardModule string
 	NUTConf         string
@@ -84,7 +84,9 @@ var DefaultConfig = Config{
 	KernelPath:      "/proc/sys/kernel/osrelease",
 	SambaConf:       "/etc/samba/smb.conf",
 	ExportsFile:     "/etc/exports",
-	LibvirtSocket:   "/var/run/libvirt/libvirt-sock-ro",
+	// Monolithic libvirtd first, then the modular virtqemud a host that
+	// dropped libvirtd exposes. Read-only sockets only.
+	LibvirtSockets:  []string{"/var/run/libvirt/libvirt-sock-ro", "/var/run/libvirt/virtqemud-sock-ro"},
 	WireguardDir:    "/etc/wireguard",
 	WireguardModule: "/sys/module/wireguard",
 	NUTConf:         "/etc/nut/ups.conf",
@@ -314,8 +316,8 @@ func detectOne(cfg Config, cap collector.Capability) Status {
 		return Status{Available: false, Reason: "no /etc/exports found"}
 
 	case VMLibvirt:
-		if cfg.exists(cfg.LibvirtSocket) {
-			return Status{Available: true}
+		if path, ok := cfg.anyExists(cfg.LibvirtSockets); ok {
+			return Status{Available: true, Detail: path}
 		}
 		return Status{Available: false, Reason: "libvirt read-only socket not found"}
 

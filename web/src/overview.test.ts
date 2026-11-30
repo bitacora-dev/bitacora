@@ -28,6 +28,7 @@ const emptySummary = (): Summary => ({
     ovh_traffic_used_ratio: [],
   },
   containers: [],
+  vms: [],
   events: [],
   jobs: [],
 });

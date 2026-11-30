@@ -127,6 +127,22 @@ export interface Dictionary {
   containersStopped: string;
   containersCPUReading: (container: string, cores: string) => string;
   containersMemoryReading: (container: string, memory: string) => string;
+  // Virtual machines (ADR-0015). vmState takes libvirt's own state key and
+  // is deliberately total: a state added to libvirt after this build must
+  // still render as something readable, not as a blank cell.
+  vmTitle: string;
+  vmSubtitle: string;
+  vmNoReading: string;
+  vmRunningCount: (count: number) => string;
+  vmNotRunningCount: (count: number) => string;
+  vmColumnName: string;
+  vmColumnVCPU: string;
+  vmColumnMemory: string;
+  vmColumnCPU: string;
+  vmState: (state: string) => string;
+  vmVCPUCount: (count: number) => string;
+  vmMemoryMax: (memory: string) => string;
+  vmCPUReading: (name: string, percent: string) => string;
   motherboardTitle: string;
   motherboardLabel: string;
   motherboardVersionLabel: string;

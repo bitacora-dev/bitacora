@@ -30,6 +30,7 @@ const summary = (overrides: Partial<Summary> = {}): Summary => ({
     ovh_traffic_used_ratio: [],
   },
   containers: [],
+  vms: [],
   events: [],
   jobs: [],
   ...overrides,

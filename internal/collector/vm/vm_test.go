@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -239,10 +240,11 @@ func TestCollectReportsEveryLibvirtState(t *testing.T) {
 }
 
 // No socket at all is the ordinary case on a host where libvirt was removed
-// between capability detection and this cycle. It yields an empty snapshot,
-// never an error that would disable the collector.
+// between capability detection and this cycle: not a fault, so it yields an
+// empty snapshot and no error. Unlike every other read failure, this one
+// really does mean "no VMs here".
 func TestCollectWithoutSocketYieldsEmptySnapshot(t *testing.T) {
-	sink, err := collectAgainst(t, filepath.Join(t.TempDir(), "absent-sock"))
+	sink, err := collectAgainst(t, absentSocket(t))
 	if err != nil {
 		t.Fatalf("Collect must degrade, got error: %v", err)
 	}
@@ -259,20 +261,72 @@ func TestCollectWithoutSocketYieldsEmptySnapshot(t *testing.T) {
 }
 
 // A daemon that refuses CONNECT_OPEN — polkit or SASL configured on the
-// read-only socket — degrades the same way. The operator learns this from
-// an empty VM panel, not from a crashed agent.
-func TestCollectWithRefusedConnectionYieldsEmptySnapshot(t *testing.T) {
+// read-only socket — is a fault on a host where libvirt is present. It must
+// return an error and publish nothing: an empty snapshot would wipe the
+// stored VM list at the hub.
+func TestCollectWithRefusedOpenFailsWithoutPublishing(t *testing.T) {
 	daemon := newFakeDaemon(t, []fakeDomain{
 		{name: "builder", uuid: uuidOf(0x10), id: 3, info: domainInfo{State: stateRunning, NrVirtCPU: 4}},
 	})
 	daemon.openErr = &errRemote{code: 45, domain: 7, message: "authentication required"}
 
 	sink, err := collectAgainst(t, daemon.socket)
-	if err != nil {
-		t.Fatalf("Collect must degrade, got error: %v", err)
+	if err == nil {
+		t.Fatal("Collect must return the error, got nil")
 	}
-	if items := onlyInventory(t, sink).Items; len(items) != 0 {
-		t.Errorf("want no items, got %+v", items)
+	var remote *errRemote
+	if !errors.As(err, &remote) || remote.code != 45 {
+		t.Errorf("error = %v, want the daemon's libvirt error 45", err)
+	}
+	assertNothingPublished(t, sink)
+}
+
+// A socket file that exists with nobody listening (libvirtd restarting,
+// crashed) is present-but-failing: error, no snapshot.
+func TestCollectWithRefusedDialFailsWithoutPublishing(t *testing.T) {
+	dir, err := os.MkdirTemp("", "bitacora-vm")
+	if err != nil {
+		t.Fatalf("temp dir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "sock-ro")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	// Leave the socket file behind after closing, as a dead daemon does.
+	ln.(*net.UnixListener).SetUnlinkOnClose(false)
+	_ = ln.Close()
+
+	sink, err := collectAgainst(t, socket)
+	if err == nil {
+		t.Fatal("Collect must return the dial error, got nil")
+	}
+	if errors.Is(err, errNotPresent) {
+		t.Errorf("a refused dial is not 'libvirt absent': %v", err)
+	}
+	assertNothingPublished(t, sink)
+}
+
+// absentSocket returns a path in a short temp dir (a UNIX socket path is
+// bounded, and t.TempDir() can overflow it) where no socket exists.
+func absentSocket(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "bitacora-vm")
+	if err != nil {
+		t.Fatalf("temp dir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return filepath.Join(dir, "absent-sock")
+}
+
+func assertNothingPublished(t *testing.T, sink *recordingSink) {
+	t.Helper()
+	if len(sink.inventories) != 0 {
+		t.Errorf("a failed read must publish no inventory, got %+v", sink.inventories)
+	}
+	if len(sink.counters) != 0 {
+		t.Errorf("a failed read must publish no counters, got %+v", sink.counters)
 	}
 }
 
@@ -297,10 +351,9 @@ func TestCollectSkipsDomainThatDisappeared(t *testing.T) {
 	}
 }
 
-// A malformed reply must become an error inside readDomains — and so an
-// empty snapshot out of Collect — never a panic in an agent that is
-// supposed to run forever.
-func TestCollectWithTruncatedReplyDegrades(t *testing.T) {
+// A malformed reply must become an error — and so no snapshot out of
+// Collect — never a panic in an agent that is supposed to run forever.
+func TestCollectWithTruncatedReplyFailsWithoutPublishing(t *testing.T) {
 	daemon := newFakeDaemon(t, []fakeDomain{
 		{name: "builder", uuid: uuidOf(0x10), id: 3, info: domainInfo{State: stateRunning, NrVirtCPU: 4}},
 		{name: "archive", uuid: uuidOf(0x40), id: -1, info: domainInfo{State: stateShutoff, NrVirtCPU: 2}},
@@ -308,12 +361,10 @@ func TestCollectWithTruncatedReplyDegrades(t *testing.T) {
 	daemon.corruptListReply = true
 
 	sink, err := collectAgainst(t, daemon.socket)
-	if err != nil {
-		t.Fatalf("Collect must degrade, got error: %v", err)
+	if err == nil {
+		t.Fatal("Collect must return the decode error, got nil")
 	}
-	if items := onlyInventory(t, sink).Items; len(items) != 0 {
-		t.Errorf("want no items, got %+v", items)
-	}
+	assertNothingPublished(t, sink)
 }
 
 // A reply carrying someone else's serial is rejected rather than accepted
@@ -326,11 +377,86 @@ func TestCollectRejectsMismatchedSerial(t *testing.T) {
 	daemon.mismatchSerial = true
 
 	sink, err := collectAgainst(t, daemon.socket)
-	if err != nil {
-		t.Fatalf("Collect must degrade, got error: %v", err)
+	if err == nil {
+		t.Fatal("Collect must reject the mismatched reply, got nil error")
 	}
-	if items := onlyInventory(t, sink).Items; len(items) != 0 {
-		t.Errorf("want no items, got %+v", items)
+	assertNothingPublished(t, sink)
+}
+
+// A per-domain failure other than "no such domain" leaves that VM's state
+// unknown. Publishing the rest would delete a healthy VM from the panel, so
+// the cycle fails instead.
+func TestCollectFailsWhenADomainInfoFailsForAnotherReason(t *testing.T) {
+	daemon := newFakeDaemon(t, []fakeDomain{
+		{name: "builder", uuid: uuidOf(0x10), id: 3, info: domainInfo{State: stateRunning, NrVirtCPU: 4}},
+		{name: "broken", uuid: uuidOf(0x40), id: 4, infoErr: &errRemote{code: 1, message: "internal error"}},
+	})
+
+	sink, err := collectAgainst(t, daemon.socket)
+	if err == nil {
+		t.Fatal("Collect must fail, got nil")
+	}
+	assertNothingPublished(t, sink)
+}
+
+// The socket deadline expiring part-way down the domain list is the real
+// failure that the old code turned into a truncated snapshot: the first
+// domain was read, the second never answered.
+func TestCollectDeadlineMidListFailsWithoutPublishing(t *testing.T) {
+	daemon := newFakeDaemon(t, []fakeDomain{
+		{name: "alpha", uuid: uuidOf(0x10), id: 1, info: domainInfo{State: stateRunning, NrVirtCPU: 1}},
+		{name: "beta", uuid: uuidOf(0x40), id: 2, info: domainInfo{State: stateRunning, NrVirtCPU: 1}},
+		{name: "gamma", uuid: uuidOf(0x70), id: 3, info: domainInfo{State: stateRunning, NrVirtCPU: 1}},
+	})
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) }) // runs before the daemon's stop
+	daemon.beforeDomainInfo = func(answered int) {
+		if answered >= 2 {
+			<-release // never answer the second info call
+		}
+	}
+
+	c := New()
+	if err := c.Init(context.Background(), collector.Config{"libvirt_socket": daemon.socket}, &collector.HostInfo{ID: "host-1"}); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	c.timeout = 300 * time.Millisecond // the socket deadline, well inside the cycle context
+
+	sink := &recordingSink{}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err := c.Collect(ctx, sink)
+	if err == nil {
+		t.Fatal("Collect must fail on the socket deadline, got nil")
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("the cycle context must still be live (this tests the socket deadline): %v", ctx.Err())
+	}
+	assertNothingPublished(t, sink)
+}
+
+// A modular-only host has no libvirt-sock-ro; the collector falls through to
+// virtqemud-sock-ro. A missing socket is skipped, but only a missing one.
+func TestCollectFallsBackToModularSocket(t *testing.T) {
+	daemon := newFakeDaemon(t, []fakeDomain{
+		{name: "builder", uuid: uuidOf(0x10), id: 3, info: domainInfo{State: stateRunning, NrVirtCPU: 4}},
+	})
+	c := New()
+	if err := c.Init(context.Background(), nil, &collector.HostInfo{ID: "host-1"}); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	if len(c.sockets) != 2 || c.sockets[0] != defaultSocket || c.sockets[1] != modularSocket {
+		t.Fatalf("default sockets = %v, want [%s %s]", c.sockets, defaultSocket, modularSocket)
+	}
+	// Same order, test paths: the first is absent, the second is live.
+	c.sockets = []string{absentSocket(t), daemon.socket}
+
+	sink := &recordingSink{}
+	if err := c.Collect(context.Background(), sink); err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	if got := len(onlyInventory(t, sink).Items); got != 1 {
+		t.Errorf("want 1 item from the modular socket, got %d", got)
 	}
 }
 
@@ -403,8 +529,13 @@ func TestInitDefaultsToReadOnlySocket(t *testing.T) {
 	if err := c.Init(context.Background(), nil, nil); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
-	if c.socket != "/var/run/libvirt/libvirt-sock-ro" {
-		t.Errorf("default socket = %q, want the read-only socket", c.socket)
+	for _, socket := range c.sockets {
+		if !strings.HasSuffix(socket, "-sock-ro") {
+			t.Errorf("default socket %q is not a read-only socket", socket)
+		}
+	}
+	if len(c.sockets) == 0 || c.sockets[0] != "/var/run/libvirt/libvirt-sock-ro" {
+		t.Errorf("default sockets = %v, want libvirt-sock-ro first", c.sockets)
 	}
 	if c.uri != "" {
 		t.Errorf("default uri = %q, want empty so the daemon probes its own default", c.uri)
@@ -414,8 +545,8 @@ func TestInitDefaultsToReadOnlySocket(t *testing.T) {
 	if err := override.Init(context.Background(), collector.Config{"libvirt_socket": "/run/custom-ro", "libvirt_uri": "qemu:///system"}, nil); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
-	if override.socket != "/run/custom-ro" || override.uri != "qemu:///system" {
-		t.Errorf("override not honoured: socket=%q uri=%q", override.socket, override.uri)
+	if len(override.sockets) != 1 || override.sockets[0] != "/run/custom-ro" || override.uri != "qemu:///system" {
+		t.Errorf("override not honoured: sockets=%v uri=%q", override.sockets, override.uri)
 	}
 }
 

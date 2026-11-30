@@ -16,7 +16,9 @@ package vm
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"strconv"
 	"time"
@@ -27,11 +29,14 @@ import (
 )
 
 const (
-	// defaultSocket is libvirt's read-only socket, the same path
-	// capabilities.Detect probes for VMLibvirt. The read-write socket is
-	// never opened, and not merely by convention: a client on this socket
-	// is forced read-only by the daemon itself.
+	// defaultSocket is the monolithic libvirtd's read-only socket and
+	// modularSocket is the one a modular-only host (virtqemud without
+	// libvirtd) exposes instead; capabilities.Detect probes both for
+	// VMLibvirt. The read-write sockets are never opened, and not merely by
+	// convention: a client on a -ro socket is forced read-only by the
+	// daemon itself.
 	defaultSocket = "/var/run/libvirt/libvirt-sock-ro"
+	modularSocket = "/var/run/libvirt/virtqemud-sock-ro"
 
 	dialTimeout    = 3 * time.Second
 	requestTimeout = 5 * time.Second
@@ -92,18 +97,27 @@ func isRunning(state uint32) bool {
 	return state == stateRunning || state == stateBlocked
 }
 
+// errNotPresent means none of the candidate sockets exist: libvirt is not
+// installed (any more) on this host. It is the one read failure that is not
+// a fault — see Collect.
+var errNotPresent = errors.New("libvirt read-only socket not present")
+
 // Collector emits an Inventory of kind vm (ADR-0015) plus one cumulative
 // CPU-time counter per running domain.
 type Collector struct {
-	socket string
-	uri    string
-	hostID string
-	dial   func(ctx context.Context, socket string) (net.Conn, error)
+	// sockets are tried in order; the first that exists is used. An
+	// operator-configured libvirt_socket replaces the defaults entirely.
+	sockets []string
+	uri     string
+	hostID  string
+	timeout time.Duration
+	dial    func(ctx context.Context, socket string) (net.Conn, error)
 }
 
 // New returns a collector with production defaults.
 func New() *Collector {
 	return &Collector{
+		timeout: requestTimeout,
 		dial: func(ctx context.Context, socket string) (net.Conn, error) {
 			d := net.Dialer{Timeout: dialTimeout}
 			return d.DialContext(ctx, "unix", socket)
@@ -127,9 +141,9 @@ func (c *Collector) Requires() []collector.Capability {
 // hypervisor on the operator's behalf. An operator whose daemon cannot
 // probe can still name the URI explicitly.
 func (c *Collector) Init(ctx context.Context, cfg collector.Config, host *collector.HostInfo) error {
-	c.socket = defaultSocket
+	c.sockets = []string{defaultSocket, modularSocket}
 	if v, ok := cfg["libvirt_socket"].(string); ok && v != "" {
-		c.socket = v
+		c.sockets = []string{v}
 	}
 	if v, ok := cfg["libvirt_uri"].(string); ok {
 		c.uri = v
@@ -142,13 +156,21 @@ func (c *Collector) Init(ctx context.Context, cfg collector.Config, host *collec
 
 // Collect implements collector.Collector.
 //
-// A libvirt that cannot be reached or refuses the connection yields an
-// empty snapshot, not an error — the same degrade-gracefully posture as
-// every other ADR-0015 collector. The distinction the dashboard needs is
-// between "this host has no VMs" and "this host has no libvirt", and the
-// second one is already carried by the capability manifest: without
-// VMLibvirt the runtime never registers this collector at all, so an empty
-// snapshot reaching the hub means libvirt is present and answered.
+// A snapshot is published only when the domain list was read successfully
+// and completely. UpsertInventory replaces the stored snapshot for
+// (host, kind) wholesale, so an empty or truncated list from a failed read
+// would not reach the panel as "unknown" — it would delete every VM the
+// collector did not manage to read. Any failure (refused dial, failed open,
+// protocol error, socket timeout, cancelled cycle, a per-domain error other
+// than "no such domain") therefore returns the error and publishes nothing:
+// the previous full snapshot stays, and the runtime counts the error
+// against this collector with backoff (ADR-0007).
+//
+// The one exception is a host without libvirt at all — none of the
+// candidate sockets exists. That is not a fault (capability detection
+// already gates registration on the socket, so it means libvirt was removed
+// since), so it keeps the not-applicable behaviour of an empty snapshot and
+// no error.
 func (c *Collector) Collect(ctx context.Context, sink collector.Sink) error {
 	select {
 	case <-ctx.Done():
@@ -156,16 +178,10 @@ func (c *Collector) Collect(ctx context.Context, sink collector.Sink) error {
 	default:
 	}
 
-	domains, _ := c.readDomains(ctx)
-
-	// A cancelled or expired cycle publishes nothing. readDomains hands
-	// back whatever it had read so far, and that is deliberately not good
-	// enough to ship: UpsertInventory replaces the stored snapshot for
-	// (host, kind) wholesale, so a snapshot cut short halfway down a host's
-	// domain list would not read as "partial" at the hub — it would delete
-	// every VM that had not been reached yet from the panel. Keeping the
-	// previous full snapshot is the honest outcome, and the runtime already
-	// counts the returned error against this collector.
+	domains, err := c.readDomains(ctx)
+	if err != nil && !errors.Is(err, errNotPresent) {
+		return fmt.Errorf("vm: read libvirt domains: %w", err)
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -230,10 +246,30 @@ func (o observed) item() schema.InventoryItem {
 	return schema.InventoryItem{ID: o.uuid, Name: o.domain.Name, Attrs: attrs}
 }
 
+// dialFirst connects to the first candidate socket that exists. A socket
+// that is missing falls through to the next candidate; any other failure
+// (refused, permission denied, timeout) is a real fault on a socket that is
+// there and is returned as is. Only when every candidate is missing does it
+// report errNotPresent.
+func (c *Collector) dialFirst(ctx context.Context) (net.Conn, error) {
+	for _, socket := range c.sockets {
+		conn, err := c.dial(ctx, socket)
+		if err == nil {
+			return conn, nil
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		return nil, fmt.Errorf("dial %s: %w", socket, err)
+	}
+	return nil, errNotPresent
+}
+
 // readDomains opens one connection, lists every domain and reads each
-// one's info.
+// one's info. It returns either every domain or an error, never a partial
+// list.
 func (c *Collector) readDomains(ctx context.Context) ([]observed, error) {
-	conn, err := c.dial(ctx, c.socket)
+	conn, err := c.dialFirst(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -243,7 +279,7 @@ func (c *Collector) readDomains(ctx context.Context) ([]observed, error) {
 	// One deadline for the whole exchange rather than one per call: the
 	// runtime gives this collector a timeout for the cycle, and a
 	// per-call budget could add up past it on a host with many domains.
-	deadline := time.Now().Add(requestTimeout)
+	deadline := time.Now().Add(c.timeout)
 	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
 		deadline = ctxDeadline
 	}
@@ -261,20 +297,20 @@ func (c *Collector) readDomains(ctx context.Context) ([]observed, error) {
 
 	out := make([]observed, 0, len(domains))
 	for _, d := range domains {
-		select {
-		case <-ctx.Done():
-			// Stop reading and report why. What was read so far comes back
-			// with the error for the caller's benefit, but Collect does not
-			// publish it: Inventory replaces the stored snapshot wholesale,
-			// so a list cut short would erase the domains it never reached.
-			return out, ctx.Err()
-		default:
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		info, err := cl.domainGetInfo(d)
 		if err != nil {
-			// One domain failing (it was destroyed between the list and
-			// this call, which is routine) must not hide the others.
-			continue
+			// A domain destroyed between the list and this call is routine
+			// and genuinely absent from the host now, so it is dropped.
+			// Anything else (a timeout, a protocol error, a daemon fault)
+			// means this domain's state is unknown, and publishing a list
+			// without it would delete a healthy VM from the panel.
+			if isNoDomain(err) {
+				continue
+			}
+			return nil, err
 		}
 		out = append(out, observed{domain: d, uuid: formatUUID(d.UUID), info: info})
 	}

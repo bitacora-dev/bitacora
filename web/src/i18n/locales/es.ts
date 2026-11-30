@@ -146,6 +146,7 @@ export const es: Dictionary = {
   containersCPUReading: (container, cores) => `${container}: ${cores} núcleos en uso`,
   containersMemoryReading: (container, memory) => `${container}: ${memory} de memoria`,
   containersPausedCount: (count) => (count === 1 ? "1 en pausa" : `${count} en pausa`),
+  containersStateAge: (age) => `Estado de ${age}`,
   containersUnhealthyCount: (count) => (count === 1 ? "1 no saludable" : `${count} no saludables`),
   containersRestartingCount: (count) => (count === 1 ? "1 reiniciándose" : `${count} reiniciándose`),
   containersUnreportedCount: (count) => `${count} sin estado`,

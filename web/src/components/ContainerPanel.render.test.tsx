@@ -20,10 +20,10 @@ const series = (name: string): ContainerSeries => ({
   memory_bytes: [{ ts: T, value: 1024 }],
 });
 
-const stateOf = (items: Record<string, string>[]): Inventory => ({
+const stateOf = (items: Record<string, string>[], reportedAt = new Date().toISOString()): Inventory => ({
   host_id: "host-1",
   kind: "docker_container",
-  reported_at: T,
+  reported_at: reportedAt,
   schema: 1,
   items: items.map(({ name, ...attrs }) => ({ id: name.slice(0, 12).padEnd(12, "0"), name, attrs })),
 });
@@ -145,6 +145,21 @@ describe("ContainerPanel folded header", () => {
     expect(head).not.toContain(es.containersRestartingCount(0));
     expect(head).not.toContain(es.containersUnreportedCount(0));
     expect(head).not.toContain("sin estado");
+  });
+
+  it("names the age of a kept snapshot once it is older than a few cycles", () => {
+    const old = new Date(Date.now() - 12 * 60_000).toISOString();
+    const html = render([series("web")], stateOf([{ name: "web", state: "running" }], old));
+
+    expect(header(html)).toContain("inventory-reported--stale");
+    expect(header(html)).toContain(es.containersStateAge("hace 12 minutos"));
+  });
+
+  it("says nothing about age for a fresh snapshot", () => {
+    const html = render([series("web")], stateOf([{ name: "web", state: "running" }]));
+
+    expect(header(html)).not.toContain("inventory-reported--stale");
+    expect(header(html)).not.toContain("Estado de");
   });
 
   it("never turns an unknown health word into a class name", () => {

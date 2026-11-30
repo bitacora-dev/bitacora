@@ -3,6 +3,7 @@ import type { ContainerHealth, ContainerSeries, ContainerState, Inventory, Serie
 import { useTranslation } from "../i18n";
 import type { Dictionary } from "../i18n/types";
 import { useNarrowViewport } from "../narrowViewport";
+import { ageSeconds, formatAge } from "../relativeTime";
 
 const CONTAINER_PANEL_PREFERENCES_KEY = "bitacora_container_panel_preferences";
 
@@ -11,6 +12,18 @@ const CONTAINER_PANEL_PREFERENCES_KEY = "bitacora_container_panel_preferences";
 // that genuinely exceeds one core raises the ceiling for everyone, keeping the
 // bars comparable to each other instead of clipping the busiest one.
 const CPU_METER_FLOOR_CORES = 1;
+
+// The docker collector runs every 30 s (cmd/bitacora-agent/main.go) and
+// publishes no inventory while docker-socket-proxy is failing, so the hub
+// keeps the last good snapshot and its reported_at. Two minutes is four
+// cycles: past a single slow or skipped cycle, short enough that an outage
+// is named before the operator acts on the states.
+export const CONTAINER_STATE_STALE_AFTER_SECONDS = 120;
+
+export function containerStateIsStale(reportedAt: string | undefined | null, now = Date.now()): boolean {
+  const age = ageSeconds(reportedAt, now);
+  return age !== null && age > CONTAINER_STATE_STALE_AFTER_SECONDS;
+}
 
 export interface ContainerPanelPreferences { expanded: boolean; }
 // Expanded by default on a desktop: the per-container grid is the answer to
@@ -358,6 +371,11 @@ export default function ContainerPanel({ containers, formatBytes, state = null }
   const overview = summariseContainers(containers, readContainerStates(state));
   const cores = new Intl.NumberFormat(intlTag, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const detailsID = "container-details";
+  // Said in the always-visible header, in words: the grid that shows the
+  // states is folded on a phone, and a kept snapshot looks identical to a
+  // fresh one otherwise.
+  const stateStale = overview.stateReported && containerStateIsStale(state?.reported_at);
+  const stateAge = stateStale ? formatAge(state?.reported_at, intlTag) : null;
 
   // Written only when the operator actually toggles. Persisting the viewport
   // default instead would turn "this page was once opened on a phone" into a
@@ -398,6 +416,7 @@ export default function ContainerPanel({ containers, formatBytes, state = null }
           {overview.stoppedCount > 0 && <span className="container-panel-count container-panel-stopped">{t.containersStoppedCount(overview.stoppedCount)}</span>}
           {overview.unreportedCount > 0 && <span className="container-panel-count">{t.containersUnreportedCount(overview.unreportedCount)}</span>}
         </>}
+        {stateAge !== null && <span className="container-panel-count inventory-reported--stale">{t.containersStateAge(stateAge)}</span>}
         {overview.totalCPUCoresUsed !== null && <strong>{t.containersCoresUsed(cores.format(overview.totalCPUCoresUsed))}</strong>}
         {overview.totalMemoryBytes !== null && <strong className="container-panel-memory">{t.containersMemoryUsed(formatBytes(overview.totalMemoryBytes))}</strong>}
         {overview.rows.length > 0 && <button type="button" className="cpu-details-toggle" aria-expanded={expanded} aria-controls={detailsID} onClick={toggle}>

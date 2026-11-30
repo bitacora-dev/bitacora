@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ContainerSeries, Inventory } from "../api";
-import { defaultContainerPanelPreferences, livenessOf, readContainerPanelChoice, readContainerPanelPreferences, readContainerStates, summariseContainers } from "./ContainerPanel";
+import { containerStateIsStale, defaultContainerPanelPreferences, livenessOf, readContainerPanelChoice, readContainerPanelPreferences, readContainerStates, summariseContainers } from "./ContainerPanel";
 
 function container(name: string, cpu: [string, number][], memory: [string, number][]): ContainerSeries {
   return {
@@ -380,5 +380,19 @@ describe("summariseContainers without reported state", () => {
     expect(ghost?.liveness).toBe("unreported");
     expect(ghost?.report).toBeNull();
     expect(summary.stoppedCount).toBe(0);
+  });
+});
+
+describe("containerStateIsStale", () => {
+  const now = Date.parse("2026-11-27T10:00:00Z");
+
+  it("is fresh within a few 30 s cycles and stale beyond", () => {
+    expect(containerStateIsStale("2026-11-27T09:59:00Z", now)).toBe(false);
+    expect(containerStateIsStale("2026-11-27T09:57:00Z", now)).toBe(true);
+  });
+
+  it("does not guess when there is no timestamp", () => {
+    expect(containerStateIsStale(undefined, now)).toBe(false);
+    expect(containerStateIsStale("0001-01-01T00:00:00Z", now)).toBe(false);
   });
 });

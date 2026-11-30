@@ -128,6 +128,7 @@ export interface Dictionary {
   containersCPUReading: (container: string, cores: string) => string;
   containersMemoryReading: (container: string, memory: string) => string;
   containersPausedCount: (count: number) => string;
+  containersStateAge: (age: string) => string;
   containersUnhealthyCount: (count: number) => string;
   containersRestartingCount: (count: number) => string;
   containersUnreportedCount: (count: number) => string;

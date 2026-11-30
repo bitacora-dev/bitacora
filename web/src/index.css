@@ -808,6 +808,13 @@ body {
   font-size: 0.78rem;
 }
 
+/* The header clauses for unhealthy and restarting containers: bold gold
+   alongside the words, never colour alone. */
+.container-panel-totals .container-panel-alert {
+  color: var(--gold);
+  font-weight: 650;
+}
+
 .container-panel-totals strong {
   color: var(--cyan);
   font-size: 0.95rem;
@@ -885,6 +892,9 @@ body {
    not borrow the green of "running" or the gold of a warning, because it
    is neither. */
 .container-state--unreported { color: var(--label); }
+/* Crash-looping: counted apart from "running" in the header, so it must not
+   share its green. The word "Restarting" stays the answer. */
+.container-state--restarting { color: var(--gold); }
 
 /* Health is a second, independent answer: a running container can be
    unhealthy, and that is the case the operator must not miss. Gold, with
@@ -904,6 +914,7 @@ body {
 }
 
 .container-health--starting { color: var(--label); }
+.container-health--other { color: var(--label); }
 
 /* A stopped container's cell carries the word where the two readings
    were. Without the meters the row is shorter than a running one, so it

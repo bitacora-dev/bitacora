@@ -42,6 +42,9 @@ export type ContainerLiveness = "running" | "paused" | "stopped" | "unreported";
 // inventory. Every field is null when the agent did not report it — an
 // image with no healthcheck has no health, and that is not "healthy".
 export interface ContainerStateReport {
+  // The Docker name the agent sent in InventoryItem.Name. It is what a
+  // stopped container is shown as, since it has no series to name it.
+  name: string | null;
   state: ContainerState | null;
   health: ContainerHealth | null;
   image: string | null;
@@ -83,6 +86,7 @@ export function readContainerStates(inventory: Inventory | null): Map<string, Co
   for (const item of inventory?.items ?? []) {
     if (!item.id) continue;
     states.set(item.id, {
+      name: typeof item.name === "string" && item.name.trim() !== "" ? item.name.trim() : null,
       state: attr(item.attrs, "state"),
       health: attr(item.attrs, "health"),
       image: attr(item.attrs, "image"),
@@ -123,10 +127,18 @@ export interface ContainerOverview {
   // nothing is deployed to tell us. The panel then renders exactly as it
   // did before this existed: no dots, no state words, no claim.
   stateReported: boolean;
+  // runningCount is Docker state "running" only. A container in
+  // "restarting" is crash-looping, not serving, and is counted apart so the
+  // header never folds it into a reassuring "running".
   runningCount: number;
+  restartingCount: number;
   pausedCount: number;
   stoppedCount: number;
   unreportedCount: number;
+  // unhealthyCount is independent of the lifecycle counts: an unhealthy
+  // container is still "running". Containers with no healthcheck are never
+  // counted here (absent is not healthy, and not unhealthy either).
+  unhealthyCount: number;
 }
 
 function latestPoint(points: SeriesPoint[]): SeriesPoint | null {
@@ -182,7 +194,7 @@ export function summariseContainers(containers: ContainerSeries[], states: Map<s
   for (const [id, report] of states) {
     if (seen.has(id)) continue;
     snapshots.push({
-      container: { container_id: id, container_name: id, cpu_cores_used: [], memory_bytes: [] },
+      container: { container_id: id, container_name: report.name ?? id, cpu_cores_used: [], memory_bytes: [] },
       cpuCoresUsed: null,
       memoryBytes: null,
       lastSeen: null,
@@ -210,6 +222,7 @@ export function summariseContainers(containers: ContainerSeries[], states: Map<s
   const cpuReadings = active.map((row) => row.cpuCoresUsed).filter((value): value is number => value !== null);
   const memoryReadings = active.map((row) => row.memoryBytes).filter((value): value is number => value !== null);
   const countOf = (liveness: ContainerLiveness) => rows.filter((row) => row.liveness === liveness).length;
+  const restartingCount = rows.filter((row) => row.report?.state === "restarting").length;
 
   return {
     rows,
@@ -221,7 +234,9 @@ export function summariseContainers(containers: ContainerSeries[], states: Map<s
     // Every count below is derived from the same per-row liveness the
     // cells render, so the header cannot disagree with the grid under it.
     stateReported: rows.some((row) => row.report?.state != null),
-    runningCount: countOf("running"),
+    runningCount: countOf("running") - restartingCount,
+    restartingCount,
+    unhealthyCount: rows.filter((row) => row.report?.health === "unhealthy").length,
     pausedCount: countOf("paused"),
     stoppedCount: countOf("stopped"),
     unreportedCount: countOf("unreported"),
@@ -295,8 +310,24 @@ interface Props {
 
 // stateClass keeps colour as reinforcement only — the word beside the dot
 // is the answer, exactly as .tunnel-state does for VPN tunnels.
-function stateClass(liveness: ContainerLiveness): string {
-  return `container-state container-state--${liveness}`;
+function stateClass(row: ContainerSnapshot): string {
+  // Restarting is its own look: it is counted apart from "running" in the
+  // header and must not be drawn in the green of a healthy service.
+  return row.report?.state === "restarting" ? "container-state container-state--restarting" : `container-state container-state--${row.liveness}`;
+}
+
+// healthClass maps the health words this build knows onto CSS classes. An
+// agent-supplied string is never interpolated into a class name: anything
+// else gets the neutral class and is still printed as text.
+function healthClass(health: string): string {
+  switch (health) {
+    case "healthy":
+    case "unhealthy":
+    case "starting":
+      return `container-health container-health--${health}`;
+    default:
+      return "container-health container-health--other";
+  }
 }
 
 // stateText prints Docker's own word, translated when we have a word for
@@ -357,8 +388,15 @@ export default function ContainerPanel({ containers, formatBytes, state = null }
             one is running. */}
         {overview.stateReported && <>
           <span className="container-panel-count">{t.containersActiveCount(overview.runningCount)}</span>
+          {/* A folded summary states the worst thing it hides (DESIGN.md):
+              unhealthy, restarting and state-less containers are spelled out
+              in words here, because the grid that shows them is folded on a
+              phone. Zero counts are never printed. */}
+          {overview.unhealthyCount > 0 && <span className="container-panel-count container-panel-alert">{t.containersUnhealthyCount(overview.unhealthyCount)}</span>}
+          {overview.restartingCount > 0 && <span className="container-panel-count container-panel-alert">{t.containersRestartingCount(overview.restartingCount)}</span>}
           {overview.pausedCount > 0 && <span className="container-panel-count">{t.containersPausedCount(overview.pausedCount)}</span>}
           {overview.stoppedCount > 0 && <span className="container-panel-count container-panel-stopped">{t.containersStoppedCount(overview.stoppedCount)}</span>}
+          {overview.unreportedCount > 0 && <span className="container-panel-count">{t.containersUnreportedCount(overview.unreportedCount)}</span>}
         </>}
         {overview.totalCPUCoresUsed !== null && <strong>{t.containersCoresUsed(cores.format(overview.totalCPUCoresUsed))}</strong>}
         {overview.totalMemoryBytes !== null && <strong className="container-panel-memory">{t.containersMemoryUsed(formatBytes(overview.totalMemoryBytes))}</strong>}
@@ -388,8 +426,8 @@ export default function ContainerPanel({ containers, formatBytes, state = null }
                   and the telemetry observation only when there is not.
                   Printing both would say the same thing twice in a cell
                   three columns wide. */}
-              {overview.stateReported && <span className={stateClass(row.liveness)}>{stateText(t, row)}</span>}
-              {row.report?.health != null && <small className={`container-health container-health--${row.report.health}`}>{t.containersHealthLabel(row.report.health)}</small>}
+              {overview.stateReported && <span className={stateClass(row)}>{stateText(t, row)}</span>}
+              {row.report?.health != null && <small className={healthClass(row.report.health)}>{t.containersHealthLabel(row.report.health)}</small>}
             </div>
 
             {/* A stopped container has no current CPU or memory to show,

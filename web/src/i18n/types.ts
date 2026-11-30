@@ -128,6 +128,9 @@ export interface Dictionary {
   containersCPUReading: (container: string, cores: string) => string;
   containersMemoryReading: (container: string, memory: string) => string;
   containersPausedCount: (count: number) => string;
+  containersUnhealthyCount: (count: number) => string;
+  containersRestartingCount: (count: number) => string;
+  containersUnreportedCount: (count: number) => string;
   // containersStateLabel takes Docker's own state word and returns a
   // readable one, falling back to the raw word for a state this build
   // does not know rather than hiding it behind "unknown".

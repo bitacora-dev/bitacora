@@ -176,7 +176,9 @@ function stateInventory(items: [string, Record<string, string>][]): Inventory {
     kind: "docker_container",
     reported_at: T2,
     schema: 1,
-    items: items.map(([id, attrs]) => ({ id, name: attrs.name ?? id, attrs })),
+    // Mirrors the real agent (docker.go inventoryItem): the Docker name
+    // travels in InventoryItem.Name, never in attrs.
+    items: items.map(([id, { name, ...attrs }]) => ({ id, name: name ?? id, attrs })),
   };
 }
 
@@ -248,9 +250,30 @@ describe("summariseContainers with reported state", () => {
     expect(summary.rows).toHaveLength(2);
     const backup = summary.rows.find((row) => row.container.container_id === shortID("backup"));
     expect(backup).toBeDefined();
+    // A stopped container has no series to name it: the inventory name wins
+    // over the 12-character id.
+    expect(backup?.container.container_name).toBe("backup");
     expect(backup?.liveness).toBe("stopped");
     expect(backup?.cpuCoresUsed).toBeNull();
     expect(backup?.memoryBytes).toBeNull();
+  });
+
+  it("counts restarting and unhealthy apart from running", () => {
+    const summary = summariseContainers(
+      [],
+      readContainerStates(stateInventory([
+        [shortID("ok"), { name: "ok", state: "running", health: "healthy" }],
+        [shortID("sick"), { name: "sick", state: "running", health: "unhealthy" }],
+        [shortID("loop"), { name: "loop", state: "restarting" }],
+        [shortID("plain"), { name: "plain", state: "running" }],
+      ])),
+    );
+
+    expect(summary.runningCount).toBe(3);
+    expect(summary.restartingCount).toBe(1);
+    expect(summary.unhealthyCount).toBe(1);
+    // No healthcheck is neither healthy nor unhealthy.
+    expect(summary.rows.find((row) => row.container.container_name === "plain")?.report?.health).toBeNull();
   });
 
   it("counts the header from the same liveness the cells render", () => {
@@ -271,7 +294,7 @@ describe("summariseContainers with reported state", () => {
     expect(summary.unreportedCount).toBe(0);
     // The counts must account for every row, or the header is telling a
     // different story from the grid under it.
-    expect(summary.runningCount + summary.pausedCount + summary.stoppedCount + summary.unreportedCount).toBe(summary.rows.length);
+    expect(summary.runningCount + summary.restartingCount + summary.pausedCount + summary.stoppedCount + summary.unreportedCount).toBe(summary.rows.length);
   });
 
   // A stopped container's last known numbers are history. They must not

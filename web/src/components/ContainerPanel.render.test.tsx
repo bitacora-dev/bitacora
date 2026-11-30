@@ -25,7 +25,7 @@ const stateOf = (items: Record<string, string>[]): Inventory => ({
   kind: "docker_container",
   reported_at: T,
   schema: 1,
-  items: items.map((attrs) => ({ id: attrs.name.slice(0, 12).padEnd(12, "0"), name: attrs.name, attrs })),
+  items: items.map(({ name, ...attrs }) => ({ id: name.slice(0, 12).padEnd(12, "0"), name, attrs })),
 });
 
 const render = (containers: ContainerSeries[], state: Inventory | null = null) =>
@@ -100,6 +100,58 @@ describe("ContainerPanel with reported state", () => {
 
     expect(html).toContain("transmogrifying");
     expect(html).toContain("container-state--unreported");
+  });
+});
+
+describe("ContainerPanel folded header", () => {
+  // The grid is folded on a phone, so the header alone has to state the
+  // worst thing it hides, in words.
+  const header = (html: string) => html.slice(html.indexOf("container-panel-totals"), html.indexOf("<ul"));
+
+  it("states unhealthy and restarting containers in words", () => {
+    const html = render([series("web"), series("loop")], stateOf([
+      { name: "web", state: "running", health: "unhealthy" },
+      { name: "loop", state: "restarting" },
+    ]));
+    const head = header(html);
+
+    expect(head).toContain(es.containersUnhealthyCount(1));
+    expect(head).toContain(es.containersRestartingCount(1));
+    // The restarting one is not counted as running.
+    expect(head).toContain(es.containersActiveCount(1));
+    expect(head).not.toContain(es.containersActiveCount(2));
+    expect(html).toContain("container-state--restarting");
+  });
+
+  it("states containers without a reported state", () => {
+    const html = render([series("web"), series("mystery")], stateOf([
+      { name: "web", state: "running" },
+      { name: "mystery", state: "transmogrifying" },
+    ]));
+
+    expect(header(html)).toContain(es.containersUnreportedCount(1));
+  });
+
+  it("adds no extra clause when everything is healthy", () => {
+    const html = render([series("web"), series("db")], stateOf([
+      { name: "web", state: "running", health: "healthy" },
+      { name: "db", state: "running" },
+    ]));
+    const head = header(html);
+
+    expect(head).toContain(es.containersActiveCount(2));
+    expect(head).not.toContain("container-panel-alert");
+    expect(head).not.toContain(es.containersUnhealthyCount(0));
+    expect(head).not.toContain(es.containersRestartingCount(0));
+    expect(head).not.toContain(es.containersUnreportedCount(0));
+    expect(head).not.toContain("sin estado");
+  });
+
+  it("never turns an unknown health word into a class name", () => {
+    const html = render([series("web")], stateOf([{ name: "web", state: "running", health: "x\" onmouseover=\"1" }]));
+
+    expect(html).toContain("container-health--other");
+    expect(html).not.toContain("container-health--x");
   });
 });
 

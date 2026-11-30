@@ -3,6 +3,7 @@ package smarthelper
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 )
 
@@ -23,17 +24,58 @@ func TestRun_CollectsResultsFromEveryDevice(t *testing.T) {
 	if _, ok := result.Devices["sda"]; !ok {
 		t.Fatal("expected sda in the result")
 	}
-	if result.SpinStates["sda"] != "active" {
-		t.Fatalf("expected an active disk, got %q", result.SpinStates["sda"])
+	if state, ok := result.SpinStates["sda"]; ok {
+		t.Fatalf("a reply without power_mode must carry no spin state, got %q", state)
 	}
 }
 
-func TestRun_RecordsStandbyWithoutInventingSMARTFields(t *testing.T) {
+const argvFmt = `"smartctl":{"version":[7,4],"argv":["smartctl","--json","-n","standby","-a","/dev/sda"],"exit_status":%d}`
+
+func runOne(t *testing.T, reply string) Result {
+	t.Helper()
 	result, errs := Run(context.Background(), func() ([]string, error) { return []string{"sda"}, nil }, func(context.Context, string) ([]byte, error) {
-		return []byte(`{"messages":[{"string":"Device is in STANDBY mode, exit(2)"}]}`), nil
+		return []byte(reply), nil
 	})
-	if len(errs) != 0 || result.SpinStates["sda"] != "standby" {
-		t.Fatalf("unexpected standby result: %+v, errors=%v", result, errs)
+	if len(errs) != 0 {
+		t.Fatalf("unexpected errors: %v", errs)
+	}
+	return result
+}
+
+func TestRun_ActiveDriveEchoingStandbyArgvIsNotStandby(t *testing.T) {
+	reply := `{"json_format_version":[1,0],` + fmt.Sprintf(argvFmt, 0) +
+		`,"model_name":"ST4000","power_mode":{"ata_value":255,"name":"ACTIVE or IDLE"}}`
+	result := runOne(t, reply)
+	if got := result.SpinStates["sda"]; got != "active" {
+		t.Fatalf("expected active, got %q", got)
+	}
+	if _, ok := result.Devices["sda"]; !ok {
+		t.Fatal("expected device data to be kept")
+	}
+}
+
+func TestRun_ParkedDriveIsStandbyWithoutInventingSMARTFields(t *testing.T) {
+	reply := `{` + fmt.Sprintf(argvFmt, 2) +
+		`,"power_mode":{"ata_value":0,"name":"STANDBY"},"messages":[{"string":"Device is in STANDBY mode, exit(2)","severity":"information"}]}`
+	result := runOne(t, reply)
+	if got := result.SpinStates["sda"]; got != "standby" {
+		t.Fatalf("expected standby, got %q", got)
+	}
+}
+
+func TestRun_NoPowerModeOrMalformedReplyHasNoSpinState(t *testing.T) {
+	for name, reply := range map[string]string{
+		"nvme without power_mode": `{` + fmt.Sprintf(argvFmt, 0) + `,"model_name":"nvme"}`,
+		"unknown name":            `{"power_mode":{"name":"WEIRD"}}`,
+		"wrong type":              `{"power_mode":42}`,
+		"not an object":           `[1,2]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			result := runOne(t, reply)
+			if state, ok := result.SpinStates["sda"]; ok {
+				t.Fatalf("expected no spin state, got %q", state)
+			}
+		})
 	}
 }
 

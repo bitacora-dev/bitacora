@@ -51,15 +51,53 @@ func Run(ctx context.Context, list DeviceLister, run CommandRunner) (Result, []s
 			continue
 		}
 		result.Devices[device] = json.RawMessage(out)
-		// smartctl -n standby emits a valid JSON diagnostic instead of opening
-		// a parked drive. Preserve that fact separately from SMART fields, which
-		// are intentionally absent in this response.
-		if strings.Contains(strings.ToLower(string(out)), "standby") {
-			result.SpinStates[device] = "standby"
-		} else {
-			result.SpinStates[device] = "active"
+		// Spin state is reported only when smartctl states it. Absent is not
+		// "active": unsupported or ambiguous replies leave the device out.
+		if state := spinState(out); state != "" {
+			result.SpinStates[device] = state
 		}
 	}
 
 	return result, errs
+}
+
+// spinState decides from smartctl's `power_mode` JSON value, never from a
+// substring of the whole reply: the reply echoes its own invocation at
+// smartctl.argv, which contains "standby" because of -n standby.
+//
+// Source: smartmontools ataprint.cpp (ataPrintMain) emits
+// jglb["power_mode"] = {ata_value, name} from ATA CHECK POWER MODE when -n is
+// given, with name one of SLEEP, STANDBY, STANDBY_Y, IDLE, IDLE_A/B/C,
+// ACTIVE_NV_DOWN, ACTIVE_NV_UP or "ACTIVE or IDLE". Parked drives are
+// SLEEP/STANDBY*, where -n standby stops (exit bit 2) before reading SMART
+// data. The field is ATA-only; NVMe and SCSI replies carry none, so they, and
+// any unrecognised or malformed value, yield "" (unknown).
+func spinState(out []byte) string {
+	var reply struct {
+		PowerMode json.RawMessage `json:"power_mode"`
+	}
+	if json.Unmarshal(out, &reply) != nil || len(reply.PowerMode) == 0 {
+		return ""
+	}
+	var name string
+	var obj struct {
+		Name string `json:"name"`
+	}
+	var list []struct {
+		Name string `json:"name"`
+	}
+	switch {
+	case json.Unmarshal(reply.PowerMode, &name) == nil:
+	case json.Unmarshal(reply.PowerMode, &obj) == nil:
+		name = obj.Name
+	case json.Unmarshal(reply.PowerMode, &list) == nil && len(list) == 1:
+		name = list[0].Name
+	}
+	switch strings.ToUpper(name) {
+	case "SLEEP", "STANDBY", "STANDBY_Y":
+		return "standby"
+	case "IDLE", "IDLE_A", "IDLE_B", "IDLE_C", "ACTIVE_NV_DOWN", "ACTIVE_NV_UP", "ACTIVE OR IDLE":
+		return "active"
+	}
+	return ""
 }

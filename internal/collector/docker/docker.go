@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bitacora-dev/bitacora/internal/capabilities"
 	"github.com/bitacora-dev/bitacora/internal/collector"
@@ -74,7 +75,7 @@ func (c *Collector) Collect(ctx context.Context, sink collector.Sink) error {
 		return fmt.Errorf("listing container cgroup scopes: %w", err)
 	}
 
-	names := c.reportContainers(ctx, sink)
+	names, inventoryErr := c.reportContainers(ctx, sink)
 
 	for _, id := range ids {
 		scopeDir := filepath.Join(c.cgroupRoot, "docker-"+id+".scope")
@@ -88,7 +89,7 @@ func (c *Collector) Collect(ctx context.Context, sink collector.Sink) error {
 		}
 	}
 
-	return nil
+	return inventoryErr
 }
 
 // Close implements collector.Collector.
@@ -107,32 +108,22 @@ func (c *Collector) Close() error { return nil }
 //   - No proxy configured at all. Nothing is emitted for this kind, so
 //     the hub has no snapshot and the panel says it was never told. The
 //     collector keeps emitting cgroup metrics, as it always has.
-//   - A proxy configured but unreachable or erroring. An *empty* snapshot
-//     is emitted, which — Inventory replacing its stored copy in full —
-//     erases the previous one. That is deliberate: a container that was
-//     running at the last successful poll may well have stopped since,
-//     and keeping the old snapshot would have the panel assert a state
-//     nobody confirmed. Saying nothing is the honest answer; "still
-//     running" is a guess dressed as a reading.
+//   - A proxy configured but unreachable or erroring. Nothing is emitted
+//     either, and the error is returned from Collect once the cgroup
+//     metrics are out. An Inventory replaces its stored copy in full, so
+//     publishing an empty snapshot here would wipe every state the hub
+//     knew for a cycle on one failed request; the previous snapshot,
+//     with its own reported_at, stays until a request succeeds.
 //
-// Either way the panel is told "no state reported" rather than shown a
-// state, which is the only answer ADR-0012's read-only posture leaves
-// room for.
-func (c *Collector) reportContainers(ctx context.Context, sink collector.Sink) map[string]string {
+// Either way the panel never gets a state nobody reported.
+func (c *Collector) reportContainers(ctx context.Context, sink collector.Sink) (map[string]string, error) {
 	if c.metadata == nil {
-		return nil
+		return nil, nil
 	}
 
 	containers, err := c.metadata.Containers(ctx)
 	if err != nil {
-		// Still a snapshot, just an empty one — see above.
-		sink.Inventory(schema.Inventory{
-			HostID:     c.hostID,
-			Kind:       schema.InventoryDockerContainer,
-			ReportedAt: time.Now().UTC(),
-			Schema:     schema.CurrentSchemaVersion,
-		})
-		return nil
+		return nil, fmt.Errorf("reading container state from docker-socket-proxy: %w", err)
 	}
 
 	names := make(map[string]string, len(containers))
@@ -151,7 +142,28 @@ func (c *Collector) reportContainers(ctx context.Context, sink collector.Sink) m
 		Schema:     schema.CurrentSchemaVersion,
 		Items:      items,
 	})
-	return names
+	return names, nil
+}
+
+// Upper bounds, in characters, for the free-form strings the proxy supplies
+// and the hub stores and the dashboard renders. They are far above anything
+// Docker produces in practice (a name is at most a few dozen characters, an
+// image reference a couple of hundred) and exist so a misbehaving or hostile
+// proxy cannot make one inventory row arbitrarily large.
+const (
+	maxNameLen   = 128
+	maxImageLen  = 256
+	maxStatusLen = 128
+	maxStateLen  = 32
+)
+
+// truncate cuts s to at most limit runes, never in the middle of a UTF-8
+// sequence.
+func truncate(s string, limit int) string {
+	if utf8.RuneCountInString(s) <= limit {
+		return s
+	}
+	return string([]rune(s)[:limit])
 }
 
 // inventoryItem turns one container into its inventory entry.
@@ -165,23 +177,23 @@ func (c *Collector) reportContainers(ctx context.Context, sink collector.Sink) m
 // change.
 func inventoryItem(container Container) schema.InventoryItem {
 	short := shortID(container.ID)
-	name := container.Name
+	name := truncate(container.Name, maxNameLen)
 	if name == "" {
 		name = short
 	}
 
 	attrs := schema.Labels{}
 	if container.State != "" {
-		attrs["state"] = string(container.State)
+		attrs["state"] = truncate(string(container.State), maxStateLen)
 	}
 	if container.Health != "" {
 		attrs["health"] = string(container.Health)
 	}
 	if container.Image != "" {
-		attrs["image"] = container.Image
+		attrs["image"] = truncate(container.Image, maxImageLen)
 	}
 	if container.Status != "" {
-		attrs["status"] = container.Status
+		attrs["status"] = truncate(container.Status, maxStatusLen)
 	}
 	if !container.StartedAt.IsZero() {
 		attrs["started_at"] = container.StartedAt.Format(time.RFC3339)

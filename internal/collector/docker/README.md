@@ -62,14 +62,19 @@ Two different absences, two different answers:
 - **No proxy configured.** No snapshot is emitted at all, so the hub has
   none and the dashboard reports that it was never told. Resource metrics
   keep flowing.
-- **Proxy configured but unreachable.** An *empty* snapshot is emitted,
-  which replaces the stored one. A container that was running at the last
-  successful poll may have stopped since, so keeping the old snapshot
-  would have the dashboard assert a state nobody confirmed.
+- **Proxy configured but unreachable.** No snapshot is emitted and Collect
+  returns the error once the cgroup metrics are out. An inventory replaces
+  the stored one in full, so an empty snapshot would wipe every known state
+  on one failed request. The last good snapshot stays, with its own
+  `reported_at`; the collector's error backoff (up to 10 intervals) also
+  applies to the cgroup metrics while the proxy is down. The hub cannot tell
+  this case from "never configured" in the data it holds, so the dashboard
+  wording covers both.
 
-Either way the dashboard says "no state reported" instead of showing a
-state. Guessing "still running" from a stale snapshot is exactly the
-invented reassurance ADR-0012's read-only posture rules out.
+A context that expires while container details are being inspected is
+treated the same way: nothing is published rather than a half-enriched list.
+An individual failed inspection only leaves that container's start time
+absent.
 
 ## Capability
 

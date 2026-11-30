@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -178,5 +179,84 @@ func TestMetadataClient_Containers_ProxyErrorsAreErrors(t *testing.T) {
 	}
 	if _, err := NewMetadataClient("http://127.0.0.1:1").Containers(context.Background()); err == nil {
 		t.Fatal("expected an error when the metadata proxy is unreachable")
+	}
+}
+
+func inspectServer(t *testing.T, inspect http.HandlerFunc) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/containers/json" {
+			_ = json.NewEncoder(w).Encode([]containerListEntry{
+				{ID: "aaaaaaaaaaaaaaaaaaaa", Names: []string{"/web"}, State: "running", Status: "Up 1 hour"},
+				{ID: "bbbbbbbbbbbbbbbbbbbb", Names: []string{"/db"}, State: "running", Status: "Up 1 hour"},
+			})
+			return
+		}
+		inspect(w, r)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestMetadataClient_Containers_OversizedInspectBodyIsIgnored(t *testing.T) {
+	server := inspectServer(t, func(w http.ResponseWriter, r *http.Request) {
+		// Valid JSON that would decode if the body were unbounded.
+		_, _ = w.Write([]byte(`{"State":{"StartedAt":"2025-11-24T16:30:00Z"},"Pad":"`))
+		_, _ = w.Write([]byte(strings.Repeat("x", maxInspectResponseBytes+1024)))
+		_, _ = w.Write([]byte(`"}`))
+	})
+
+	containers, err := NewMetadataClient(server.URL).Containers(context.Background())
+	if err != nil {
+		t.Fatalf("an oversized inspect body must not fail the list: %v", err)
+	}
+	if len(containers) != 2 {
+		t.Fatalf("expected both containers listed, got %d", len(containers))
+	}
+	for _, c := range containers {
+		if !c.StartedAt.IsZero() {
+			t.Fatalf("an oversized inspect must leave StartedAt absent, got %v for %s", c.StartedAt, c.Name)
+		}
+	}
+}
+
+func TestMetadataClient_Containers_PartialInspectFailureKeepsEveryContainer(t *testing.T) {
+	server := inspectServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/containers/aaaaaaaaaaaaaaaaaaaa/json" {
+			http.Error(w, "boom", http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte(`{"State":{"StartedAt":"2025-11-24T16:30:00Z"}}`))
+	})
+
+	containers, err := NewMetadataClient(server.URL).Containers(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(containers) != 2 {
+		t.Fatalf("a failed inspection must not drop a container, got %d", len(containers))
+	}
+	if !containers[0].StartedAt.IsZero() {
+		t.Fatalf("the failed inspection must leave StartedAt absent, got %v", containers[0].StartedAt)
+	}
+	if containers[1].StartedAt.IsZero() {
+		t.Fatal("the healthy inspection must still be applied")
+	}
+}
+
+func TestMetadataClient_Containers_ContextExpiringMidInspectIsAnError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	server := inspectServer(t, func(w http.ResponseWriter, r *http.Request) {
+		cancel() // the deadline hits while inspections are in flight
+		<-r.Context().Done()
+	})
+
+	containers, err := NewMetadataClient(server.URL).Containers(ctx)
+	if err == nil {
+		t.Fatalf("a context that expired mid-inspect must not yield a finished list, got %+v", containers)
+	}
+	if containers != nil {
+		t.Fatalf("expected no partial list, got %+v", containers)
 	}
 }

@@ -4,11 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 )
+
+// maxInspectResponseBytes bounds one container inspect response. A real
+// inspect document (config, env, mounts, network settings) is tens of
+// kilobytes; 4 MiB leaves room for an image with a very large environment
+// or label set while keeping four concurrent decodes to a fixed few MiB,
+// well inside ADR-0024's agent memory budget. A larger body fails to
+// decode and is treated like any other failed inspection.
+const maxInspectResponseBytes = 4 << 20
 
 // maxConcurrentContainerInspects bounds the extra read-only requests needed
 // to obtain State.StartedAt. A host can have many historical containers; four
@@ -159,12 +168,20 @@ func (m *MetadataClient) Containers(ctx context.Context) ([]Container, error) {
 		})
 	}
 	m.enrichContainers(ctx, containers)
+	// A deadline that expired mid-inspection leaves an unknown number of
+	// containers un-enriched. Individual failed inspections are honest
+	// (their start time is simply absent), but a snapshot cut short by the
+	// context is not something to present as a finished reading.
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("reading container details: %w", err)
+	}
 	return containers, nil
 }
 
 // enrichContainers reads the per-container inspection endpoint, the only
 // Docker API response that carries State.StartedAt. It is best effort: a
-// failed inspection never turns a successful list into an empty inventory.
+// failed inspection never turns a successful list into an empty inventory:
+// that container keeps its list-derived fields and an absent StartedAt.
 // The list still provides the state, image and status line, while an absent
 // StartedAt remains explicitly absent rather than guessed.
 func (m *MetadataClient) enrichContainers(ctx context.Context, containers []Container) {
@@ -213,7 +230,7 @@ func (m *MetadataClient) inspectContainer(ctx context.Context, id string) (conta
 	if resp.StatusCode != http.StatusOK {
 		return inspection, fmt.Errorf("container inspect returned %s", resp.Status)
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&inspection); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxInspectResponseBytes)).Decode(&inspection); err != nil {
 		return inspection, fmt.Errorf("decoding container inspect: %w", err)
 	}
 	return inspection, nil

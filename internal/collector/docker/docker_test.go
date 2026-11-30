@@ -137,7 +137,7 @@ func TestCollector_WithMetadataUsesRealContainerNames(t *testing.T) {
 	}
 }
 
-func TestCollector_MetadataProxyDownDegradesGracefully(t *testing.T) {
+func TestCollector_MetadataProxyDownKeepsResourceMetricsAndReportsTheError(t *testing.T) {
 	c := New()
 	if err := c.Init(context.Background(), collector.Config{
 		"cgroup_root":             "testdata/cgroup",
@@ -147,8 +147,8 @@ func TestCollector_MetadataProxyDownDegradesGracefully(t *testing.T) {
 	}
 
 	sink := &recordingSink{}
-	if err := c.Collect(context.Background(), sink); err != nil {
-		t.Fatalf("expected Collect to succeed even when the metadata proxy is unreachable (degraded mode), got %v", err)
+	if err := c.Collect(context.Background(), sink); err == nil {
+		t.Fatal("expected the unreachable proxy to be reported as an error")
 	}
 	if len(sink.gauges) != 2 {
 		t.Fatalf("expected resource metrics to still be emitted in degraded mode, got %d gauges", len(sink.gauges))
@@ -366,11 +366,12 @@ func TestCollector_WithoutProxyAssertsNoContainerState(t *testing.T) {
 	}
 }
 
-// A proxy that is configured but unreachable is the subtle case: the
-// previous snapshot must not be left standing, because a container that
-// was running then may be stopped now. An empty snapshot replaces it, so
-// the panel reports "not reported" instead of a state nobody confirmed.
-func TestCollector_UnreachableProxyErasesStateInsteadOfKeepingIt(t *testing.T) {
+// A proxy that is configured but unreachable is the subtle case: an
+// Inventory replaces the stored snapshot in full, so publishing an empty
+// one would wipe every known state for a cycle on a single failed request.
+// The collector publishes nothing and returns the error, so the last good
+// snapshot (with its own reported_at) stays; resource metrics still flow.
+func TestCollector_UnreachableProxyPublishesNoSnapshotAndKeepsMetrics(t *testing.T) {
 	c := New()
 	if err := c.Init(context.Background(), collector.Config{
 		"cgroup_root":             "testdata/cgroup",
@@ -380,16 +381,41 @@ func TestCollector_UnreachableProxyErasesStateInsteadOfKeepingIt(t *testing.T) {
 	}
 
 	sink := &recordingSink{}
-	if err := c.Collect(context.Background(), sink); err != nil {
-		t.Fatalf("an unreachable proxy must not fail the collector: %v", err)
+	if err := c.Collect(context.Background(), sink); err == nil {
+		t.Fatal("expected the unreachable proxy to be returned as an error")
 	}
 
-	inv := soleInventory(t, sink)
-	if len(inv.Items) != 0 {
-		t.Fatalf("expected an empty snapshot that erases the stale one, got %+v", inv.Items)
+	if len(sink.inventories) != 0 {
+		t.Fatalf("an unreachable proxy must not replace the stored snapshot, got %+v", sink.inventories)
 	}
 	if len(sink.gauges) != 2 {
 		t.Fatalf("expected resource metrics to keep flowing in degraded mode, got %d gauges", len(sink.gauges))
+	}
+}
+
+func TestCollector_BoundsAgentSuppliedStrings(t *testing.T) {
+	long := strings.Repeat("x", 5000)
+	server := dockerAPI(t, []containerListEntry{
+		{ID: containerA, Names: []string{"/" + long}, State: "running", Status: long, Image: long},
+	})
+
+	inv := soleInventory(t, collectWith(t, server))
+	item := inv.Items[0]
+	if n := len([]rune(item.Name)); n != maxNameLen {
+		t.Fatalf("name not bounded: %d", n)
+	}
+	if n := len([]rune(item.Attrs["image"])); n != maxImageLen {
+		t.Fatalf("image not bounded: %d", n)
+	}
+	if n := len([]rune(item.Attrs["status"])); n != maxStatusLen {
+		t.Fatalf("status not bounded: %d", n)
+	}
+}
+
+func TestTruncateNeverSplitsARune(t *testing.T) {
+	got := truncate("ñññññ", 3)
+	if got != "ñññ" {
+		t.Fatalf("got %q", got)
 	}
 }
 

@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -8,6 +9,8 @@ import (
 	"math"
 	"net"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Wire constants, all taken from libvirt's own protocol definitions rather
@@ -42,9 +45,30 @@ const (
 	headerLen = 24
 	lengthLen = 4
 
-	// VIR_NET_MESSAGE_MAX. A reply claiming more than this is a broken or
-	// hostile peer, and decoding it would mean allocating on its word.
+	// VIR_NET_MESSAGE_MAX, the protocol's ceiling for any message. Used to
+	// bound what this client sends and what the in-process test daemon
+	// accepts.
 	maxMessageLen = 33554432
+
+	// maxReplyLen is the ceiling this client accepts for a reply, far below
+	// the protocol's. The four procedures spoken here answer in well under
+	// 1 MiB on any real host: CONNECT_OPEN and CONNECT_CLOSE are empty,
+	// DOMAIN_GET_INFO is 40 bytes, and a domain list entry is a name, a
+	// 16-byte UUID and an id, so even 16384 domains with 64-byte names fit
+	// in about 1.4 MiB. 4 MiB leaves headroom for long names while keeping
+	// a peer's declared length from being a lever on an agent held to 60 MB
+	// (ADR-0024). A larger declared length is rejected before any byte of
+	// its body is read.
+	maxReplyLen = 4 * 1024 * 1024
+
+	// maxRemoteMessageLen bounds how much of a daemon-supplied error string
+	// is kept. The text ends up in an agent log and a collector-error
+	// event, so an unbounded one would be a way for a peer to flood both.
+	maxRemoteMessageLen = 256
+
+	// minDomainEntryLen is the smallest a domain can encode to in a list
+	// reply: a name length word, a 16-byte UUID and a 4-byte id.
+	minDomainEntryLen = 4 + uuidLen + 4
 
 	// VIR_CONNECT_RO. The read-only socket forces this flag server-side
 	// regardless of what a client asks for (remote_daemon_dispatch.c), so
@@ -57,6 +81,9 @@ const (
 	// multi-gigabyte allocation inside an agent held to 60 MB (ADR-0024).
 	maxDomainList = 16384
 	maxStringLen  = 4194304
+
+	// virErrNoDomain is VIR_ERR_NO_DOMAIN in virErrorNumber.
+	virErrNoDomain int32 = 42
 
 	// uuidLen is VIR_UUID_BUFLEN.
 	uuidLen = 16
@@ -278,14 +305,18 @@ func (c *client) readReply(proc int32, serial uint32) ([]byte, error) {
 		return nil, fmt.Errorf("libvirt call %d: read length: %w", proc, err)
 	}
 	total := binary.BigEndian.Uint32(lenBuf[:])
-	if total < lengthLen+headerLen || total > maxMessageLen {
+	if total < lengthLen+headerLen || total > maxReplyLen {
 		return nil, fmt.Errorf("libvirt call %d: reply length %d out of range", proc, total)
 	}
 
-	rest := make([]byte, total-lengthLen)
-	if _, err := io.ReadFull(c.conn, rest); err != nil {
+	// Grow the buffer as bytes actually arrive instead of allocating the
+	// declared size up front: a peer that declares a large body and then
+	// stalls costs what it sent, not what it claimed.
+	var body bytes.Buffer
+	if _, err := io.CopyN(&body, c.conn, int64(total-lengthLen)); err != nil {
 		return nil, fmt.Errorf("libvirt call %d: read body: %w", proc, err)
 	}
+	rest := body.Bytes()
 
 	d := &decoder{buf: rest}
 	gotProgram, err := d.u32()
@@ -352,8 +383,39 @@ func decodeRemoteError(d *decoder) error {
 	if err != nil {
 		return fmt.Errorf("libvirt error reply: %w", err)
 	}
-	remote.message = message
+	remote.message = sanitizeRemoteMessage(message)
 	return remote
+}
+
+// sanitizeRemoteMessage makes a daemon-supplied string safe to carry in an
+// error: truncated to maxRemoteMessageLen bytes, with control characters
+// and invalid UTF-8 replaced so it cannot forge log lines or break a
+// terminal.
+func sanitizeRemoteMessage(s string) string {
+	truncated := false
+	if len(s) > maxRemoteMessageLen {
+		s = s[:maxRemoteMessageLen]
+		truncated = true
+	}
+	out := make([]rune, 0, len(s))
+	for _, r := range s {
+		if r == utf8.RuneError || unicode.IsControl(r) {
+			r = '?'
+		}
+		out = append(out, r)
+	}
+	if truncated {
+		return string(out) + "..."
+	}
+	return string(out)
+}
+
+// isNoDomain reports whether err is libvirt saying the domain no longer
+// exists (VIR_ERR_NO_DOMAIN) — the routine race of a VM destroyed between
+// the list call and the info call.
+func isNoDomain(err error) bool {
+	var remote *errRemote
+	return errors.As(err, &remote) && remote.code == virErrNoDomain
 }
 
 // open performs REMOTE_PROC_CONNECT_OPEN. An empty uri is encoded as an
@@ -408,6 +470,12 @@ func (c *client) listAllDomains() ([]domain, error) {
 	}
 	if count > maxDomainList {
 		return nil, fmt.Errorf("list all domains: count %d exceeds protocol maximum", count)
+	}
+
+	// A count that cannot fit in the bytes actually received is a lie, and
+	// believing it would size the slice below on the peer's word.
+	if int(count) > (len(payload)-d.off)/minDomainEntryLen {
+		return nil, fmt.Errorf("list all domains: count %d does not fit in a %d-byte reply", count, len(payload))
 	}
 
 	domains := make([]domain, 0, count)

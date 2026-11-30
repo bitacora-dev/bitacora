@@ -1,200 +1,176 @@
 # ADR-0030: Modelo `scheduled_job` y detección de atrasos
 
-- **Estado:** Propuesto
-- **Fecha:** 2026-11-29
+- **Estado:** Aceptado
+- **Fecha:** 2026-12-01
+- **Enmienda parcialmente:** ADR-0010 (`next_expected` deja de ser la fuente de
+  la programación).
+- **Concreta:** la regla deadman de trabajos de ADR-0009.
 
 ## Contexto
 
-ADR-0010 modela cada ejecución observada como un `Job` y permite asociarle una
-próxima ejecución esperada. Ese dato no basta para detectar el caso más
-peligroso: un trabajo declarado que nunca llega a ejecutarse. Tampoco distingue
-la expectativa estable de programación de la evidencia mutable de una
-ejecución.
+ADR-0010 modela cada ejecución observada como un `Job`. Bitácora solo conoce un
+trabajo cuando `bitacora-run` informa de que **ha terminado**: no hay registro
+de inicio y no hay ninguna declaración de cuándo debería ejecutarse. Por eso
+hoy no puede decir lo más importante: que una copia que debía ejecutarse no lo
+hizo.
 
-Inferir la cadencia después de observar varias ejecuciones ayuda a proponer una
-regla deadman, pero llega demasiado tarde para un trabajo nuevo y no cubre un
-planificador inaccesible. Leer systemd o cron resuelve parte del descubrimiento,
-pero convertirlos en autoridad acoplaría el modelo a mecanismos que no existen
-en todos los hosts, en particular Unraid.
+ADR-0009 ya define la regla que cubre ese caso (deadman: «esperaba una
+ejecución cada 24 h y llevo 31 h sin verla», con `expect_every` y `grace`).
+Existe el evaluador (`internal/alerting.DeadmanTracker`), pero no hay de dónde
+sacar la cadencia esperada de cada trabajo ni dónde mostrarla.
 
-Se necesita una fuente de verdad que permita calcular ausencias aun cuando no
-haya integración con el planificador, sin dar al agente capacidad de modificarlo
-ni de ejecutar acciones correctivas.
+ADR-0010 preveía rellenar `next_expected` en cada `Job`. Eso no sirve como
+fuente: un trabajo que nunca se ha ejecutado no tiene ningún `Job` en el que
+guardarlo, y un valor escrito por la última ejecución no dice nada cuando esa
+ejecución deja de ocurrir.
+
+Dos restricciones condicionan la solución:
+
+- ADR-0012 y ADR-0005: el agente no ejecuta nada ni lee con privilegios. Leer
+  los crontabs de usuario exige un helper privilegiado nuevo.
+- `bitacora-run` tiene licencia distinta del núcleo. Cambiarlo para que informe
+  del inicio de un trabajo queda fuera de este ADR.
 
 ## Decisión
 
-### Autoridad declarativa
+### 1. La programación se declara, no se adivina
 
-La configuración declarativa gestionada explícitamente por Bitácora es la única
-autoridad de cada `scheduled_job`. Una declaración válida basta para calcular si
-el trabajo está atrasado; no requiere que Bitácora pueda leer systemd, cron ni
-otro planificador.
+El operador declara cada trabajo que quiere vigilar en un fichero de
+configuración del agente, bajo `/etc/bitacora/`:
 
-Los lectores de planificadores son opcionales. Descubren candidatos, proponen
-declaraciones y detectan deriva entre la declaración y el planificador, pero no
-crean ni cambian silenciosamente la expectativa autoritativa. El usuario debe
-confirmar cualquier importación o actualización en la configuración de
-Bitácora.
-
-Una declaración contiene, como mínimo:
+```yaml
+scheduled_jobs:
+  - job: rclone-aginsur-sync   # el mismo nombre que `bitacora-run --job`
+    every: 24h
+    grace: 6h
+```
 
 | Campo | Semántica |
 |---|---|
-| `id` | Identidad estable del `scheduled_job`, independiente del nombre visible y de las ejecuciones. |
-| `host_id` | Host en el que se espera la ejecución. |
-| `name` | Nombre visible y clave de asociación con los `Job` observados. |
-| `schedule` | Cadencia o expresión de calendario, con tipo explícito. |
-| `timezone` | Zona horaria IANA usada para evaluar la expresión; nunca se presupone la zona del hub. |
-| `grace` | Margen posterior a cada instante programado antes de declarar atraso. |
-| `source` | Procedencia declarada (`manual`, `systemd_timer`, `cron` o `unraid`) y localizador estable, sin incluir secretos ni el comando completo. |
-| `due_at` | Ocurrencia esperada pendiente más antigua. Puede permanecer en el pasado hasta que una ejecución observada permita contabilizar esa ocurrencia. Es el cursor autoritativo para evaluar atrasos. |
-| `next_calendar_at` | Primer disparo futuro calculado desde el calendario. Sirve para anticiparlo en la UI; nunca sustituye a `due_at` ni se usa para decidir si hay atraso. |
-| `missed_occurrences` | Número de ocurrencias vencidas todavía no contabilizadas desde `due_at`, para exponer omisiones múltiples sin colapsarlas en una sola ausencia. |
-| `last_run_started_at` / `last_run_finished_at` | Última ejecución asociada, si existe. |
-| `last_success_at` / `last_failure_at` | Últimos resultados conocidos, conservados por separado. |
+| `job` | Nombre del trabajo. Es la clave de asociación con los `Job` observados (`job_name`) en ese host. Único por host. |
+| `every` | Cadencia esperada entre ejecuciones. Obligatorio, mayor que cero. |
+| `grace` | Margen adicional antes de declarar atraso. Obligatorio. Debe cubrir la duración habitual del trabajo (ver punto 3). |
 
-`scheduled_job` representa una expectativa; `Job` representa una ejecución. Son
-entidades separadas y se relacionan mediante `scheduled_job_id`. El
-`next_expected` de ADR-0010 puede conservarse en un `Job` como instantánea de
-compatibilidad, pero no es la autoridad de programación.
+Una declaración inválida (campo ausente, duración no positiva, nombre
+duplicado) se rechaza entera al cargar, con un evento de diagnóstico; nunca se
+degrada en silencio a «sin programación».
 
-Al crear la declaración, `due_at` apunta a su primera ocurrencia evaluable. El
-paso del tiempo por sí solo no lo adelanta. Cuando llega un `Job`, se asocia a
-una única ocurrencia mediante su instante programado explícito o, si la fuente
-no lo aporta, mediante una regla determinista y acotada. Las ocurrencias
-anteriores no satisfechas se registran como omitidas, la ocurrencia asociada se
-considera ejecutada con independencia de su resultado y `due_at` avanza a la
-primera ocurrencia posterior.
+En esta fase solo se admite cadencia fija (`every`). Las expresiones de
+calendario, con su zona horaria y sus cambios de hora, quedan fuera: el
+intervalo más el margen cubre el caso que motiva este ADR sin un evaluador de
+calendario.
 
-Si el nuevo `due_at` también está vencido, el estado continúa en `overdue` sin
-una resolución intermedia. Por tanto, una ejecución tardía no satisface varias
-ocurrencias ni oculta un atraso acumulado. `next_calendar_at` se recalcula por
-separado para mostrar el siguiente disparo futuro, aunque `due_at` siga en el
-pasado. Si no llega ninguna ejecución, `due_at` conserva la primera omisión y
-`missed_occurrences` aumenta al vencer cada ocurrencia posterior.
+### 2. Quién hace qué
 
-### Estados inequívocos
+- **El agente** lee la declaración (solo lectura, sin privilegios) y la publica
+  como inventario de tipo `scheduled_job` (ADR-0015), un elemento por trabajo.
+  Si el fichero no existe, no publica nada. Si no puede leerlo o es inválido,
+  tampoco publica: conserva en el hub la última declaración válida en lugar de
+  borrarla.
+- **El hub** evalúa el estado en el momento de la lectura, con una función pura
+  que recibe la declaración, las ejecuciones conocidas y la hora. No persiste
+  cursores ni estados derivados.
+- **La interfaz** muestra el resultado; no calcula atrasos por su cuenta.
 
-El estado de programación y el resultado de la última ejecución son ejes
-independientes. Bitácora no convierte ausencia de evidencia en éxito.
+### 3. Definición de «atrasada»
 
-- **Atrasada (`overdue`)**: existe una declaración autoritativa evaluable, ha
-  pasado `due_at + grace` y no se ha observado un `Job` asociado que
-  haya comenzado para esa ocurrencia. Una ejecución iniciada satisface la
-  presencia, aunque después termine en fallo.
-- **Última fallida (`last_failed`)**: existe al menos una ejecución terminal y
-  la más reciente terminó en `failed`, `timeout` o `killed`. Puede coexistir con
-  una programación al día o atrasada; nunca significa que la ejecución estuvo
-  ausente.
-- **Nunca ejecutada (`never_run`)**: no existe ningún `Job` asociado. Antes del
-  primer vencimiento es informativo; después de `due_at + grace`
-  coexiste con `overdue`.
-- **Programación desconocida (`schedule_unknown`)**: no existe una declaración
-  autoritativa o no pueden calcularse `due_at` y el calendario futuro. No se
-  infiere atraso, puntualidad ni éxito. Una declaración inválida se rechaza al
-  cargarla en vez de degradarse silenciosamente a este estado.
+Sea `última` el `started_at` de la ejecución más reciente conocida de ese
+trabajo en ese host, cualquiera que sea su resultado.
 
-Deshabilitar o eliminar una declaración detiene su evaluación, pero no registra
-una ejecución correcta. El historial conserva que la alerta terminó por un
-cambio administrativo, no por éxito del trabajo.
+- **Al día:** hay `última` y `ahora ≤ última + every + grace`.
+- **Atrasada:** hay `última` y `ahora > última + every + grace`. Se muestra con
+  su antigüedad, medida desde `última + every`.
+- **Nunca ejecutada:** hay declaración y ningún `Job`. Se dice en palabras y
+  cuenta como algo que revisar; nunca como correcto.
+- **Sin programación declarada:** hay ejecuciones de un trabajo sin
+  declaración. No se afirma ni puntualidad ni atraso.
 
-### Lectores opcionales y de solo lectura
+El **resultado de la última ejecución** es un eje independiente. Una ejecución
+fallida demuestra que el trabajo se lanzó, así que no está atrasada; se muestra
+como «falló la última».
 
-- **systemd timers**: el agente consulta por D-Bus únicamente propiedades y
-  métodos de lectura y obtiene `OnCalendar` y los próximos disparos. No invoca
-  `systemctl`, no habilita unidades y no modifica timers.
-- **cron**: el agente lee los crontabs accesibles. Cuando los spools privados
-  exijan privilegios, un helper efímero y sin red lee exclusivamente esos
-  ficheros, escribe al spool de ADR-0005 un JSON saneado mediante escritura
-  atómica y termina. No edita crontabs ni ejecuta sus comandos.
-- **Unraid**: como no hay systemd y la raíz se reconstruye en cada arranque, la
-  declaración autoritativa se conserva bajo `/boot/config/` junto a la
-  instalación persistente de Bitácora y se repone al arrancar. El lector puede
-  inspeccionar en solo lectura la configuración persistente y el cron activo,
-  pero la copia efímera en `tmpfs` no se convierte en autoridad.
+**Limitación conocida.** Como solo se conocen las ejecuciones terminadas, una
+ejecución en curso es invisible. Por eso `grace` debe cubrir la duración
+habitual: con `every: 24h` y `grace: 6h`, una copia que empieza a las 02:00 y
+tarda 41 minutos no aparece nunca como atrasada; una que tardase más de seis
+horas, sí, hasta que termine. Es un falso atraso acotado y explicable, y se
+prefiere a ocultar una ausencia real.
 
-Todos los lectores publican su disponibilidad y antigüedad como capacidad. Un
-lector ausente, obsoleto o incapaz de interpretar una expresión produce estado
-de diagnóstico y posible deriva; no borra la declaración ni resuelve una
-ausencia.
+La **próxima ejecución** que muestra la interfaz es `última + every`. Es una
+estimación a partir de la cadencia declarada y se rotula como «esperada», no
+como un dato del planificador.
 
-### Evento y alerta de atraso
+### 4. Relación con ADR-0009 y ADR-0010
 
-La transición de no atrasada a `overdue` emite una sola vez el evento
-`scheduled_job.overdue`, con `scheduled_job_id`, `host_id`, instante esperado,
-margen, fuente, `due_at`, `next_calendar_at`, `missed_occurrences` y última
-ejecución conocida. Mientras siga atrasado, las nuevas omisiones actualizan el
-contexto y el historial sin crear una falsa transición de resolución. El motor
-de ADR-0009 consume el evento con un `fingerprint` estable por
-`scheduled_job_id` y host, aplica su máquina de estados, silencios, agrupación e
-historial, y resuelve la alerta solo cuando el avance deja `due_at` sin vencer o
-cambia administrativamente la declaración. El motivo de resolución se conserva
-explícitamente.
+- La declaración es la fuente de `expect_every` y `grace` de la regla deadman
+  de trabajos de ADR-0009. No hay dos lugares donde declarar la misma
+  cadencia: cuando el motor de alertas evalúe ausencias de trabajos, lo hará
+  con esta misma función y estos mismos datos.
+- `next_expected` de ADR-0010 deja de ser la fuente de la programación. El
+  campo se conserva en el esquema por compatibilidad y no interviene en la
+  detección de atrasos.
 
-Una ejecución fallida puede resolver la ausencia porque demuestra que el
-trabajo se ejecutó, pero genera o mantiene su alerta de fallo independiente; no
-se registra como éxito. Bitácora no relanza el trabajo, no modifica el
-planificador y no dispara ninguna remediación, de acuerdo con ADR-0012.
+### 5. Alcance de la primera implementación
 
-Esta propuesta no autoriza implementación. La instrumentación, los lectores y
-la interfaz quedan fuera de la fase 2 y requieren aceptación previa de este ADR
-y planificación posterior.
+Entra: la declaración, el inventario `scheduled_job`, la evaluación en el hub,
+su exposición en la API y el panel «Próximas copias».
+
+Queda fuera, y necesita su propia tarea:
+
+- La notificación al pasar a atrasada, a través del motor de ADR-0009.
+- Leer la programación de systemd, cron o Unraid para proponer declaraciones o
+  detectar que la declaración ya no coincide con el planificador.
+- Que `bitacora-run` informe del inicio de un trabajo, lo que eliminaría la
+  limitación del punto 3.
 
 ## Alternativas consideradas
 
-- **Usar `Job` también como definición de programación.** Descartado: mezcla
-  expectativa con evidencia, impide representar limpiamente un trabajo nunca
-  ejecutado y hace que cambios históricos alteren el estado declarativo.
-- **Inferir siempre la cadencia de ejecuciones anteriores.** Descartado como
-  autoridad: no detecta el primer incumplimiento, confunde ejecuciones manuales
-  con periódicas y puede aprender una cadencia ya degradada. Se mantiene solo
-  para proponer declaraciones que el usuario confirma.
-- **Tomar systemd, cron o Unraid como autoridad.** Descartado: ninguna fuente
-  está presente en todos los hosts, sus permisos y sintaxis difieren y una
-  lectura temporalmente fallida haría desaparecer expectativas válidas.
-- **Soportar únicamente timers de systemd.** Descartado: deja fuera cron y
-  Unraid, contradice el alcance multihost y hace que el modelo dependa de una
-  implementación concreta.
-- **Añadir un planificador propio al hub o al agente.** Descartado: Bitácora
-  observa trabajos, no los ejecuta. Convertirla en planificador amplía la
-  superficie de privilegios y contradice ADR-0012.
-- **Considerar que un trabajo ausente terminó correctamente.** Descartado: borra
-  precisamente el fallo silencioso que ADR-0009 exige detectar.
+- **Guardar la programación en cada `Job` (`next_expected`).** Descartado: no
+  representa un trabajo que nunca se ha ejecutado y deja de actualizarse justo
+  cuando hace falta.
+- **Inferir la cadencia de las ejecuciones anteriores.** Descartado como
+  fuente: no detecta la primera ausencia, confunde ejecuciones manuales con
+  periódicas y puede aprender una cadencia ya degradada. Sigue siendo válido
+  para proponer declaraciones (ADR-0009).
+- **Tomar systemd, cron o Unraid como fuente.** Descartado: ninguno existe en
+  todos los hosts, cron de usuario exige un helper privilegiado nuevo y una
+  lectura fallida haría desaparecer la expectativa.
+- **Definir el atraso por inicio de ejecución, con un cursor de ocurrencias
+  persistido.** Descartado en esta fase: Bitácora no recibe el inicio de los
+  trabajos, así que la condición no se puede evaluar; y el cursor añade estado
+  persistente que la evaluación en el momento de la lectura no necesita.
+- **Declarar la cadencia como parámetro de `bitacora-run`.** Descartado: el
+  dato solo llegaría cuando el trabajo se ejecuta, que es justo lo que puede
+  no ocurrir.
+- **Evaluar el atraso en el agente.** Descartado, como en ADR-0009: si el host
+  está caído, nadie avisa.
 
 ## Consecuencias
 
 ### Positivas
 
-- Los atrasos se detectan desde la primera ejecución esperada, incluso sin
-  acceso al planificador.
-- La misma semántica funciona en systemd, cron y Unraid.
-- El historial diferencia ausencia, fallo, falta de ejecuciones y programación
-  desconocida sin fabricar éxitos.
-- Los lectores mejoran descubrimiento y diagnóstico sin ampliar la capacidad de
-  escritura del agente.
+- Se detecta la ausencia de una copia sin leer ningún planificador y sin
+  privilegios nuevos, igual en systemd, cron y Unraid.
+- Una sola declaración sirve al panel y a la futura alerta de ausencia.
+- No se añade estado persistente: el resultado se recalcula y se puede probar
+  con un reloj inyectado.
 
 ### Negativas
 
-- Cada trabajo importante requiere una declaración explícita y mantenimiento
-  cuando cambia su calendario.
-- Las zonas horarias, cambios de horario y expresiones de calendario exigen un
-  evaluador determinista y pruebas específicas.
-- Los lectores de systemd, cron y Unraid son tres integraciones adicionales,
-  aunque no sean necesarias para detectar atrasos.
-- El helper de cron añade una pieza privilegiada y un formato de spool que hay
-  que instalar, blindar, versionar y diagnosticar.
-- Una declaración desactualizada puede producir falsos atrasos; la detección de
-  deriva reduce el riesgo, pero no elimina el coste operativo.
+- Cada trabajo vigilado necesita una declaración a mano, y hay que mantenerla
+  si cambia la cadencia. Una declaración desactualizada produce falsos
+  atrasos.
+- Una ejecución más larga que `grace` aparece como atrasada mientras dura.
+- Un trabajo que no se ejecuta con cadencia fija (por ejemplo, solo los días
+  laborables) necesita un `every` y un `grace` holgados hasta que haya
+  calendario.
+- Sin la notificación, el atraso solo se ve al abrir el panel.
 
 ## Notas de implementación
 
-- Persistir `due_at`, `next_calendar_at` y las ocurrencias omitidas junto con la
-  zona y expresión que los produjeron para poder auditar cambios de horario.
-- Asociar una ejecución a una única ocurrencia con reglas deterministas y
-  tolerancia acotada; una ejecución manual no debe ocultar automáticamente una
-  ocurrencia programada distinta.
-- Probar como mínimo: primer vencimiento sin ejecuciones, ejecución fallida en
-  hora, fallo seguido de una ausencia, cambio DST, lector inaccesible,
-  declaración deshabilitada y reinicio de Unraid.
-- Sanear los datos de lectores y helpers como entrada no confiable. No almacenar
-  comandos completos si pueden contener credenciales.
+- La función de evaluación recibe la hora como parámetro; pruebas en tabla
+  para: al día, atrasada, justo en el límite, nunca ejecutada, última fallida
+  al día, última fallida y atrasada, ejecuciones sin declaración.
+- El elemento de inventario lleva `job`, `every` y `grace` como duraciones en
+  segundos. No contiene comandos ni rutas.
+- El panel no se pinta si el host no declara ningún trabajo.

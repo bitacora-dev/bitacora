@@ -47,7 +47,11 @@ describe("snapraid", () => {
   it("recognises only sync and scrub", () => {
     expect(snapraidKind("snapraid sync")).toBe("sync");
     expect(snapraidKind("/usr/bin/snapraid scrub -p 5")).toBe("scrub");
-    for (const name of ["snapraid status", "snapraid diff", "snapraid smart", "snapraid touch", "snapraid-sync", "rsync"]) expect(snapraidKind(name)).toBeNull();
+    // job_name is the operator's --job label, not a command line.
+    expect(snapraidKind("snapraid-sync")).toBe("sync");
+    expect(snapraidKind("nightly_snapraid_scrub")).toBe("scrub");
+    expect(snapraidKind("SnapRAID: Sync")).toBe("sync");
+    for (const name of ["snapraid status", "snapraid diff", "snapraid smart", "snapraid touch", "snapraid", "snapraid-syncthing", "rsync", "sync"]) expect(snapraidKind(name)).toBeNull();
   });
   it("is verified only with success, zero errors and checked files", () => {
     expect(latestSnapraidParity([job("snapraid sync", "success", { errors: 0, files_checked: 3 })])?.verified).toBe(true);

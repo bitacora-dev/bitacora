@@ -132,7 +132,7 @@ export interface Dictionary {
   // still render as something readable, not as a blank cell.
   vmTitle: string;
   vmSubtitle: string;
-  vmEmpty: string;
+  vmNoReading: string;
   vmRunningCount: (count: number) => string;
   vmNotRunningCount: (count: number) => string;
   vmColumnName: string;

@@ -105,6 +105,19 @@ describe("readVMRow", () => {
     expect(row.cpuRatio).toBeNull();
   });
 
+  it("ignores the series of a row that is not running", () => {
+    // Paused or shut off, the domain's last points can still be in the
+    // window. They describe a VM that was running, not the state shown.
+    for (const state of ["paused", "shutoff", "crashed"]) {
+      const row = readVMRow(
+        item(BUILDER, "builder", { state, running: "false", vcpu_count: "1" }),
+        series(BUILDER, "builder", 0.8),
+      );
+      expect(row.cpuCoresUsed).toBeNull();
+      expect(row.cpuRatio).toBeNull();
+    }
+  });
+
   it("treats anything but an explicit true as not running", () => {
     const row = readVMRow(item(BUILDER, "builder", { state: "paused" }), undefined);
     expect(row.running).toBe(false);

@@ -35,11 +35,25 @@ describe("VirtualMachinePanel", () => {
     expect(render(null)).toBe("");
   });
 
-  it("says so when libvirt is present but has no domains", () => {
-    // A different sentence from the one above, and a true one.
-    const html = render(inventory([]));
-    expect(html).toContain("Máquinas virtuales");
-    expect(html).toContain("no tiene ningún dominio definido");
+  it("is not drawn when libvirt is present but has no domains", () => {
+    // web/DESIGN.md: an optional inventory with no items renders nothing
+    // rather than an empty panel.
+    expect(render(inventory([]))).toBe("");
+    expect(render(inventory(null as unknown as Inventory["items"]))).toBe("");
+  });
+
+  it("ignores a leftover series on a row that is not running", () => {
+    // The hub's window keeps a VM's last points after it stops. Next to
+    // "Paused", an 80 % reading would claim the VM is still working.
+    const html = render(
+      inventory([
+        { id: ARCHIVE, name: "archive", attrs: { state: "paused", running: "false", vcpu_count: "1", memory_bytes: "2147483648" } },
+      ]),
+      [{ uuid: ARCHIVE, name: "archive", cpu_cores_used: [{ ts: "2026-11-29T12:00:00Z", value: 0.8 }] }],
+    );
+    expect(html).toContain("En pausa");
+    expect(html).toContain("Sin lectura");
+    expect(html).not.toMatch(/80\s?%/);
   });
 
   it("shows a running and a shut-off VM with its state in words", () => {

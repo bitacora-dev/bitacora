@@ -128,7 +128,7 @@ export const en: Dictionary = {
   containersMemoryReading: (container, memory) => `${container}: ${memory} of memory`,
   vmTitle: "Virtual machines",
   vmSubtitle: "State and declared allocation per domain, read from libvirt's read-only socket.",
-  vmEmpty: "libvirt is running on this server but has no domains defined.",
+  vmNoReading: "No reading",
   vmRunningCount: (count) => (count === 1 ? "1 running" : `${count} running`),
   vmNotRunningCount: (count) => (count === 1 ? "1 not running" : `${count} not running`),
   vmColumnName: "Machine",

@@ -939,8 +939,7 @@ body {
   font-size: 0.78rem;
 }
 
-.vm-panel-note,
-.vm-empty {
+.vm-panel-note {
   margin: 0.25rem 0 0;
   max-width: 62ch;
   color: var(--muted);

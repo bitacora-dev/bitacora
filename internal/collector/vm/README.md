@@ -68,8 +68,26 @@ once, at the edge, to the bytes and seconds the rest of the project uses
 
 ### Privilege and read-only posture
 
-Membership of the `libvirt` group, no root — the same pattern journald
-uses (ADR-0005, ADR-0015). Nothing is escalated and no helper is needed.
+No root, no group membership and no change to the agent's systemd unit
+are required. The read-only socket is world-accessible by design: libvirt's
+`unix_sock_ro_perms` defaults to `0777` (documented in `libvirtd.conf`),
+and the systemd-activated `libvirtd-ro.socket` / `virtqemud-ro.socket`
+units set `SocketMode=0666`, while `/var/run/libvirt` itself is `0755`.
+The `libvirt` group (`unix_sock_group`, `0770`) only guards the
+**read-write** socket, which this collector never opens — so the unit file
+deliberately adds no `SupplementaryGroups=libvirt`. Unlike journald, there
+is no group step. This rests on libvirt's documented defaults and the
+distributions' stock units, not on a run against a live daemon; a host
+that tightened `unix_sock_ro_perms` or the `-ro.socket` mode is the one
+case where the operator must grant the agent access to that socket.
+
+Two sockets are tried, in order, and only read-only ones:
+`/var/run/libvirt/libvirt-sock-ro` (monolithic `libvirtd`) and
+`/var/run/libvirt/virtqemud-sock-ro` (a host running only the modular
+daemons, the default on recent Fedora/RHEL). The first that exists wins;
+`libvirt_socket` replaces both. Only the QEMU/KVM modular daemon is
+covered: other modular drivers (`virtlxcd`, `virtvboxd`, ...) have their
+own sockets and are not probed.
 
 The read-only socket is not merely a convention here: the daemon forces
 `VIR_CONNECT_RO` on any client arriving on it, whatever the client asks
@@ -82,7 +100,7 @@ authentication when the socket's auth method is not `none`
 (`virNetServerClientAuthMethodImpliesAuthenticated`), and `none` is the
 default for `libvirt-sock-ro`. A host that configured polkit or SASL on
 the read-only socket answers `CONNECT_OPEN` with an error, which this
-collector degrades into an empty snapshot — see below.
+collector reports as an error, keeping the previous snapshot — see below.
 
 ### The connection URI is left empty on purpose
 
@@ -92,35 +110,44 @@ wrong on a host running Xen, LXC or bhyve. An operator whose daemon cannot
 probe can still set `libvirt_uri` in the collector's config block;
 `libvirt_socket` overrides the path.
 
-## Degraded modes
+## Failure handling
 
-All of these yield an **empty snapshot, never an error** — the
-degrade-gracefully posture every ADR-0015 collector shares:
+`UpsertInventory` replaces the stored snapshot for `(host, kind)`
+wholesale, so a snapshot is published **only when the domain list was read
+successfully and completely**. Anything else returns an error, publishes
+nothing (no inventory, no counters) and leaves the previous full snapshot
+at the hub; the runtime counts the error against this collector and backs
+off (ADR-0007):
 
-- no socket (libvirt removed since capability detection);
-- socket present but nothing listening;
+- a refused dial (socket file present, nothing listening: libvirtd
+  restarting or crashed) or permission denied on it;
 - `CONNECT_OPEN` refused (polkit/SASL on the read-only socket);
-- a malformed or truncated reply;
-- a reply whose serial does not match the call.
+- a socket deadline, cancelled or expired cycle, at any point;
+- a malformed or truncated reply, or a reply whose serial does not match;
+- `DOMAIN_GET_INFO` failing for any reason except "no such domain".
 
-One domain is treated separately: if `DOMAIN_GET_INFO` fails for it — the
-routine case of a VM destroyed between the list call and the info call — it
-is skipped and the others are still reported.
+An empty list or a truncated one would not read as "unknown" at the hub —
+it would delete every VM that was not read from the panel.
 
-A **cancelled or expired cycle** is the one case that publishes *nothing*,
-not even an empty snapshot. `UpsertInventory` replaces the stored snapshot
-for `(host, kind)` wholesale, so a domain list cut short halfway would not
-arrive at the hub as "partial" — it would arrive as a deletion of every
-domain the collector had not reached yet, and the panel would drop VMs that
-are perfectly healthy. Returning the error instead leaves the previous full
-snapshot in place, and the runtime already counts the error against this
-collector. `TestCollectDiscardsPartialSnapshotWhenCancelledMidRead` pins it.
+Two cases are *not* faults:
+
+- **No socket at all** (none of the candidates exists): libvirt is not on
+  this host, so the collector keeps its not-applicable behaviour — an empty
+  snapshot and no error. Capability detection already gates registration
+  on the socket, so this only happens when libvirt was removed since.
+- **A domain destroyed between the list and the info call**
+  (`VIR_ERR_NO_DOMAIN`): it is genuinely gone, so it is dropped and the
+  others are reported.
+
+Reply size is bounded to 4 MiB (the protocol allows 32 MiB), a declared
+domain count must fit in the bytes actually received, and a daemon error
+string is truncated and stripped of control characters, so a misbehaving
+peer cannot be a lever on the agent's 60 MB budget (ADR-0024).
 
 An empty snapshot is not the same fact as a missing one. Without the
 `vm.libvirt` capability the runtime never registers this collector, so the
 hub has no `vm` inventory at all and the panel is not drawn. An empty
-snapshot that *did* arrive means libvirt is present, answered, and has no
-domains.
+snapshot that *did* arrive means libvirt answered and has no domains.
 
 ## Resource cost (ADR-0024)
 

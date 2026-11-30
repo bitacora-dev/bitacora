@@ -298,7 +298,7 @@ export const es: Dictionary = {
   diskTableHeading: { device: "Dispositivo", state: "Estado", spin: "Giro", temperature: "Temp", smart: "SMART", usage: "Uso" },
   diskStateLabel: { ok: "Correcto", critical: "Atención requerida", unknown: "Sin datos" },
   diskSpinState: { active: "Activo", standby: "En reposo", unknown: "Desconocido" },
-  parityUnknown: "Estado de paridad desconocido: no se ha informado ninguna ejecución de sync ni scrub de SnapRAID.",
+  parityUnknown: "Estado de paridad desconocido: no se ha informado ninguna ejecución cuyo nombre indique un sync o scrub de SnapRAID.",
   parityProgressUnknown: "progreso desconocido",
   parityMDKind: { parity: "Paridad", mirror: "Espejo" },
   parityMDAction: { resync: "resincronización", recover: "reconstrucción", check: "comprobación", repair: "reparación", reshape: "reconfiguración", idle: "inactivo", frozen: "en pausa", unknown: "actividad" },

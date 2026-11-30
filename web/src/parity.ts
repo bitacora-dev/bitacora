@@ -81,10 +81,12 @@ export function mdParityLines(items: InventoryItem[]): MDParityLine[] {
 export type SnapraidKind = "sync" | "scrub";
 
 // Only a sync or scrub run says anything about parity; status, diff, smart,
-// touch and friends do not. The job name is the command line as bitacora-run
-// recorded it.
+// touch and friends do not. A Job carries no command line: job_name is the
+// label the operator passed to `bitacora-run --job`, so the kind is read from
+// that label ("snapraid-sync", "snapraid scrub", "nightly_snapraid_sync"). A
+// label that does not name both the tool and the action identifies nothing.
 export function snapraidKind(jobName: string): SnapraidKind | null {
-  const match = /^(?:\S*\/)?snapraid\s+(sync|scrub)(?:\s|$)/i.exec(jobName.trim());
+  const match = /(?:^|[^a-z0-9])snapraid[\s_.:-]*(sync|scrub)(?![a-z0-9])/i.exec(jobName.trim());
   return match ? (match[1].toLowerCase() as SnapraidKind) : null;
 }
 

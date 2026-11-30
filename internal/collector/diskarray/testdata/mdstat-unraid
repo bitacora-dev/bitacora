@@ -1,0 +1,4 @@
+Personalities : [raid1] [raid6]
+md1 : active raid6 sdb[1] sdc[2] sdd[3]
+      3906885440 blocks super 1.2 level 6 [4/3] [UUU_]
+unused devices: <none>

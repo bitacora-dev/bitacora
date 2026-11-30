@@ -1,7 +1,8 @@
 import type { CSSProperties } from "react";
-import type { Inventory } from "../api";
+import type { Inventory, Job } from "../api";
 import type { Disk, DiskGroup, DiskUsage } from "../disks";
 import { groupDisks, isNearlyFull, nearlyFullDiskCount, sumUsage, worstDiskState } from "../disks";
+import { hasSnapraidInventory, latestSnapraidParity, mdParityLines } from "../parity";
 import NarrowCollapse from "./NarrowCollapse";
 import { formatBytes } from "../bytes";
 import { useTranslation } from "../i18n";
@@ -12,7 +13,7 @@ import { useTranslation } from "../i18n";
 // usage summary per group. The grouping and the totals live in ../disks so
 // they can be tested without rendering anything.
 
-export default function DiskArrayPanel({ inventory }: { inventory: Inventory | null }) {
+export default function DiskArrayPanel({ inventory, jobs = [] }: { inventory: Inventory | null; jobs?: Job[] }) {
   const { t, intlTag } = useTranslation();
   const groups = inventory ? groupDisks(inventory.items) : [];
   const devices = groups.flatMap((group) => group.disks);
@@ -33,6 +34,7 @@ export default function DiskArrayPanel({ inventory }: { inventory: Inventory | n
           <span className="inventory-count">{devices.length}</span>
         </div>}
       </div>
+      <ParityStatus inventory={inventory} jobs={jobs} />
       {!inventory ? (
         <p className="inventory-empty">{t.inventoryPending}</p>
       ) : devices.length === 0 ? (
@@ -55,7 +57,7 @@ function DiskGroupTable({ group, intlTag }: { group: DiskGroup; intlTag: string 
         <h3>{t.diskGroupLabel(group.key)}</h3>
         {group.arrayType && (
           <span className={degraded ? "array-badge array-badge--degraded" : "array-badge"}>
-            {t.diskArrayMembership(t.diskArrayType(group.arrayType), group.arrayLevel ?? "", group.arrayMemberCount ?? "")}
+            {t.diskArrayMembership(t.diskArrayType(group.arrayType), group.arrayLevel ?? "", group.arrayMemberCount)}
             {/* Spelled out, not only coloured: a red border alone says
                 nothing to a reader who cannot tell it apart. `unknown` is
                 left unsaid because the badge never claimed a verdict. */}
@@ -85,6 +87,7 @@ function DiskGroupTable({ group, intlTag }: { group: DiskGroup; intlTag: string 
         <colgroup>
           <col className="disk-col-device" />
           <col className="disk-col-state" />
+          <col className="disk-col-state" />
           <col className="disk-col-temperature" />
           <col className="disk-col-smart" />
           <col className="disk-col-usage" />
@@ -93,6 +96,7 @@ function DiskGroupTable({ group, intlTag }: { group: DiskGroup; intlTag: string 
           <tr>
             <th scope="col">{t.diskTableHeading.device}</th>
             <th scope="col">{t.diskTableHeading.state}</th>
+            <th scope="col">{t.diskTableHeading.spin}</th>
             <th scope="col">{t.diskTableHeading.temperature}</th>
             <th scope="col">{t.diskTableHeading.smart}</th>
             <th scope="col">{t.diskTableHeading.usage}</th>
@@ -124,6 +128,7 @@ function DiskTableRow({ disk, intlTag }: { disk: Disk; intlTag: string }) {
         <span className={`disk-status-light disk-status-light--${disk.state}`} aria-hidden="true" />
         {t.diskStateLabel[disk.state]}
       </td>
+      <td className="disk-cell-state" data-label={t.diskTableHeading.spin}>{t.diskSpinState[disk.spinState]}</td>
       <td className="disk-cell-numeric" data-label={t.diskTableHeading.temperature}>
         {disk.temperatureCelsius === null ? t.diskValueUnknown : t.diskTemperatureValue(String(disk.temperatureCelsius))}
       </td>
@@ -132,6 +137,52 @@ function DiskTableRow({ disk, intlTag }: { disk: Disk; intlTag: string }) {
         {disk.usage ? <UsageBar usage={disk.usage} label={disk.device ?? disk.key} intlTag={intlTag} /> : <span className="disk-usage-unavailable">{t.diskUsageUnavailable}</span>}
       </td>
     </tr>
+  );
+}
+
+// Paints only what the host reports: md arrays that expose kernel state, and
+// SnapRAID sync/scrub runs. A host with neither (plain ext4) gets no parity
+// line at all, because "unknown" there would imply parity should exist.
+function ParityStatus({ inventory, jobs }: { inventory: Inventory | null; jobs: Job[] }) {
+  const { t, intlTag } = useTranslation();
+  const items = inventory?.items ?? [];
+  const md = mdParityLines(items);
+  const snapraid = latestSnapraidParity(jobs);
+  if (md.length === 0 && snapraid === null && !hasSnapraidInventory(items)) return null;
+
+  const when = (iso: string | null) => (iso === null ? t.diskValueUnknown : new Date(iso).toLocaleString(intlTag));
+  const percentText = (percent: number | null) => (percent === null ? t.parityProgressUnknown : formatPercentage(percent / 100, intlTag, 0));
+
+  return (
+    <div className="parity-status">
+      {md.map((line) => {
+        const kind = t.parityMDKind[line.kind];
+        if (line.running) {
+          return <p key={line.device} className="inventory-reported">{t.parityMDRunning(line.device, kind, t.parityMDAction[line.action ?? "unknown"], percentText(line.percent))}</p>;
+        }
+        return (
+          <p key={line.device} className="inventory-reported">
+            {t.parityMDIdle(line.device, kind, t.parityMDAction[line.lastAction ?? "unknown"], line.mismatches === null ? t.diskValueUnknown : String(line.mismatches))}
+          </p>
+        );
+      })}
+      {snapraid === null ? (
+        hasSnapraidInventory(items) && <p className="inventory-empty">{t.parityUnknown}</p>
+      ) : snapraid.status === "running" ? (
+        <p className="inventory-reported">{t.paritySnapraidRunning(t.paritySnapraidKind[snapraid.kind], percentText(snapraid.percent))}</p>
+      ) : snapraid.verified ? (
+        <p className="inventory-reported">{t.paritySnapraidValid(t.paritySnapraidKind[snapraid.kind], when(snapraid.at))}</p>
+      ) : (
+        <p className="inventory-reported">
+          {t.paritySnapraidFinished(
+            t.paritySnapraidKind[snapraid.kind],
+            t.jobStatus[snapraid.status],
+            when(snapraid.at),
+            snapraid.errors === null ? t.parityErrorsNotReported : t.parityErrors(String(snapraid.errors)),
+          )}
+        </p>
+      )}
+    </div>
   );
 }
 

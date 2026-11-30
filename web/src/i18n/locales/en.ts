@@ -1,5 +1,24 @@
 import type { Dictionary } from "../types";
 
+// Docker's state and health vocabulary. A word missing from these tables
+// is printed as Docker sent it (see containersStateLabel): a state this
+// build has not seen is still information.
+const CONTAINER_STATES_EN: Record<string, string> = {
+  created: "Created",
+  running: "Running",
+  paused: "Paused",
+  restarting: "Restarting",
+  removing: "Removing",
+  exited: "Stopped",
+  dead: "Dead",
+};
+
+const CONTAINER_HEALTH_EN: Record<string, string> = {
+  starting: "Health starting",
+  healthy: "Healthy",
+  unhealthy: "Unhealthy",
+};
+
 export const en: Dictionary = {
   brand: "Bitácora",
   signInHeading: "Sign in to Bitácora",
@@ -126,6 +145,42 @@ export const en: Dictionary = {
   containersStopped: "No longer reporting",
   containersCPUReading: (container, cores) => `${container}: ${cores} cores in use`,
   containersMemoryReading: (container, memory) => `${container}: ${memory} of memory`,
+  containersPausedCount: (count) => `${count} paused`,
+  containersStateAge: (age) => `State from ${age}`,
+  containersUnhealthyCount: (count) => `${count} unhealthy`,
+  containersRestartingCount: (count) => `${count} restarting`,
+  containersUnreportedCount: (count) => `${count} without state`,
+  containersStateLabel: (state) => CONTAINER_STATES_EN[state] ?? state,
+  containersStateUnreported: "No state reported",
+  containersStateUnavailable: "No per-container state is available. It comes from docker-socket-proxy, which is either not configured on this host or could not be reached. Without it there is no way to know which containers are stopped, and this panel does not assume: it shows only the ones reporting resources.",
+  containersStateReading: (container, state) => `${container}: ${state}`,
+  containersHealthLabel: (health) => CONTAINER_HEALTH_EN[health] ?? health,
+  containersStoppedReading: "stopped",
+  vmTitle: "Virtual machines",
+  vmSubtitle: "State and declared allocation per domain, read from libvirt's read-only socket.",
+  vmNoReading: "No reading",
+  vmRunningCount: (count) => (count === 1 ? "1 running" : `${count} running`),
+  vmNotRunningCount: (count) => (count === 1 ? "1 not running" : `${count} not running`),
+  vmColumnName: "Machine",
+  vmColumnVCPU: "vCPU",
+  vmColumnMemory: "Memory",
+  vmColumnCPU: "CPU",
+  vmState: (state) => {
+    switch (state) {
+      case "running": return "Running";
+      case "blocked": return "Running (waiting on I/O)";
+      case "paused": return "Paused";
+      case "shutdown": return "Shutting down";
+      case "shutoff": return "Shut off";
+      case "crashed": return "Crashed";
+      case "pmsuspended": return "Suspended by the guest";
+      case "nostate": return "Unknown state";
+      default: return `Unrecognised state (${state})`;
+    }
+  },
+  vmVCPUCount: (count) => (count === 1 ? "1 vCPU" : `${count} vCPU`),
+  vmMemoryMax: (memory) => `of ${memory} max`,
+  vmCPUReading: (name, percent) => `${name}: ${percent} of its assigned vCPUs`,
   motherboardTitle: "Motherboard",
   motherboardLabel: "Manufacturer and model",
   motherboardVersionLabel: "Board version",
@@ -237,11 +292,24 @@ export const en: Dictionary = {
   diskUsedLabel: " used",
   diskCapacityLabel: (capacity) => `of ${capacity}`,
   diskAvailableLabel: (available) => `${available} available`,
-  diskArrayType: (type) => ({ "storage.mdraid": "RAID", "storage.snapraid": "SnapRAID" })[type] ?? type,
-  diskArrayMembership: (type, level, members) => `${type} ${level} · ${members} disks`,
+  diskArrayType: (type) => ({ "storage.mdraid": "RAID", "storage.snapraid": "SnapRAID", "storage.zfs": "ZFS" })[type] ?? type,
+  diskArrayMembership: (type, level, members) => `${type} ${level} · ${members === null ? "disk count unknown" : `${members} disks`}`,
   diskArrayHealth: { healthy: "Healthy array", degraded: "Degraded array", unknown: "Array status unknown" },
-  diskTableHeading: { device: "Device", state: "State", temperature: "Temp", smart: "SMART", usage: "Usage" },
+  diskTableHeading: { device: "Device", state: "State", spin: "Spin", temperature: "Temp", smart: "SMART", usage: "Usage" },
   diskStateLabel: { ok: "Healthy", critical: "Needs attention", unknown: "No data" },
+  diskSpinState: { active: "Active", standby: "Standby", unknown: "Unknown" },
+  parityUnknown: "Parity status unknown: no run named as a SnapRAID sync or scrub has been reported.",
+  parityProgressUnknown: "progress unknown",
+  parityMDKind: { parity: "Parity", mirror: "Mirror" },
+  parityMDAction: { resync: "resync", recover: "rebuild", check: "check", repair: "repair", reshape: "reshape", idle: "idle", frozen: "paused", unknown: "activity" },
+  parityMDRunning: (device, kind, action, progress) => `${device} · ${kind}: ${action} in progress, ${progress}`,
+  parityMDIdle: (device, kind, lastAction, mismatches) => `${device} · ${kind}: no run in progress · last: ${lastAction} · mismatches: ${mismatches}`,
+  paritySnapraidKind: { sync: "sync", scrub: "scrub" },
+  paritySnapraidRunning: (kind, progress) => `SnapRAID ${kind} in progress, ${progress}`,
+  paritySnapraidValid: (kind, when) => `SnapRAID ${kind}: parity valid as of ${when} · 0 errors`,
+  paritySnapraidFinished: (kind, status, when, errors) => `SnapRAID ${kind}: last run ${status} on ${when} · ${errors}`,
+  parityErrors: (errors) => `${errors} errors`,
+  parityErrorsNotReported: "error count not reported",
   diskNearlyFull: "Nearly full",
   diskSmartVerdict: { passed: "Healthy", failed: "Failure reported" },
   diskTemperatureValue: (celsius) => `${celsius} °C`,
@@ -251,6 +319,7 @@ export const en: Dictionary = {
     "storage.snapraid:parity": "Parity",
     "storage.snapraid:data": "Data",
     "storage.mdraid": "RAID",
+    "storage.zfs": "ZFS",
     "storage.unraid_array": "UnRaid array",
     "storage.mergerfs": "mergerfs",
     standalone: "Standalone disks",

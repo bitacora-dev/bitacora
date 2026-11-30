@@ -808,6 +808,13 @@ body {
   font-size: 0.78rem;
 }
 
+/* The header clauses for unhealthy and restarting containers: bold gold
+   alongside the words, never colour alone. */
+.container-panel-totals .container-panel-alert {
+  color: var(--gold);
+  font-weight: 650;
+}
+
 .container-panel-totals strong {
   color: var(--cyan);
   font-size: 0.95rem;
@@ -859,6 +866,72 @@ body {
   color: var(--muted);
 }
 
+/* Container state, same contract as .tunnel-state: the word is the
+   answer and the dot only reinforces it. A cell three columns wide has
+   no room for a legend, so it can never be colour alone. */
+.container-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.6875rem;
+  font-weight: 650;
+}
+
+.container-state::before {
+  content: "";
+  width: 0.4rem;
+  height: 0.4rem;
+  border-radius: 999px;
+  background: currentcolor;
+}
+
+.container-state--running { color: var(--green); }
+.container-state--paused { color: var(--gold); }
+.container-state--stopped { color: var(--muted); }
+/* Nobody told us. --label is the readable small-text colour; this must
+   not borrow the green of "running" or the gold of a warning, because it
+   is neither. */
+.container-state--unreported { color: var(--label); }
+/* Crash-looping: counted apart from "running" in the header, so it must not
+   share its green. The word "Restarting" stays the answer. */
+.container-state--restarting { color: var(--gold); }
+
+/* Health is a second, independent answer: a running container can be
+   unhealthy, and that is the case the operator must not miss. Gold, with
+   the word, never a bare dot. */
+.container-health {
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  padding: 0.05rem 0.4rem;
+  color: var(--muted);
+  font-size: 0.6875rem;
+}
+
+.container-health--unhealthy {
+  border-color: var(--gold);
+  color: var(--gold);
+  font-weight: 650;
+}
+
+.container-health--starting { color: var(--label); }
+.container-health--other { color: var(--label); }
+
+/* A stopped container's cell carries the word where the two readings
+   were. Without the meters the row is shorter than a running one, so it
+   keeps their height and stays on the grid. */
+.container-cell-reading--stopped {
+  min-height: 2.05rem;
+  align-items: center;
+}
+
+.container-cell-reading--stopped strong {
+  min-width: 0;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 500;
+  text-align: left;
+}
+
 .container-cell-reading {
   display: flex;
   align-items: center;
@@ -903,6 +976,161 @@ body {
   }
 
   .container-panel-totals { justify-content: start; }
+}
+
+/* --- virtual machines (ADR-0015) ----------------------------------- */
+
+/* The VM panel is a real table, not the container panel's grid of cells: a
+   domain carries four facts that only mean something side by side (state,
+   vCPU, memory, CPU), and a host has units of VMs where it has dozens of
+   containers, so the rows fit without folding. */
+.vm-panel {
+  display: grid;
+  min-width: 0;
+  padding: 1rem;
+}
+
+.vm-panel .panel-title-row { margin-bottom: 0.85rem; }
+
+.vm-panel-totals {
+  display: flex;
+  align-items: baseline;
+  justify-content: end;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.vm-panel-count {
+  color: var(--cyan);
+  font-size: 0.95rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.vm-panel-count--idle {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.vm-panel-note {
+  margin: 0.25rem 0 0;
+  max-width: 62ch;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.vm-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.vm-table th,
+.vm-table td {
+  padding: 0.3rem 0.4rem;
+  text-align: left;
+  vertical-align: middle;
+}
+
+.vm-table thead th {
+  border-bottom: 1px solid var(--line);
+  color: var(--label);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.vm-table thead th:not(:first-child) { text-align: right; }
+
+.vm-table tbody tr + tr th,
+.vm-table tbody tr + tr td { border-top: 1px solid var(--line-soft); }
+
+/* A VM that is not running is history, not an error: recede it and never
+   let a meter imply a live reading, exactly as a stopped container does. */
+.vm-row--idle .vm-cell-identity strong { color: var(--muted); }
+.vm-row--idle .vm-cell-number { color: var(--label); }
+
+.vm-cell-identity {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+  font-weight: 400;
+}
+
+.vm-cell-identity strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 0.82rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vm-state {
+  color: var(--label);
+  font-size: 0.6875rem;
+}
+
+/* State is stated in words first; colour only reinforces it, so the panel
+   still reads correctly in monochrome or for a colour-blind operator. */
+.vm-state--running,
+.vm-state--blocked { color: var(--green); }
+.vm-state--paused,
+.vm-state--shutdown { color: var(--gold); }
+.vm-state--crashed { color: var(--red); }
+
+.vm-cell-number {
+  color: var(--text);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.vm-cell-number strong {
+  color: var(--text);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.vm-memory-max {
+  display: block;
+  color: var(--label);
+  font-size: 0.6875rem;
+}
+
+.vm-cpu-unknown { color: var(--label); }
+
+.vm-meter {
+  display: block;
+  height: 0.42rem;
+  margin-bottom: 0.15rem;
+  overflow: hidden;
+  border-radius: 99px;
+  background: var(--line-soft);
+}
+
+.vm-meter > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--cyan);
+}
+
+@media (max-width: 560px) {
+  .vm-panel .panel-title-row {
+    flex-direction: column;
+    align-items: start;
+    gap: 0.65rem;
+  }
+
+  .vm-panel-totals { justify-content: start; }
+
+  /* The vCPU column is the first thing to go on a phone: it is the least
+     volatile of the four and the one an operator already knows. */
+  .vm-table thead th:nth-child(2),
+  .vm-table tbody td:nth-child(2) { display: none; }
 }
 
 .chart-panel {
@@ -1975,6 +2203,7 @@ body {
 
 .usage-bar span,
 .container-meter > span,
+.vm-meter > span,
 .cpu-meter-fill {
   transition: width var(--meter-duration) var(--meter-ease);
 }
@@ -2796,6 +3025,7 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .usage-bar span,
   .container-meter > span,
+  .vm-meter > span,
   .cpu-meter-fill { transition: none; }
 
   .host-bar-pulse { animation: none; }

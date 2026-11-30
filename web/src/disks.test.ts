@@ -235,6 +235,26 @@ describe("sumUsage", () => {
     });
   });
 
+  it("counts a ZFS pool's free space once however many datasets it has", () => {
+    // Each dataset reports its own used + the whole pool's free space.
+    const dataset = (name: string, used: number) => item(`/${name}`, {
+      device: `tank/${name}`, fstype: "zfs", array_type: "storage.zfs", array_level: "tank",
+      capacity_bytes: String(used + 80), used_bytes: String(used), available_bytes: "80",
+    });
+    const groups = groupDisks([dataset("a", 10), dataset("b", 6), dataset("c", 4)]);
+    expect(sumUsage(groups[0].disks)).toEqual({ capacity: 100, used: 20, available: 80, ratio: 0.2 });
+    expect(groups[0].total?.capacity).toBe(100);
+  });
+
+  it("sums separate ZFS pools independently and leaves a pool without free space out", () => {
+    const ds = (pool: string, name: string, used: number, available?: string) => item(`/${pool}/${name}`, {
+      device: `${pool}/${name}`, array_type: "storage.zfs", array_level: pool,
+      capacity_bytes: String(used + 50), used_bytes: String(used), ...(available ? { available_bytes: available } : {}),
+    });
+    const groups = groupDisks([ds("tank", "a", 10, "50"), ds("tank", "b", 10, "50"), ds("fast", "a", 5, "20"), ds("lost", "a", 7)]);
+    expect(sumUsage(groups[0].disks)).toEqual({ capacity: 70 + 25, used: 25, available: 70, ratio: 25 / 95 });
+  });
+
   it("is null when nothing in the group reported usage", () => {
     expect(sumUsage(groupDisks([item("/mnt/data1", { device: "/dev/sdf1" })])[0].disks)).toBeNull();
   });

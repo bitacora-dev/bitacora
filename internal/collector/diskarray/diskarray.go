@@ -37,6 +37,8 @@ const (
 	defaultMountsFile   = "/proc/mounts"
 	defaultSpoolDir     = "/var/lib/bitacora/spool"
 	defaultMDStatFile   = "/proc/mdstat"
+	defaultSysBlockDir  = "/sys/block"
+	defaultZFSKstatDir  = "/proc/spl/kstat/zfs"
 	defaultSnapraidConf = "/etc/snapraid.conf"
 )
 
@@ -55,6 +57,8 @@ type Collector struct {
 	mountsFile   string
 	spoolDir     string
 	mdstatFile   string
+	sysBlockDir  string
+	zfsKstatDir  string
 	snapraidConf string
 	hostID       string
 }
@@ -74,6 +78,8 @@ func (c *Collector) Init(ctx context.Context, cfg collector.Config, host *collec
 	c.mountsFile = configuredPath(cfg, "mounts_file", defaultMountsFile)
 	c.spoolDir = configuredPath(cfg, "spool_dir", defaultSpoolDir)
 	c.mdstatFile = configuredPath(cfg, "mdstat_file", defaultMDStatFile)
+	c.sysBlockDir = configuredPath(cfg, "sys_block_dir", defaultSysBlockDir)
+	c.zfsKstatDir = configuredPath(cfg, "zfs_kstat_dir", defaultZFSKstatDir)
 	c.snapraidConf = configuredPath(cfg, "snapraid_conf", defaultSnapraidConf)
 	if host != nil {
 		c.hostID = host.ID
@@ -122,6 +128,9 @@ func (c *Collector) Collect(ctx context.Context, sink collector.Sink) error {
 			if id.smartPassed != nil {
 				attrs["smart_status"] = map[bool]string{true: "passed", false: "failed"}[*id.smartPassed]
 			}
+			if id.spinState != "" {
+				attrs["spin_state"] = id.spinState
+			}
 		}
 		for key, value := range arrays[m.device] {
 			attrs[key] = value
@@ -144,12 +153,33 @@ func (c *Collector) readArrayMembership(mounts []mountEntry) map[string]schema.L
 	membership := make(map[string]schema.Labels)
 	if data, err := os.ReadFile(c.mdstatFile); err == nil {
 		for _, array := range capabilities.ParseMDStat(data) {
-			membership["/dev/"+array.Name] = schema.Labels{
+			attrs := schema.Labels{
 				"array_type":         string(capabilities.StorageMdraid),
 				"array_level":        array.Level,
 				"array_member_count": strconv.Itoa(array.MemberCount),
 				"array_health":       map[bool]string{true: "degraded", false: "healthy"}[array.Degraded],
 			}
+			for key, value := range readMDStatus(filepath.Join(c.sysBlockDir, array.Name, "md")) {
+				attrs[key] = value
+			}
+			membership["/dev/"+array.Name] = attrs
+		}
+	}
+
+	for _, mount := range mounts {
+		if mount.fsType != "zfs" {
+			continue
+		}
+		pool := strings.SplitN(mount.device, "/", 2)[0]
+		state, err := os.ReadFile(filepath.Join(c.zfsKstatDir, pool, "state"))
+		if err != nil {
+			continue
+		}
+		// No array_member_count: it is unknown here (needs `zpool status`), and
+		// an absent attribute is how that is expressed.
+		membership[mount.device] = schema.Labels{
+			"array_type": "storage.zfs", "array_level": pool,
+			"array_health": zfsHealth(string(state)),
 		}
 	}
 
@@ -179,6 +209,35 @@ func (c *Collector) readArrayMembership(mounts []mountEntry) map[string]schema.L
 		}
 	}
 	return membership
+}
+
+// readMDStatus reads only kernel-exported per-array state. Missing fields are
+// omitted: an unavailable counter or progress is never presented as healthy.
+func readMDStatus(dir string) schema.Labels {
+	fields := map[string]string{
+		"sync_action": "parity_action", "sync_completed": "parity_progress",
+		"mismatch_cnt": "parity_mismatch_count", "last_sync_action": "parity_last_action",
+	}
+	attrs := make(schema.Labels)
+	for file, key := range fields {
+		if value, err := os.ReadFile(filepath.Join(dir, file)); err == nil && strings.TrimSpace(string(value)) != "" {
+			attrs[key] = strings.TrimSpace(string(value))
+		}
+	}
+	return attrs
+}
+
+func zfsHealth(state string) string {
+	switch strings.ToUpper(strings.TrimSpace(state)) {
+	case "ONLINE":
+		return "healthy"
+	// SUSPENDED is a pool that stopped doing I/O after failures: as severe as
+	// FAULTED, never "unknown".
+	case "DEGRADED", "FAULTED", "OFFLINE", "UNAVAIL", "REMOVED", "SUSPENDED":
+		return "degraded"
+	default:
+		return "unknown"
+	}
 }
 
 func snapraidMountsAt(mountpoint string, locations []string) bool {
@@ -227,7 +286,7 @@ func readRealMounts(path string) ([]mountEntry, error) {
 			continue
 		}
 		device, mountpoint, fsType := fields[0], unescapeMountField(fields[1]), fields[2]
-		if pseudoFSTypes[fsType] || !strings.HasPrefix(device, "/dev/") {
+		if pseudoFSTypes[fsType] || (!strings.HasPrefix(device, "/dev/") && fsType != "zfs") {
 			continue
 		}
 		entries = append(entries, mountEntry{device: device, mountpoint: mountpoint, fsType: fsType})
@@ -315,6 +374,7 @@ type smartIdentity struct {
 	// plausible-looking lies to invent for a disk nobody measured.
 	temperatureC *int
 	smartPassed  *bool
+	spinState    string
 }
 
 // readSMARTIdentities reads bitacora-smart's spool entry (ADR-0005) and
@@ -333,7 +393,8 @@ func (c *Collector) readSMARTIdentities() map[string]smartIdentity {
 	}
 
 	var result struct {
-		Devices map[string]json.RawMessage `json:"devices"`
+		Devices    map[string]json.RawMessage `json:"devices"`
+		SpinStates map[string]string          `json:"spin_states"`
 	}
 	if err := json.Unmarshal(entry.Data, &result); err != nil {
 		return nil
@@ -355,6 +416,9 @@ func (c *Collector) readSMARTIdentities() map[string]smartIdentity {
 			continue
 		}
 		identity := smartIdentity{model: parsed.ModelName, serial: parsed.SerialNumber}
+		if state := result.SpinStates[device]; state == "active" || state == "standby" {
+			identity.spinState = state
+		}
 		if parsed.Temperature != nil {
 			identity.temperatureC = parsed.Temperature.Current
 		}

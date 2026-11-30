@@ -1,5 +1,24 @@
 import type { Dictionary } from "../types";
 
+// Docker's state and health vocabulary. A word missing from these tables
+// is printed as Docker sent it (see containersStateLabel): a state this
+// build has not seen is still information.
+const CONTAINER_STATES_ES: Record<string, string> = {
+  created: "Creado",
+  running: "En marcha",
+  paused: "En pausa",
+  restarting: "Reiniciando",
+  removing: "Eliminando",
+  exited: "Detenido",
+  dead: "Muerto",
+};
+
+const CONTAINER_HEALTH_ES: Record<string, string> = {
+  starting: "Comprobando salud",
+  healthy: "Saludable",
+  unhealthy: "Sin salud",
+};
+
 export const es: Dictionary = {
   brand: "Bitácora",
   signInHeading: "Acceder a Bitácora",
@@ -126,6 +145,42 @@ export const es: Dictionary = {
   containersStopped: "Ya no reporta",
   containersCPUReading: (container, cores) => `${container}: ${cores} núcleos en uso`,
   containersMemoryReading: (container, memory) => `${container}: ${memory} de memoria`,
+  containersPausedCount: (count) => (count === 1 ? "1 en pausa" : `${count} en pausa`),
+  containersStateAge: (age) => `Estado de ${age}`,
+  containersUnhealthyCount: (count) => (count === 1 ? "1 no saludable" : `${count} no saludables`),
+  containersRestartingCount: (count) => (count === 1 ? "1 reiniciándose" : `${count} reiniciándose`),
+  containersUnreportedCount: (count) => `${count} sin estado`,
+  containersStateLabel: (state) => CONTAINER_STATES_ES[state] ?? state,
+  containersStateUnreported: "Sin estado",
+  containersStateUnavailable: "No hay estado por contenedor disponible. Lo da docker-socket-proxy, que o no está configurado en este servidor o no se pudo alcanzar. Sin él no se sabe cuáles están detenidos, y este panel no lo da por supuesto: solo muestra los que reportan recursos.",
+  containersStateReading: (container, state) => `${container}: ${state}`,
+  containersHealthLabel: (health) => CONTAINER_HEALTH_ES[health] ?? health,
+  containersStoppedReading: "detenido",
+  vmTitle: "Máquinas virtuales",
+  vmSubtitle: "Estado y asignación declarada por dominio, leídos del socket de solo lectura de libvirt.",
+  vmNoReading: "Sin lectura",
+  vmRunningCount: (count) => (count === 1 ? "1 en marcha" : `${count} en marcha`),
+  vmNotRunningCount: (count) => (count === 1 ? "1 detenida" : `${count} detenidas`),
+  vmColumnName: "Máquina",
+  vmColumnVCPU: "vCPU",
+  vmColumnMemory: "Memoria",
+  vmColumnCPU: "CPU",
+  vmState: (state) => {
+    switch (state) {
+      case "running": return "En marcha";
+      case "blocked": return "En marcha (esperando E/S)";
+      case "paused": return "En pausa";
+      case "shutdown": return "Apagándose";
+      case "shutoff": return "Apagada";
+      case "crashed": return "Caída";
+      case "pmsuspended": return "Suspendida por el huésped";
+      case "nostate": return "Estado desconocido";
+      default: return `Estado no reconocido (${state})`;
+    }
+  },
+  vmVCPUCount: (count) => (count === 1 ? "1 vCPU" : `${count} vCPU`),
+  vmMemoryMax: (memory) => `de ${memory} máx.`,
+  vmCPUReading: (name, percent) => `${name}: ${percent} de sus vCPU asignadas`,
   motherboardTitle: "Placa base",
   motherboardLabel: "Fabricante y modelo",
   motherboardVersionLabel: "Versión de la placa",
@@ -237,11 +292,24 @@ export const es: Dictionary = {
   diskUsedLabel: " usados",
   diskCapacityLabel: (capacity) => `de ${capacity}`,
   diskAvailableLabel: (available) => `${available} disponibles`,
-  diskArrayType: (type) => ({ "storage.mdraid": "RAID", "storage.snapraid": "SnapRAID" })[type] ?? type,
-  diskArrayMembership: (type, level, members) => `${type} ${level} · ${members} discos`,
+  diskArrayType: (type) => ({ "storage.mdraid": "RAID", "storage.snapraid": "SnapRAID", "storage.zfs": "ZFS" })[type] ?? type,
+  diskArrayMembership: (type, level, members) => `${type} ${level} · ${members === null ? "número de discos desconocido" : `${members} discos`}`,
   diskArrayHealth: { healthy: "Array sano", degraded: "Array degradado", unknown: "Estado del array desconocido" },
-  diskTableHeading: { device: "Dispositivo", state: "Estado", temperature: "Temp", smart: "SMART", usage: "Uso" },
+  diskTableHeading: { device: "Dispositivo", state: "Estado", spin: "Giro", temperature: "Temp", smart: "SMART", usage: "Uso" },
   diskStateLabel: { ok: "Correcto", critical: "Atención requerida", unknown: "Sin datos" },
+  diskSpinState: { active: "Activo", standby: "En reposo", unknown: "Desconocido" },
+  parityUnknown: "Estado de paridad desconocido: no se ha informado ninguna ejecución cuyo nombre indique un sync o scrub de SnapRAID.",
+  parityProgressUnknown: "progreso desconocido",
+  parityMDKind: { parity: "Paridad", mirror: "Espejo" },
+  parityMDAction: { resync: "resincronización", recover: "reconstrucción", check: "comprobación", repair: "reparación", reshape: "reconfiguración", idle: "inactivo", frozen: "en pausa", unknown: "actividad" },
+  parityMDRunning: (device, kind, action, progress) => `${device} · ${kind}: ${action} en curso, ${progress}`,
+  parityMDIdle: (device, kind, lastAction, mismatches) => `${device} · ${kind}: sin ejecución en curso · última: ${lastAction} · discrepancias: ${mismatches}`,
+  paritySnapraidKind: { sync: "sync", scrub: "scrub" },
+  paritySnapraidRunning: (kind, progress) => `SnapRAID ${kind} en curso, ${progress}`,
+  paritySnapraidValid: (kind, when) => `SnapRAID ${kind}: paridad válida a fecha de ${when} · 0 errores`,
+  paritySnapraidFinished: (kind, status, when, errors) => `SnapRAID ${kind}: última ejecución ${status} el ${when} · ${errors}`,
+  parityErrors: (errors) => `${errors} errores`,
+  parityErrorsNotReported: "número de errores no informado",
   diskNearlyFull: "Casi lleno",
   diskSmartVerdict: { passed: "Buen estado", failed: "Fallo detectado" },
   diskTemperatureValue: (celsius) => `${celsius} °C`,
@@ -251,6 +319,7 @@ export const es: Dictionary = {
     "storage.snapraid:parity": "Paridad",
     "storage.snapraid:data": "Datos",
     "storage.mdraid": "RAID",
+    "storage.zfs": "ZFS",
     "storage.unraid_array": "Array de UnRaid",
     "storage.mergerfs": "mergerfs",
     standalone: "Discos independientes",

@@ -6,10 +6,20 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/bitacora-dev/bitacora/internal/capabilities"
 	"github.com/bitacora-dev/bitacora/internal/collector"
 	"github.com/bitacora-dev/bitacora/internal/schema"
 	"github.com/bitacora-dev/bitacora/internal/spool"
 )
+
+func fixture(t *testing.T, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
 
 type recordingSink struct {
 	inventories []schema.Inventory
@@ -264,6 +274,65 @@ unused devices: <none>
 	}
 }
 
+func TestCollector_ReadsMDKernelParityStateAndZFSKstat(t *testing.T) {
+	dir := t.TempDir()
+	mdMount, zfsMount := t.TempDir(), t.TempDir()
+	mounts, mdstat := filepath.Join(dir, "mounts"), filepath.Join(dir, "mdstat")
+	sysBlock, kstats := filepath.Join(dir, "sys-block"), filepath.Join(dir, "kstats")
+	writeFile(t, mounts, "/dev/md0 "+mdMount+" ext4 rw 0 0\n"+"tank/data "+zfsMount+" zfs rw 0 0\n")
+	writeFile(t, mdstat, fixture(t, "mdstat-linux"))
+	writeFile(t, filepath.Join(sysBlock, "md0", "md", "sync_action"), "check\n")
+	writeFile(t, filepath.Join(sysBlock, "md0", "md", "sync_completed"), "25 / 100\n")
+	writeFile(t, filepath.Join(sysBlock, "md0", "md", "mismatch_cnt"), "0\n")
+	writeFile(t, filepath.Join(sysBlock, "md0", "md", "last_sync_action"), "check\n")
+	writeFile(t, filepath.Join(kstats, "tank", "state"), fixture(t, "zfs-tank-state"))
+	c := New()
+	if err := c.Init(context.Background(), collector.Config{"mounts_file": mounts, "mdstat_file": mdstat, "sys_block_dir": sysBlock, "zfs_kstat_dir": kstats, "spool_dir": filepath.Join(dir, "spool")}, &collector.HostInfo{}); err != nil {
+		t.Fatal(err)
+	}
+	sink := &recordingSink{}
+	if err := c.Collect(context.Background(), sink); err != nil {
+		t.Fatal(err)
+	}
+	byDevice := map[string]schema.Labels{}
+	for _, item := range sink.inventories[0].Items {
+		byDevice[item.Attrs["device"]] = item.Attrs
+	}
+	if got := byDevice["/dev/md0"]; got["parity_action"] != "check" || got["parity_progress"] != "25 / 100" || got["parity_mismatch_count"] != "0" {
+		t.Fatalf("md parity attributes missing: %+v", got)
+	}
+	if got := byDevice["tank/data"]; got["array_type"] != "storage.zfs" || got["array_level"] != "tank" || got["array_health"] != "healthy" {
+		t.Fatalf("ZFS kstat attributes missing: %+v", got)
+	}
+	if _, ok := byDevice["tank/data"]["array_member_count"]; ok {
+		t.Fatalf("an unknown ZFS member count must be omitted, got %+v", byDevice["tank/data"])
+	}
+}
+
+func TestZFSHealthMapsEveryPoolState(t *testing.T) {
+	for state, want := range map[string]string{
+		"ONLINE": "healthy", "online\n": "healthy",
+		"DEGRADED": "degraded", "FAULTED": "degraded", "OFFLINE": "degraded",
+		"UNAVAIL": "degraded", "REMOVED": "degraded", "SUSPENDED": "degraded",
+		"": "unknown", "SOMETHING": "unknown",
+	} {
+		if got := zfsHealth(state); got != want {
+			t.Errorf("zfsHealth(%q) = %q, want %q", state, got, want)
+		}
+	}
+}
+
+func TestMDStatFixturesRepresentLinuxAndUnraidArrays(t *testing.T) {
+	for _, name := range []string{"mdstat-linux", "mdstat-unraid"} {
+		t.Run(name, func(t *testing.T) {
+			arrays := capabilities.ParseMDStat([]byte(fixture(t, name)))
+			if len(arrays) != 1 {
+				t.Fatalf("expected one array, got %+v", arrays)
+			}
+		})
+	}
+}
+
 func TestCollector_MissingArraySourcesStillReportsMounts(t *testing.T) {
 	dir := t.TempDir()
 	mount := t.TempDir()
@@ -336,6 +405,7 @@ func TestCollector_CarriesSMARTTemperatureAndHealthStatus(t *testing.T) {
 			"/dev/sde1 "+silentMount+" ext4 rw 0 0\n")
 
 	smartData := map[string]any{
+		"spin_states": map[string]string{"sdc": "active", "sdd": "standby"},
 		"devices": map[string]any{
 			"sdc": map[string]any{
 				"model_name":   "ST18000NM004J",
@@ -371,10 +441,10 @@ func TestCollector_CarriesSMARTTemperatureAndHealthStatus(t *testing.T) {
 	for _, item := range sink.inventories[0].Items {
 		byDevice[item.Attrs["device"]] = item.Attrs
 	}
-	if got := byDevice["/dev/sdc1"]; got["temperature_celsius"] != "34" || got["smart_status"] != "passed" {
+	if got := byDevice["/dev/sdc1"]; got["temperature_celsius"] != "34" || got["smart_status"] != "passed" || got["spin_state"] != "active" {
 		t.Fatalf("unexpected healthy disk attrs: %+v", got)
 	}
-	if got := byDevice["/dev/sdd1"]; got["temperature_celsius"] != "51" || got["smart_status"] != "failed" {
+	if got := byDevice["/dev/sdd1"]; got["temperature_celsius"] != "51" || got["smart_status"] != "failed" || got["spin_state"] != "standby" {
 		t.Fatalf("expected a failing verdict to be reported as such: %+v", got)
 	}
 	got := byDevice["/dev/sde1"]

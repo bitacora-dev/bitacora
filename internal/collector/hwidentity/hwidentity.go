@@ -25,12 +25,14 @@ import (
 const (
 	defaultSysRoot  = "/sys"
 	defaultProcRoot = "/proc"
+	defaultEtcRoot  = "/etc"
 )
 
 // Collector emits hardware_identity and cpu_topology Inventory snapshots.
 type Collector struct {
 	sysRoot  string
 	procRoot string
+	etcRoot  string
 	hostID   string
 
 	prevEnergyUJ uint64
@@ -53,6 +55,7 @@ func (c *Collector) Requires() []collector.Capability { return nil }
 func (c *Collector) Init(ctx context.Context, cfg collector.Config, host *collector.HostInfo) error {
 	c.sysRoot = configuredPath(cfg, "sys_root", defaultSysRoot)
 	c.procRoot = configuredPath(cfg, "proc_root", defaultProcRoot)
+	c.etcRoot = configuredPath(cfg, "etc_root", defaultEtcRoot)
 	if host != nil {
 		c.hostID = host.ID
 	}
@@ -115,6 +118,10 @@ func (c *Collector) hardwareIdentityItems(now time.Time) []schema.InventoryItem 
 
 	if watts, ok := c.readRAPLWatts(now); ok {
 		attrs["cpu_power_watts"] = strconv.FormatFloat(watts, 'f', 2, 64)
+	}
+
+	for key, value := range c.osAttrs() {
+		attrs[key] = value
 	}
 
 	if len(attrs) == 0 {
@@ -225,4 +232,54 @@ func cpuTopologyItems(sysRoot string) []schema.InventoryItem {
 		})
 	}
 	return items
+}
+
+// osAttrs reports the operating system and kernel the agent runs on. Both
+// sources are optional: a host without os-release, or a procfs without the
+// kernel file, simply omits those attributes (never an empty string, never an
+// error). Inside a container, os-release is the container image's, not the
+// host's; the kernel release is always the host's.
+func (c *Collector) osAttrs() schema.Labels {
+	attrs := schema.Labels{}
+	release := readOSRelease(filepath.Join(c.etcRoot, "os-release"))
+	if len(release) == 0 {
+		release = readOSRelease(filepath.Join(c.etcRoot, "..", "usr", "lib", "os-release"))
+	}
+	setIfPresent(attrs, "os_name", release["NAME"])
+	setIfPresent(attrs, "os_pretty_name", release["PRETTY_NAME"])
+	version := release["VERSION_ID"]
+	if version == "" {
+		version = release["VERSION"]
+	}
+	setIfPresent(attrs, "os_version", version)
+	setIfPresent(attrs, "kernel_release", readTrimmed(filepath.Join(c.procRoot, "sys", "kernel", "osrelease")))
+	return attrs
+}
+
+// readOSRelease parses os-release(5): KEY=value lines, values optionally
+// single- or double-quoted, # comments. Unknown or malformed lines are
+// skipped. Shell escapes inside quotes are not expanded: real-world
+// distributions only use plain text there.
+func readOSRelease(path string) map[string]string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	values := map[string]string{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && value[len(value)-1] == value[0] {
+			value = value[1 : len(value)-1]
+		}
+		values[strings.TrimSpace(key)] = value
+	}
+	return values
 }

@@ -514,6 +514,16 @@ type VMSeries struct {
 	CPUCoresUsed []SeriesPoint `json:"cpu_cores_used"`
 }
 
+// DiskIOSeries is one block device's read and write rate over the window,
+// differentiated per device for the same reason rateSeries differentiates
+// per interface. Either slice can be empty while the other is not, which
+// reads as "that direction was not reported", not as zero.
+type DiskIOSeries struct {
+	Device                string        `json:"device"`
+	ReadBytesPerSecond    []SeriesPoint `json:"read_bytes_per_second"`
+	WrittenBytesPerSecond []SeriesPoint `json:"written_bytes_per_second"`
+}
+
 // Summary is GET /v1/summary's response: everything the single-page
 // timeline view needs to render, in one call (ADR-0014: "el endpoint
 // GET /v1/summary?host_id=... debe devolver todo lo necesario para
@@ -537,9 +547,28 @@ type Summary struct {
 	MemorySwapFreeBytes     []SeriesPoint       `json:"memory_swap_free_bytes"`
 	NetworkRXBytesPerSecond []SeriesPoint       `json:"network_rx_bytes_per_second"`
 	NetworkTXBytesPerSecond []SeriesPoint       `json:"network_tx_bytes_per_second"`
-	PublicSurface           PublicSurface       `json:"public_surface"`
-	Containers              []ContainerSeries   `json:"containers"`
-	VMs                     []VMSeries          `json:"vms"`
+	// DiskRead/WrittenBytesPerSecond are the host-wide totals over the
+	// physical devices the agent reports; DiskIO is the same rate per
+	// device. An empty slice means "not reported", never an idle disk: a
+	// reporting host with idle disks has points with value 0.
+	DiskReadBytesPerSecond    []SeriesPoint  `json:"disk_read_bytes_per_second"`
+	DiskWrittenBytesPerSecond []SeriesPoint  `json:"disk_written_bytes_per_second"`
+	DiskIO                    []DiskIOSeries `json:"disk_io"`
+	// UptimeSeconds and the three load averages are gauges the agent reads
+	// from /proc/uptime and /proc/loadavg.
+	UptimeSeconds []SeriesPoint `json:"uptime_seconds"`
+	Load1m        []SeriesPoint `json:"load_average_1m"`
+	Load5m        []SeriesPoint `json:"load_average_5m"`
+	Load15m       []SeriesPoint `json:"load_average_15m"`
+	// Memory breakdown (see the memory collector README): cache is
+	// Buffers + (Cached - Shmem) + SReclaimable; the ZFS ARC is only
+	// present on hosts with ZFS.
+	MemoryCacheBytes  []SeriesPoint     `json:"memory_cache_bytes"`
+	MemoryShmemBytes  []SeriesPoint     `json:"memory_shmem_bytes"`
+	MemoryZFSARCBytes []SeriesPoint     `json:"memory_zfs_arc_bytes"`
+	PublicSurface     PublicSurface     `json:"public_surface"`
+	Containers        []ContainerSeries `json:"containers"`
+	VMs               []VMSeries        `json:"vms"`
 	// Events and Jobs are newest first and have no lower time bound.
 	Events []schema.Event `json:"events"`
 	Jobs   []schema.Job   `json:"jobs"`
@@ -865,6 +894,31 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "querying network transmit metrics", http.StatusInternalServerError)
 		return
 	}
+	diskRead, err := s.Metrics.Query(r.Context(), "bitacora_disk_read_bytes_total", from, now, hostMatcher)
+	if err != nil {
+		http.Error(w, "querying disk read metrics", http.StatusInternalServerError)
+		return
+	}
+	diskWritten, err := s.Metrics.Query(r.Context(), "bitacora_disk_written_bytes_total", from, now, hostMatcher)
+	if err != nil {
+		http.Error(w, "querying disk write metrics", http.StatusInternalServerError)
+		return
+	}
+	// The simple host-level gauges share one query helper; the first failure
+	// names the metric that failed.
+	gauges := make(map[string][]metricstore.Sample, len(hostGaugeMetrics))
+	for _, spec := range hostGaugeMetrics {
+		matchers := []*labels.Matcher{hostMatcher}
+		if spec.window != "" {
+			matchers = append(matchers, labels.MustNewMatcher(labels.MatchEqual, "window", spec.window))
+		}
+		samples, err := s.Metrics.Query(r.Context(), spec.metric, from, now, matchers...)
+		if err != nil {
+			http.Error(w, "querying "+spec.key+" metrics", http.StatusInternalServerError)
+			return
+		}
+		gauges[spec.key] = samples
+	}
 	sshFailedLogins, err := s.Metrics.Query(r.Context(), "bitacora_public_ssh_failed_logins_total", from, now, hostMatcher)
 	if err != nil {
 		http.Error(w, "querying ssh failed login metrics", http.StatusInternalServerError)
@@ -932,20 +986,30 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 	}
 
 	summary := Summary{
-		HostID:                  hostID,
-		GeneratedAt:             now,
-		WindowSecs:              window.Seconds(),
-		CPU:                     toSeries(cpu),
-		CPUCores:                cpuCoreSeries(cpuCores),
-		Temperatures:            temperatureSeries(temperatures),
-		Memory:                  toSeries(mem),
-		MemoryTotalBytes:        toSeries(memTotal),
-		MemoryAvailableBytes:    toSeries(memAvailable),
-		MemoryUsedBytes:         memoryUsedSeries(memTotal, memAvailable),
-		MemorySwapTotalBytes:    toSeries(swapTotal),
-		MemorySwapFreeBytes:     toSeries(swapFree),
-		NetworkRXBytesPerSecond: rateSeries(networkRX),
-		NetworkTXBytesPerSecond: rateSeries(networkTX),
+		HostID:                    hostID,
+		GeneratedAt:               now,
+		WindowSecs:                window.Seconds(),
+		CPU:                       toSeries(cpu),
+		CPUCores:                  cpuCoreSeries(cpuCores),
+		Temperatures:              temperatureSeries(temperatures),
+		Memory:                    toSeries(mem),
+		MemoryTotalBytes:          toSeries(memTotal),
+		MemoryAvailableBytes:      toSeries(memAvailable),
+		MemoryUsedBytes:           memoryUsedSeries(memTotal, memAvailable),
+		MemorySwapTotalBytes:      toSeries(swapTotal),
+		MemorySwapFreeBytes:       toSeries(swapFree),
+		NetworkRXBytesPerSecond:   rateSeries(networkRX),
+		NetworkTXBytesPerSecond:   rateSeries(networkTX),
+		DiskReadBytesPerSecond:    rateSeries(diskRead),
+		DiskWrittenBytesPerSecond: rateSeries(diskWritten),
+		DiskIO:                    diskIOSeries(diskRead, diskWritten),
+		UptimeSeconds:             toSeries(gauges["uptime"]),
+		Load1m:                    toSeries(gauges["load_1m"]),
+		Load5m:                    toSeries(gauges["load_5m"]),
+		Load15m:                   toSeries(gauges["load_15m"]),
+		MemoryCacheBytes:          toSeries(gauges["memory_cache"]),
+		MemoryShmemBytes:          toSeries(gauges["memory_shmem"]),
+		MemoryZFSARCBytes:         toSeries(gauges["memory_zfs_arc"]),
 		PublicSurface: PublicSurface{
 			SSHFailedLoginsTotal:     toSeries(sshFailedLogins),
 			SSHFailedLoginsPerMinute: perMinuteSeries(sshFailedLogins),
@@ -1074,6 +1138,65 @@ func temperatureSeries(samples []metricstore.Sample) []TemperatureSeries {
 		return temperatures[i].Chip < temperatures[j].Chip
 	})
 	return temperatures
+}
+
+// hostGaugeSpec is one plain host-level gauge the summary passes through.
+type hostGaugeSpec struct {
+	key    string
+	metric string
+	window string // optional `window` label value
+}
+
+var hostGaugeMetrics = []hostGaugeSpec{
+	{key: "uptime", metric: "bitacora_host_uptime_seconds"},
+	{key: "load_1m", metric: "bitacora_load_average_tasks", window: "1m"},
+	{key: "load_5m", metric: "bitacora_load_average_tasks", window: "5m"},
+	{key: "load_15m", metric: "bitacora_load_average_tasks", window: "15m"},
+	{key: "memory_cache", metric: "bitacora_memory_cache_bytes"},
+	{key: "memory_shmem", metric: "bitacora_memory_shmem_bytes"},
+	{key: "memory_zfs_arc", metric: "bitacora_memory_zfs_arc_bytes"},
+}
+
+// diskIOSeries groups the disk counters by device and differentiates each
+// device on its own (rateSeries over a single device's samples), sorted by
+// device name. The per-device rates of one timestamp therefore add up to the
+// totals rateSeries produces over every device together.
+func diskIOSeries(read, written []metricstore.Sample) []DiskIOSeries {
+	readBy := samplesByDevice(read)
+	writtenBy := samplesByDevice(written)
+
+	devices := make([]string, 0, len(readBy)+len(writtenBy))
+	for device := range readBy {
+		devices = append(devices, device)
+	}
+	for device := range writtenBy {
+		if _, ok := readBy[device]; !ok {
+			devices = append(devices, device)
+		}
+	}
+	sort.Strings(devices)
+
+	series := make([]DiskIOSeries, 0, len(devices))
+	for _, device := range devices {
+		series = append(series, DiskIOSeries{
+			Device:                device,
+			ReadBytesPerSecond:    rateSeries(readBy[device]),
+			WrittenBytesPerSecond: rateSeries(writtenBy[device]),
+		})
+	}
+	return series
+}
+
+func samplesByDevice(samples []metricstore.Sample) map[string][]metricstore.Sample {
+	byDevice := make(map[string][]metricstore.Sample)
+	for _, sample := range samples {
+		device := sample.Labels["device"]
+		if device == "" {
+			continue
+		}
+		byDevice[device] = append(byDevice[device], sample)
+	}
+	return byDevice
 }
 
 // rateSeries turns cumulative counter samples (e.g. the network collector's

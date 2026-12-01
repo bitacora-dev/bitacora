@@ -465,6 +465,7 @@ export const es: Dictionary = {
   hostBarLoad: (one, five, fifteen) => `Carga ${one} · ${five} · ${fifteen} (1, 5, 15 min)`,
   hostBarKernel: (release) => `Kernel ${release}`,
   memoryLegendUsed: "En uso",
+  memoryLegendUsedWithoutArc: "En uso, sin caché ZFS",
   memoryLegendZfsArc: "Caché ZFS (ARC)",
   memoryLegendCache: "Caché",
   memoryLegendFree: "Libre",

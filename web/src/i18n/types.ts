@@ -401,6 +401,7 @@ export interface Dictionary {
   hostBarLoad: (one: string, five: string, fifteen: string) => string;
   hostBarKernel: (release: string) => string;
   memoryLegendUsed: string;
+  memoryLegendUsedWithoutArc: string;
   memoryLegendZfsArc: string;
   memoryLegendCache: string;
   memoryLegendFree: string;

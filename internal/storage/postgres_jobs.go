@@ -145,3 +145,18 @@ func (s *PostgresStore) ListLatestJobs(ctx context.Context, hostID string, limit
 	defer rows.Close()
 	return collectJobs(rows)
 }
+
+// LatestJobsByName implements Relational; see the SQLite implementation.
+func (s *PostgresStore) LatestJobsByName(ctx context.Context, hostID string, names []string) ([]schema.Job, error) {
+	jobs := []schema.Job{}
+	for _, name := range names {
+		job, ok, err := scanJob(s.db.QueryRowContext(ctx, `SELECT id,job_name,host_id,started_at,finished_at,duration_seconds,status,exit_code,signal,stats_json::text,peer_host_id,trigger,next_expected,log_refs_json::text,schema FROM jobs WHERE host_id=$1 AND job_name=$2 ORDER BY started_at DESC, id DESC LIMIT 1`, hostID, name))
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			jobs = append(jobs, job)
+		}
+	}
+	return jobs, nil
+}

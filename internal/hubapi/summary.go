@@ -23,6 +23,7 @@ import (
 	"github.com/bitacora-dev/bitacora/internal/hubauth"
 	"github.com/bitacora-dev/bitacora/internal/logstore"
 	"github.com/bitacora-dev/bitacora/internal/metricstore"
+	"github.com/bitacora-dev/bitacora/internal/schedule"
 	"github.com/bitacora-dev/bitacora/internal/schema"
 	"github.com/bitacora-dev/bitacora/internal/transport"
 )
@@ -93,6 +94,15 @@ type sessionExpiryReporter interface {
 type ActionConfirmationService interface {
 	Issue(ctx context.Context, input actionconfirm.IssueInput) (actionconfirm.IssuedToken, error)
 	Confirm(ctx context.Context, input actionconfirm.ConfirmInput) error
+}
+
+// LatestJobsByNameLister is the optional read the scheduled-job evaluation
+// needs on top of JobLister (ADR-0030): the newest run of each named job,
+// however old. Kept separate so a JobLister that cannot answer it still
+// serves everything else; without it, a declared job's last run is judged
+// from the recent rows alone.
+type LatestJobsByNameLister interface {
+	LatestJobsByName(ctx context.Context, hostID string, names []string) ([]schema.Job, error)
 }
 
 // InventoryGetter is the read side of storage.Relational that
@@ -572,6 +582,11 @@ type Summary struct {
 	// Events and Jobs are newest first and have no lower time bound.
 	Events []schema.Event `json:"events"`
 	Jobs   []schema.Job   `json:"jobs"`
+	// ScheduledJobs is the ADR-0030 evaluation of the host's declared jobs
+	// as of GeneratedAt, most urgent first. Empty means the host declares
+	// no scheduled job (not that everything is fine): the dashboard hides
+	// the panel on an empty list. The UI renders it and never recomputes it.
+	ScheduledJobs []schedule.Evaluation `json:"scheduled_jobs"`
 }
 
 // EventHistory is a bounded page of historical events. Events are not pruned
@@ -985,6 +1000,12 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	scheduled, err := s.evaluateScheduledJobs(r.Context(), hostID, jobs, now)
+	if err != nil {
+		http.Error(w, "evaluating scheduled jobs", http.StatusInternalServerError)
+		return
+	}
+
 	summary := Summary{
 		HostID:                    hostID,
 		GeneratedAt:               now,
@@ -1022,6 +1043,8 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		VMs:        vmSeries(vmCPU),
 		Events:     events,
 		Jobs:       jobs,
+
+		ScheduledJobs: scheduled,
 	}
 	if summary.Events == nil {
 		summary.Events = []schema.Event{}
@@ -1036,6 +1059,42 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		// log server-side in a real deployment. Nothing to log to yet.
 		return
 	}
+}
+
+// evaluateScheduledJobs applies ADR-0030 for one host. It returns an empty
+// list when the host has no declaration, so the caller never has to tell
+// "no inventory" from "empty inventory". Nothing is persisted: the clock is
+// the request's, the declaration is the agent's last valid inventory, and the
+// runs are whatever the job store knows right now.
+func (s *Server) evaluateScheduledJobs(ctx context.Context, hostID string, recent []schema.Job, now time.Time) ([]schedule.Evaluation, error) {
+	if s.Inventories == nil {
+		return []schedule.Evaluation{}, nil
+	}
+	inv, ok, err := s.Inventories.GetInventory(ctx, hostID, schema.InventoryScheduledJob)
+	if err != nil {
+		return nil, err
+	}
+	var declared []schedule.Declaration
+	if ok {
+		declared = schedule.FromInventory(inv)
+	}
+	if len(declared) == 0 {
+		return []schedule.Evaluation{}, nil
+	}
+
+	runs := recent
+	if lister, ok := s.Jobs.(LatestJobsByNameLister); ok {
+		names := make([]string, 0, len(declared))
+		for _, d := range declared {
+			names = append(names, d.Job)
+		}
+		latest, err := lister.LatestJobsByName(ctx, hostID, names)
+		if err != nil {
+			return nil, err
+		}
+		runs = append(append([]schema.Job{}, recent...), latest...)
+	}
+	return schedule.Evaluate(declared, runs, now), nil
 }
 
 // handleInventory implements GET /v1/inventory?host_id=...&kind=...

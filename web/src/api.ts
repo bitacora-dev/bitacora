@@ -171,6 +171,30 @@ export interface Summary {
   vms: VMSeries[];
   events: BitacoraEvent[];
   jobs: Job[];
+  // The hub's ADR-0030 evaluation of the host's declared jobs, most urgent
+  // first. Empty (or absent, from an older hub) means the host declares no
+  // scheduled job: the panel is then not drawn at all. The UI renders this
+  // verdict and never recomputes lateness itself.
+  scheduled_jobs?: ScheduledJobEvaluation[];
+}
+
+export type ScheduledJobState = "on_time" | "overdue" | "never_run" | "undeclared";
+
+export interface ScheduledJobEvaluation {
+  job: string;
+  state: ScheduledJobState;
+  // The declared cadence and margin, in seconds. Absent for an undeclared job.
+  every_seconds?: number;
+  grace_seconds?: number;
+  // Start of the most recent known run of any status, and how it ended. Absent
+  // when no run is known.
+  last_started_at?: string;
+  last_status?: Job["status"];
+  // last_started_at + every: an estimate from the declared cadence, not a
+  // datum from any scheduler.
+  next_expected_at?: string;
+  // Age of the absence measured from next_expected_at; only on overdue.
+  overdue_seconds?: number;
 }
 
 export interface Job {

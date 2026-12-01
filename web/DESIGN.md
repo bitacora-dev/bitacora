@@ -523,6 +523,15 @@ Use explicit, dignified empty states:
   the collector's own cadence with margin, the line takes the same gold
   `--stale` treatment `cache-age--stale` uses, paired with a sentence so the
   state never rests on colour alone.
+- `ScheduledJobsPanel` ("Upcoming backups", ADR-0030) renders the hub's
+  evaluation and never computes lateness itself. It returns `null` when the
+  host declares no scheduled job, because absent is not OK: a host that
+  watches nothing must not show a reassuring "0 overdue". A declared job with
+  no run says "never run" in words and is counted in the header as needing
+  attention. An overdue row is red *and* says "overdue 5 days"; the expected
+  instant is labelled "expected" and kept in `title`. The cadence column is
+  hidden at `<= 760px`; the panel is status and is not folded.
+
 - A boolean attribute has three states in the browser: `"true"`, `"false"`, and
   absent. Never collapse absent into `false`. "The UPS did not report its power
   source" and "the UPS is on mains" lead to opposite decisions.

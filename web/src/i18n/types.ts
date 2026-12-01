@@ -374,6 +374,23 @@ export interface Dictionary {
   jobLogsButton: string;
   jobLogsAria: (jobName: string) => string;
   jobStatus: Record<"success" | "warning" | "failed" | "timeout" | "killed" | "running", string>;
+  // Upcoming backups (ADR-0030): the hub evaluates, these words render.
+  scheduleHeading: string;
+  // "3 scheduled · 1 overdue", with never-run jobs counted in words so a job
+  // that has never run is never read as fine.
+  scheduleSummary: (scheduled: number, overdue: number, neverRun: number) => string;
+  scheduleTableLabel: string;
+  scheduleColumn: Record<"job" | "cadence" | "next" | "last", string>;
+  scheduleCadence: (span: string) => string;
+  scheduleExpectedIn: (relative: string) => string;
+  scheduleExpectedAria: (instant: string) => string;
+  scheduleOverdueFor: (span: string) => string;
+  scheduleNeverRun: string;
+  scheduleNeverRunDetail: string;
+  scheduleUndeclared: string;
+  scheduleLastRun: (relative: string) => string;
+  scheduleLastResult: Record<"success" | "warning" | "failed" | "timeout" | "killed" | "running", string>;
+  scheduleNoRunKnown: string;
   // Dense overview: the band of constants, the host bar and the three
   // columns. Every label here names a host-wide fact, so the wording has to
   // work in a cell about 11 rem wide.

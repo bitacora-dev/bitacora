@@ -3005,6 +3005,62 @@ body {
 .job-status--timeout,
 .job-status--killed { color: var(--red); }
 
+/* --- upcoming backups (ADR-0030) ----------------------------------- */
+.schedule-summary {
+  margin: 0 0 0.5rem;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.schedule-summary--attention { color: var(--red); font-weight: 650; }
+
+.schedule-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.schedule-table th,
+.schedule-table td {
+  padding: 0.45rem 0.5rem;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.schedule-table thead th {
+  border-bottom: 1px solid var(--line);
+  color: var(--label);
+  font-size: 0.6875rem;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.schedule-table tbody tr + tr th,
+.schedule-table tbody tr + tr td { border-top: 1px solid var(--line-soft); }
+
+.schedule-cell-job { color: var(--text); font-size: 0.78rem; font-weight: 650; }
+.schedule-table td { color: var(--muted); font-size: 0.78rem; }
+
+.schedule-last-age {
+  display: block;
+  color: var(--label);
+  font-size: 0.6875rem;
+}
+
+.schedule-state--overdue { color: var(--red); font-weight: 650; }
+.schedule-state--never { color: var(--gold); font-weight: 650; }
+.schedule-state--none { color: var(--label); }
+
+.schedule-row--overdue th,
+.schedule-row--overdue td { background: color-mix(in srgb, var(--red) 8%, transparent); }
+
+@media (width <= 760px) {
+  .schedule-col-cadence { display: none; }
+}
+
 .job-row-name {
   flex: 1 1 8rem;
   min-width: 0;

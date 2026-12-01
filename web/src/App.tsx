@@ -6,6 +6,7 @@ import TimeSeriesChart from "./components/TimeSeriesChart";
 import EventsList, { FoldedEventsList } from "./components/EventsList";
 import LogsList from "./components/LogsList";
 import AddServerPanel from "./components/AddServerPanel";
+import ScheduledJobsPanel from "./components/ScheduledJobsPanel";
 import DiskArrayPanel from "./components/DiskArrayPanel";
 import PackageUpdatePanel from "./components/PackageUpdatePanel";
 import NarrowCollapse from "./components/NarrowCollapse";
@@ -649,6 +650,7 @@ export default function App() {
             </section>
 
             <section className="overview-column" aria-label={t.columnOperationsLabel}>
+              <ScheduledJobsPanel evaluations={summary.scheduled_jobs} now={Date.parse(summary.generated_at) || undefined} />
               <article className="control-panel events-panel">
                 <div className="panel-title-row">
                   <h2>{t.jobsHeading}</h2>

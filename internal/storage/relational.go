@@ -59,6 +59,12 @@ type Relational interface {
 	// backup that is running right now; the recent-operations panel must.
 	ListLatestJobs(ctx context.Context, hostID string, limit int) ([]schema.Job, error)
 
+	// LatestJobsByName returns, for each of names that has at least one
+	// job on hostID, the job with the greatest started_at whatever its
+	// status (ties broken by id). ADR-0030 measures lateness from that run,
+	// which can be older than any bounded "recent jobs" page.
+	LatestJobsByName(ctx context.Context, hostID string, names []string) ([]schema.Job, error)
+
 	// ListEventPage returns one newest-first, filtered page plus the total
 	// number of matching events. The limit and offset are applied by the
 	// database so history consumers never materialize an arbitrary range.

@@ -34,6 +34,7 @@ import (
 	"github.com/bitacora-dev/bitacora/internal/collector/packageactions"
 	"github.com/bitacora-dev/bitacora/internal/collector/pkgupdates"
 	"github.com/bitacora-dev/bitacora/internal/collector/publicsurface"
+	"github.com/bitacora-dev/bitacora/internal/collector/scheduledjobs"
 	"github.com/bitacora-dev/bitacora/internal/collector/shares"
 	"github.com/bitacora-dev/bitacora/internal/collector/shareusage"
 	"github.com/bitacora-dev/bitacora/internal/collector/ups"
@@ -118,6 +119,7 @@ func main() {
 	// whatever the operator had deployed.
 	regs, disabled := reg.Resolve(ctx, collector.Config{
 		"docker_socket_proxy_url": cfg.dockerProxyURL,
+		scheduledjobs.ConfigKey:   cfg.scheduledJobsFile,
 	}, host, manifest.Available())
 	if cfg.hubURL == "" {
 		logger.Printf("sending to no configured hub as %s, %d collectors enabled; telemetry will remain buffered locally", hostID, len(regs))
@@ -297,6 +299,9 @@ func buildRegistry(requestCollection func(string), actionLists ...agentactions.A
 	reg.Register(publicsurface.New(), 5*time.Minute, 30*time.Second)
 	reg.Register(shares.New(), 5*time.Minute, 10*time.Second)
 	reg.Register(users.New(), 5*time.Minute, 10*time.Second)
+	// One small file read; the declaration changes by hand, so a 5-minute
+	// cadence keeps the hub's copy fresh without measurable cost (ADR-0030).
+	reg.Register(scheduledjobs.New(), 5*time.Minute, 10*time.Second)
 	reg.Register(ups.New(), time.Minute, 10*time.Second)
 	// The VM collector shares docker's 30s cadence rather than the shares'
 	// 5 minutes: it reports a cumulative CPU counter the hub differentiates
@@ -356,6 +361,9 @@ type config struct {
 	// the docker collector keeps reporting cgroup metrics and simply has
 	// no container names, state or health to report.
 	dockerProxyURL string
+	// scheduledJobsFile is the operator's declaration of the jobs to watch
+	// (ADR-0030). A missing file simply means nothing is declared.
+	scheduledJobsFile string
 }
 
 func parseConfig() (config, error) {
@@ -367,6 +375,7 @@ func parseConfig() (config, error) {
 	flag.StringVar(&cfg.actionsFile, "actions-file", os.Getenv("BITACORA_ACTIONS_FILE"), "path to local package action allowlist")
 	flag.StringVar(&cfg.blackboxPath, "blackbox-path", DefaultBlackboxPath, "path to the persistent blackbox recorder")
 	flag.StringVar(&cfg.dockerProxyURL, "docker-socket-proxy-url", os.Getenv("BITACORA_DOCKER_SOCKET_PROXY_URL"), "read-only docker-socket-proxy base URL, e.g. http://127.0.0.1:2375")
+	flag.StringVar(&cfg.scheduledJobsFile, "scheduled-jobs-file", scheduledJobsDefault(), "path to the scheduled job declaration (YAML)")
 	flag.Parse()
 
 	token, err := readToken(cfg.tokenFile, os.Getenv("BITACORA_TOKEN"))
@@ -402,4 +411,13 @@ func reportManifest(ctx context.Context, m capabilities.Manifest, cfg config, lo
 	if err := client.Send(sendCtx, m); err != nil {
 		logger.Printf("sending manifest to hub: %v", err)
 	}
+}
+
+// scheduledJobsDefault is the declaration path: the environment override if
+// set, otherwise the ADR-0030 location under /etc/bitacora.
+func scheduledJobsDefault() string {
+	if v := os.Getenv("BITACORA_SCHEDULED_JOBS_FILE"); v != "" {
+		return v
+	}
+	return scheduledjobs.DefaultPath
 }

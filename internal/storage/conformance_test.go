@@ -324,6 +324,43 @@ func runConformanceTests(t *testing.T, newStore func(t *testing.T) Relational) {
 		}
 	})
 
+	t.Run("LatestJobsByNamePicksNewestStartedAtOfAnyStatusPerHost", func(t *testing.T) {
+		s := newStore(t)
+		ctx := context.Background()
+		base := time.Date(2026, 5, 4, 2, 0, 0, 0, time.UTC)
+
+		old := sampleRunningJob("backup-old", base, "host-a")
+		old.JobName = "backup"
+		old.Status = schema.JobSuccess
+		old.FinishedAt = base.Add(time.Minute)
+		old.DurationSecond = 60
+		if err := s.InsertJob(ctx, old); err != nil {
+			t.Fatal(err)
+		}
+		newer := sampleRunningJob("backup-new", base.Add(24*time.Hour), "host-a")
+		newer.JobName = "backup"
+		newer.Status = schema.JobFailed
+		newer.ExitCode = 1
+		newer.FinishedAt = base.Add(24*time.Hour + time.Minute)
+		newer.DurationSecond = 60
+		if err := s.InsertJob(ctx, newer); err != nil {
+			t.Fatal(err)
+		}
+		otherHost := sampleRunningJob("backup-b", base.Add(48*time.Hour), "host-b")
+		otherHost.JobName = "backup"
+		if err := s.CreateJob(ctx, otherHost); err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := s.LatestJobsByName(ctx, "host-a", []string{"backup", "missing"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(got) != 1 || got[0].ID != "backup-new" || got[0].Status != schema.JobFailed {
+			t.Fatalf("expected only host-a's newest backup run, got %+v", got)
+		}
+	})
+
 	t.Run("ListLatestJobsOnAFreshlyInstalledHostIsEmptyNotAnError", func(t *testing.T) {
 		got, err := newStore(t).ListLatestJobs(context.Background(), "host-a", 5)
 		if err != nil {

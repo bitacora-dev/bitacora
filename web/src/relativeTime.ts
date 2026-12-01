@@ -53,3 +53,36 @@ export function formatRuntime(seconds: number, locale: string): string {
   if (hours > 0) return hourPart.format(hours);
   return minutePart.format(totalMinutes);
 }
+
+// Signed variant of formatAge for an instant that may lie in the future (a
+// run that is expected, not yet due). Same buckets, same locale-aware words.
+export function formatRelativeInstant(value: string | undefined | null, locale: string, now = Date.now()): string | null {
+  const millis = instantMillis(value);
+  if (millis === null) return null;
+  const seconds = Math.round((millis - now) / 1000);
+  const abs = Math.abs(seconds);
+  const format = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
+  if (abs < MINUTE_SECONDS) return format.format(seconds, "second");
+  if (abs < HOUR_SECONDS) return format.format(Math.round(seconds / MINUTE_SECONDS), "minute");
+  if (abs < DAY_SECONDS) return format.format(Math.round(seconds / HOUR_SECONDS), "hour");
+  return format.format(Math.round(seconds / DAY_SECONDS), "day");
+}
+
+// A length of time as words in a single unit. By default it rounds to the
+// largest whole unit ("5 days"), which suits the age of an absence. With
+// `exact` it picks the largest unit that divides the span evenly, so a declared
+// cadence of 90 minutes never reads as "2 hours" and 36 hours never as "2
+// days".
+export function formatSpan(seconds: number, locale: string, exact = false): string {
+  const units: [number, string][] = [[DAY_SECONDS, "day"], [HOUR_SECONDS, "hour"], [MINUTE_SECONDS, "minute"]];
+  let value = Math.max(0, Math.round(seconds));
+  let unit = "second";
+  for (const [size, name] of units) {
+    if (seconds >= size && (!exact || seconds % size === 0)) {
+      value = Math.round(seconds / size);
+      unit = name;
+      break;
+    }
+  }
+  return new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "long" }).format(value);
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ageSeconds, formatAge, formatRuntime, instantMillis } from "./relativeTime";
+import { ageSeconds, formatAge, formatRelativeInstant, formatRuntime, formatSpan, instantMillis } from "./relativeTime";
 
 const now = Date.UTC(2026, 8, 21, 12, 0, 0);
 
@@ -74,5 +74,23 @@ describe("formatRuntime", () => {
   // "0 min" is the honest rounding, and the caller pairs it with the charge.
   it("rounds a sub-minute estimate down without inventing precision", () => {
     expect(formatRuntime(30, "en")).toBe("0 min");
+  });
+});
+
+describe("formatSpan and formatRelativeInstant", () => {
+  it("never rounds a declared cadence into a different one", () => {
+    expect(formatSpan(36 * 3600, "en-US", true)).toBe("36 hours");
+    expect(formatSpan(24 * 3600, "en-US", true)).toBe("1 day");
+    expect(formatSpan(5 * 24 * 3600, "en-US", true)).toBe("5 days");
+    expect(formatSpan(90 * 60, "en-US", true)).toBe("90 minutes");
+    // An age rounds to its largest unit.
+    expect(formatSpan(5 * 24 * 3600 + 3 * 3600, "en-US")).toBe("5 days");
+  });
+
+  it("formats future and past instants with the same buckets", () => {
+    const now = Date.parse("2026-12-01T12:00:00Z");
+    expect(formatRelativeInstant("2026-12-01T17:00:00Z", "en-US", now)).toBe("in 5 hours");
+    expect(formatRelativeInstant("2026-12-01T07:00:00Z", "en-US", now)).toBe("5 hours ago");
+    expect(formatRelativeInstant("0001-01-01T00:00:00Z", "en-US", now)).toBeNull();
   });
 });

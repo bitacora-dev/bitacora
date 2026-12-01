@@ -204,6 +204,28 @@ func (s *SQLiteStore) ListLatestJobs(ctx context.Context, hostID string, limit i
 	return collectJobs(rows)
 }
 
+// LatestJobsByName implements Relational: one indexed-prefix (host_id) lookup
+// per name, newest started_at first. The number of declared jobs is small, so
+// this stays cheaper than a grouped scan and needs no new index.
+func (s *SQLiteStore) LatestJobsByName(ctx context.Context, hostID string, names []string) ([]schema.Job, error) {
+	db, err := s.jobsDatabase()
+	if err != nil {
+		return nil, err
+	}
+	jobs := []schema.Job{}
+	for _, name := range names {
+		row := db.QueryRowContext(ctx, `SELECT id,job_name,host_id,started_at,finished_at,duration_seconds,status,exit_code,signal,stats_json,peer_host_id,trigger,next_expected,log_refs_json,schema FROM jobs WHERE host_id=? AND job_name=? ORDER BY started_at DESC, id DESC LIMIT 1`, hostID, name)
+		job, ok, err := scanJob(row)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			jobs = append(jobs, job)
+		}
+	}
+	return jobs, nil
+}
+
 func (s *SQLiteStore) AppendJobOutput(ctx context.Context, hostID string, line schema.JobOutputLine) error {
 	if err := line.Validate(); err != nil {
 		return fmt.Errorf("invalid job output: %w", err)

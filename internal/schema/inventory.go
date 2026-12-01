@@ -51,6 +51,11 @@ const (
 	// replace-in-full semantics also match the question being asked:
 	// "which containers exist right now, and what is each one doing".
 	InventoryDockerContainer InventoryKind = "docker_container"
+	// InventoryScheduledJob is one job the operator declared they want
+	// watched (ADR-0030): item ID and Name are the job name (the same one
+	// bitacora-run --job reports), attrs every_seconds and grace_seconds
+	// carry the declared cadence. It holds no command and no path.
+	InventoryScheduledJob InventoryKind = "scheduled_job"
 )
 
 // InventoryItem is one entry of an Inventory snapshot — one share, one VM,

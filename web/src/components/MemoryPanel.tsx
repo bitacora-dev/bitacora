@@ -28,7 +28,10 @@ export default function MemoryPanel({ summary }: { summary: Summary }) {
   const segments = breakdown === null
     ? []
     : [
-        { key: "used", label: t.memoryLegendUsed, value: breakdown.usedBytes },
+        // On a ZFS host the ARC is carved out of "in use", so this segment is
+        // smaller than the used figure in the line below, which counts the
+        // ARC. The label says so instead of showing two unexplained "used".
+        { key: "used", label: breakdown.zfsArcBytes === null ? t.memoryLegendUsed : t.memoryLegendUsedWithoutArc, value: breakdown.usedBytes },
         ...(breakdown.zfsArcBytes === null ? [] : [{ key: "arc", label: t.memoryLegendZfsArc, value: breakdown.zfsArcBytes }]),
         ...(breakdown.cacheBytes === null ? [] : [{ key: "cache", label: t.memoryLegendCache, value: breakdown.cacheBytes }]),
         { key: "free", label: breakdown.cacheReported ? t.memoryLegendFree : t.memoryLegendAvailable, value: breakdown.freeBytes },

@@ -43,6 +43,7 @@ describe("MemoryPanel breakdown", () => {
   it("adds the ZFS ARC segment only when the host reports one", () => {
     const html = render(summary({ memory_cache_bytes: [point(2 * GB)], memory_zfs_arc_bytes: [point(1 * GB)] }));
     expect(html).toContain("Caché ZFS (ARC)");
+    expect(html).toContain("En uso, sin caché ZFS");
     expect(html).toContain("memory-segment--arc");
   });
 

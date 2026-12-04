@@ -2,6 +2,7 @@ package agentbuffer
 
 import (
 	"context"
+	"errors"
 	"math/rand"
 	"time"
 
@@ -142,13 +143,33 @@ func (s *Sink) Inventory(inv collector.Inventory) {
 // priority as events. Stats deliberately remain nil when the source has no
 // trustworthy values rather than being populated with zeroes.
 func (s *Sink) Job(job collector.Job) {
+	if s == nil {
+		return
+	}
+	if err := s.AppendJob(job); err != nil {
+		s.Logf("bitacora-agent: buffering telemetry: %v", err)
+	}
+}
+
+// AppendJob is Job for callers that must know whether the job reached the
+// durable buffer (Buffer.Append fsyncs the WAL before returning). A caller
+// that owns the only copy of the job, such as the job spool importer, may
+// delete that copy only after AppendJob returns nil.
+func (s *Sink) AppendJob(job collector.Job) error {
+	if s == nil || s.Buffer == nil {
+		return errors.New("agent buffer is not configured")
+	}
 	if job.HostID == "" {
 		job.HostID = s.HostID
 	}
 	if job.Schema == 0 {
 		job.Schema = schema.CurrentSchemaVersion
 	}
-	s.append(Item{Priority: PriorityEvent, TS: job.FinishedAt, Job: &job})
+	if _, err := s.Buffer.Append(Item{Priority: PriorityEvent, TS: job.FinishedAt, Job: &job}); err != nil {
+		return err
+	}
+	s.TriggerFlush()
+	return nil
 }
 
 func (s *Sink) append(item Item) {

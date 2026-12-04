@@ -104,3 +104,17 @@ func TestEntry_Stale(t *testing.T) {
 		t.Fatal("expected a 46-minute-old entry with a 15-minute interval to be stale (>3x)")
 	}
 }
+
+func TestWriteAtomicMakesEntriesGroupReadable(t *testing.T) {
+	dir := t.TempDir()
+	if err := WriteAtomic(dir, "x", 1, map[string]string{"a": "b"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(dir, "x.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o640 {
+		t.Fatalf("mode = %o, want 640", got)
+	}
+}

@@ -27,6 +27,7 @@ import (
 	"github.com/bitacora-dev/bitacora/internal/collector/hostvitals"
 	"github.com/bitacora-dev/bitacora/internal/collector/hwidentity"
 	"github.com/bitacora-dev/bitacora/internal/collector/hwmon"
+	"github.com/bitacora-dev/bitacora/internal/collector/jobspool"
 	"github.com/bitacora-dev/bitacora/internal/collector/journald"
 	"github.com/bitacora-dev/bitacora/internal/collector/memory"
 	"github.com/bitacora-dev/bitacora/internal/collector/network"
@@ -120,6 +121,7 @@ func main() {
 	regs, disabled := reg.Resolve(ctx, collector.Config{
 		"docker_socket_proxy_url": cfg.dockerProxyURL,
 		scheduledjobs.ConfigKey:   cfg.scheduledJobsFile,
+		jobspool.ConfigKey:        cfg.jobSpoolDir,
 	}, host, manifest.Available())
 	if cfg.hubURL == "" {
 		logger.Printf("sending to no configured hub as %s, %d collectors enabled; telemetry will remain buffered locally", hostID, len(regs))
@@ -325,6 +327,9 @@ func buildRegistry(requestCollection func(string), actionLists ...agentactions.A
 	// The privileged helper writes terminal results here; this collector only
 	// reads them and turns them into the job update and output log lines.
 	reg.Register(packageactions.New(requestCollection), 5*time.Second, time.Second)
+	// bitacora-run spools finished jobs here while the agent socket is not
+	// served (ADR-0010). Listing an empty directory is the whole cost.
+	reg.Register(jobspool.New(), 5*time.Second, 2*time.Second)
 	// The operations outbox is producer-owned and append-only; importing it is
 	// cheap and gives scheduled backups a real end-to-end path to the hub.
 	reg.Register(operations.New(), 15*time.Second, 5*time.Second)
@@ -364,6 +369,9 @@ type config struct {
 	// scheduledJobsFile is the operator's declaration of the jobs to watch
 	// (ADR-0030). A missing file simply means nothing is declared.
 	scheduledJobsFile string
+	// jobSpoolDir is where bitacora-run spools finished jobs while the agent
+	// socket is unavailable (ADR-0010).
+	jobSpoolDir string
 }
 
 func parseConfig() (config, error) {
@@ -376,6 +384,7 @@ func parseConfig() (config, error) {
 	flag.StringVar(&cfg.blackboxPath, "blackbox-path", DefaultBlackboxPath, "path to the persistent blackbox recorder")
 	flag.StringVar(&cfg.dockerProxyURL, "docker-socket-proxy-url", os.Getenv("BITACORA_DOCKER_SOCKET_PROXY_URL"), "read-only docker-socket-proxy base URL, e.g. http://127.0.0.1:2375")
 	flag.StringVar(&cfg.scheduledJobsFile, "scheduled-jobs-file", scheduledJobsDefault(), "path to the scheduled job declaration (YAML)")
+	flag.StringVar(&cfg.jobSpoolDir, "job-spool-dir", jobSpoolDefault(), "directory where bitacora-run spools finished jobs")
 	flag.Parse()
 
 	token, err := readToken(cfg.tokenFile, os.Getenv("BITACORA_TOKEN"))
@@ -420,4 +429,13 @@ func scheduledJobsDefault() string {
 		return v
 	}
 	return scheduledjobs.DefaultPath
+}
+
+// jobSpoolDefault is the jobs spool directory: the environment override if
+// set, otherwise the directory bitacora-run writes to by default.
+func jobSpoolDefault() string {
+	if v := os.Getenv("BITACORA_JOB_SPOOL_DIR"); v != "" {
+		return v
+	}
+	return jobspool.DefaultDir
 }

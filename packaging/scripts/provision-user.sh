@@ -47,4 +47,11 @@ install -d -o root -g bitacora -m 0750 /var/lib/bitacora/package-actions
 install -d -o root -g bitacora -m 0770 /var/lib/bitacora/package-actions/requests
 install -d -o root -g bitacora -m 0750 /var/lib/bitacora/package-actions/results
 
+# bitacora-run (root, from cron/systemd units) spools finished jobs here when
+# the agent socket is not served. The agent must read, delete and quarantine
+# those files, so the directory is group-writable by bitacora. Setgid makes
+# every file root creates inherit group bitacora (spool.WriteAtomic then makes
+# it 0640, i.e. group-readable) instead of root's primary group.
+install -d -o root -g bitacora -m 2770 /var/lib/bitacora/spool/jobs
+
 echo "provisioned agent state, spool, outbound WAL, and package action directories"

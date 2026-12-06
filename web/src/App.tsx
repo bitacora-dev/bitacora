@@ -633,7 +633,7 @@ export default function App() {
                   it is how this machine meets the outside world, and it is
                   asked exactly when the rest of the page is bad news. */}
               <AccessTunnelsPanel inventory={tunnels} />
-              <MotherboardPanel identity={hardwareIdentity} temperatures={summary.temperatures} />
+              <MotherboardPanel identity={hardwareIdentity} temperatures={summary.temperatures} sensorTemperatures={summary.sensor_temperatures ?? []} fans={summary.fans ?? []} />
             </section>
 
             <section className="overview-column" aria-label={t.columnServicesLabel}>

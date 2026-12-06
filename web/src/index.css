@@ -3414,3 +3414,7 @@ body {
   .dashboard-shell--tall-portrait .chart-canvas { height: clamp(16rem, 18vh, 20rem); }
   .dashboard-shell--tall-portrait .constants-band { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 }
+
+.server-list { list-style: none; padding: 0; display: grid; gap: .5rem; }
+.server-list-item { width: 100%; min-height: 44px; display: flex; justify-content: space-between; gap: 1rem; text-align: left; padding: .75rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--panel-strong); color: var(--text); }
+.server-list-item span { color: var(--label); }

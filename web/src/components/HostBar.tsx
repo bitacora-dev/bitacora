@@ -72,7 +72,7 @@ export default function HostBar({
   onSelectHost,
 }: Props) {
   const { t, intlTag } = useTranslation();
-  const name = host?.name || host?.hostname;
+  const name = host?.name || host?.hostname || hostID;
   const lastSeenAge = formatAge(lastSeenAt, intlTag);
   // Absent inventory is "the collector has not reported", which is not
   // "nothing is pending": the count only appears once a list exists.
@@ -131,7 +131,6 @@ export default function HostBar({
       </div>
 
       <div className="host-bar-actions">
-        <span className="host-bar-id">{hostID}</span>
         <button type="button" onClick={onCopyHostID} className="host-id-copy-button">
           {hostIDCopyStatus === "copied" ? t.hostIdCopied : hostIDCopyStatus === "failed" ? t.hostIdCopyFailed : t.copyHostId}
         </button>

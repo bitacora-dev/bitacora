@@ -56,6 +56,21 @@ const (
 	// bitacora-run --job reports), attrs every_seconds and grace_seconds
 	// carry the declared cadence. It holds no command and no path.
 	InventoryScheduledJob InventoryKind = "scheduled_job"
+	// InventorySystemdTimer and InventorySystemdService are every timer and
+	// every service systemd knows on the host, discovered over the system
+	// bus without any configuration (ADR-0031). Item ID and Name are the
+	// unit name. Both carry description, load_state, active_state,
+	// sub_state, fragment_path and origin ("operator" for
+	// /etc/systemd/system, "vendor" for /usr/lib/systemd/system and
+	// /lib/systemd/system, "other" otherwise); the agent publishes all of
+	// them and the hub decides what to show. Timers add unit (the one they
+	// trigger), calendar, monotonic, last_trigger, next_elapse and
+	// persistent; services add type, result, exec_main_start,
+	// exec_main_exit, exec_main_status, invocation_id and control_group.
+	// Instants are RFC 3339 in UTC; an attribute systemd did not report, or
+	// an instant that never happened, is absent rather than empty.
+	InventorySystemdTimer   InventoryKind = "systemd_timer"
+	InventorySystemdService InventoryKind = "systemd_service"
 )
 
 // InventoryItem is one entry of an Inventory snapshot — one share, one VM,

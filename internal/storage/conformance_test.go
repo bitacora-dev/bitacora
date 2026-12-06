@@ -500,6 +500,52 @@ func runConformanceTests(t *testing.T, newStore func(t *testing.T) Relational) {
 		}
 	})
 
+	// ADR-0031: the systemd collector's two kinds are stored and read back
+	// per kind, attrs intact, and neither snapshot replaces the other.
+	t.Run("SystemdUnitInventoriesRoundTrip", func(t *testing.T) {
+		s := newStore(t)
+		ctx := context.Background()
+		ts := time.Date(2026, 12, 6, 3, 0, 30, 0, time.UTC)
+
+		timers := schema.Inventory{HostID: "host-a", Kind: schema.InventorySystemdTimer, ReportedAt: ts, Schema: schema.CurrentSchemaVersion,
+			Items: []schema.InventoryItem{{ID: "backup.timer", Name: "backup.timer", Attrs: schema.Labels{
+				"origin": "operator", "fragment_path": "/etc/systemd/system/backup.timer", "unit": "backup.service",
+				"calendar": "OnCalendar=*-*-* 03:00:00", "next_elapse": "2026-12-07T03:00:00Z", "persistent": "true",
+			}}}}
+		services := schema.Inventory{HostID: "host-a", Kind: schema.InventorySystemdService, ReportedAt: ts, Schema: schema.CurrentSchemaVersion,
+			Items: []schema.InventoryItem{
+				{ID: "backup.service", Name: "backup.service", Attrs: schema.Labels{"origin": "operator", "result": "exit-code", "exec_main_status": "3", "invocation_id": "ab000000000000000000000000000002"}},
+				{ID: "ssh.service", Name: "ssh.service", Attrs: schema.Labels{"origin": "vendor", "active_state": "active", "control_group": "/system.slice/ssh.service"}},
+			}}
+		for _, inv := range []schema.Inventory{timers, services} {
+			if err := s.UpsertInventory(ctx, inv); err != nil {
+				t.Fatalf("upserting %s: %v", inv.Kind, err)
+			}
+		}
+
+		gotTimers, ok, err := s.GetInventory(ctx, "host-a", schema.InventorySystemdTimer)
+		if err != nil || !ok {
+			t.Fatalf("timers: ok=%t err=%v", ok, err)
+		}
+		if len(gotTimers.Items) != 1 || gotTimers.Items[0].Attrs["calendar"] != "OnCalendar=*-*-* 03:00:00" || gotTimers.Items[0].Attrs["unit"] != "backup.service" {
+			t.Fatalf("timers round trip: %+v", gotTimers.Items)
+		}
+		gotServices, ok, err := s.GetInventory(ctx, "host-a", schema.InventorySystemdService)
+		if err != nil || !ok {
+			t.Fatalf("services: ok=%t err=%v", ok, err)
+		}
+		if len(gotServices.Items) != 2 {
+			t.Fatalf("services round trip: %+v", gotServices.Items)
+		}
+		byID := map[string]schema.InventoryItem{}
+		for _, it := range gotServices.Items {
+			byID[it.ID] = it
+		}
+		if byID["backup.service"].Attrs["exec_main_status"] != "3" || byID["ssh.service"].Attrs["control_group"] != "/system.slice/ssh.service" {
+			t.Fatalf("service attrs lost: %+v", gotServices.Items)
+		}
+	})
+
 	t.Run("UpsertInventoryReplacesPreviousSnapshot", func(t *testing.T) {
 		s := newStore(t)
 		ctx := context.Background()

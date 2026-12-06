@@ -157,3 +157,17 @@ func TestMetric_ValidateAcceptsHostVitalsNames(t *testing.T) {
 		}
 	}
 }
+
+// TestMetric_ValidateAcceptsRotationSpeed pins the _rpm suffix ADR-0006 admits
+// for fan speed, and that a reported 0 rpm (a stalled fan) is a valid sample.
+func TestMetric_ValidateAcceptsRotationSpeed(t *testing.T) {
+	for _, value := range []float64{0, 1350} {
+		m := validMetric()
+		m.Name = "bitacora_hwmon_fan_speed_rpm"
+		m.Labels = Labels{"sensor": "fan1"}
+		m.Value = value
+		if err := m.Validate(); err != nil {
+			t.Errorf("value %v: %v", value, err)
+		}
+	}
+}

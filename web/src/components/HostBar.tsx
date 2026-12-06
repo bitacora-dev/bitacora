@@ -21,6 +21,7 @@ export const HOST_BAR_STALE_AFTER_SECONDS = 60;
 
 interface Props {
   hostID: string;
+  onFleet?: () => void;
   host: Host | undefined;
   sampleAt: string | null;
   // Null until the first summary lands. The averaging window is the hub's
@@ -52,6 +53,7 @@ interface Props {
 
 export default function HostBar({
   hostID,
+  onFleet,
   host,
   sampleAt,
   windowMinutes,
@@ -84,6 +86,7 @@ export default function HostBar({
       <div className="host-bar-identity">
         <img className="host-bar-mark" src="/bitacora-logo.png" alt="" aria-hidden="true" />
         <h1>{t.brand}</h1>
+        {onFleet && <button type="button" className="link-button fleet-back" onClick={onFleet}>{t.fleetBack}</button>}
         {name && <strong className="host-bar-name">{name}</strong>}
         {hosts.length > 1 && (
           <select

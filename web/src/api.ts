@@ -447,6 +447,31 @@ export interface Host {
   last_seen_at?: string;
 }
 
+export interface FleetHost extends Host {
+  reporting: "reporting" | "stale" | "unknown";
+  sample_at?: string;
+  cpu_percent?: number;
+  memory_percent?: number;
+  storage_percent?: number;
+  network_in?: number;
+  network_out?: number;
+  uptime_seconds?: number;
+  os?: string;
+  updates?: number;
+  jobs_attention?: number;
+  failed_services?: number;
+  disks_attention?: number;
+  events_attention?: number;
+}
+
+export async function fetchFleet(): Promise<FleetHost[]> {
+  const token = getDeviceToken();
+  const res = await fetch("/v1/fleet", { headers: token ? { Authorization: `Bearer ${token}` } : undefined });
+  if (!res.ok) throw new Error(`GET /v1/fleet -> ${res.status}`);
+  const hosts: unknown = await res.json();
+  return Array.isArray(hosts) ? hosts : [];
+}
+
 export async function fetchHosts(): Promise<Host[]> {
   const token = getDeviceToken();
   const res = await fetch("/v1/hosts", {

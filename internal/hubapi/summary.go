@@ -177,6 +177,7 @@ type Server struct {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/summary", s.requireDeviceToken(s.handleSummary))
+	mux.HandleFunc("/v1/fleet", s.requireDeviceToken(s.handleFleet))
 	mux.HandleFunc("/v1/events", s.requireDeviceToken(s.handleEvents))
 	mux.HandleFunc("/v1/logs", s.requireDeviceToken(s.handleLogs))
 	mux.HandleFunc("/v1/jobs/", s.requireDeviceToken(s.handleJobPoll))

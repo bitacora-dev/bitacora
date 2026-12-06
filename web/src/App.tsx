@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import QRCode from "qrcode";
-import { claimPairing, fetchActionAvailability, fetchEventHistory, fetchHosts, fetchInventory, fetchLogHistory, fetchSummary, getDeviceToken, hasInstant, setDeviceToken, startPairing, type BitacoraEvent, type Host, type Inventory, type LogEntry, type SeriesPoint, type Summary } from "./api";
+import { claimPairing, fetchActionAvailability, fetchEventHistory, fetchFleet, fetchHosts, fetchInventory, fetchLogHistory, fetchSummary, getDeviceToken, hasInstant, setDeviceToken, startPairing, type BitacoraEvent, type FleetHost, type Host, type Inventory, type LogEntry, type SeriesPoint, type Summary } from "./api";
 import { LOG_PAGE_SIZE, logRefPageOffset, logRefRange, type LogRefTarget } from "./logrefs";
 import TimeSeriesChart from "./components/TimeSeriesChart";
 import EventsList, { FoldedEventsList } from "./components/EventsList";
@@ -14,6 +14,7 @@ import JobsList from "./components/JobsList";
 import CPUCorePanel, { cpuTemperature, powerWatts } from "./components/CPUCorePanel";
 import ConstantsBand from "./components/ConstantsBand";
 import HostBar from "./components/HostBar";
+import FleetOverview from "./components/FleetOverview";
 import MemoryPanel from "./components/MemoryPanel";
 import MotherboardPanel from "./components/MotherboardPanel";
 import PublicSurfacePanel from "./components/PublicSurfacePanel";
@@ -101,6 +102,8 @@ export default function App() {
   const [summary, setSummary] = useState<Summary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [hosts, setHosts] = useState<Host[]>([]);
+  const [fleet, setFleet] = useState<FleetHost[]>([]);
+  const [fleetView, setFleetView] = useState<"auto" | "open" | "dashboard">(() => hostIDFromURL() ? "dashboard" : "auto");
   const [hostsLoaded, setHostsLoaded] = useState(false);
   const [hostsError, setHostsError] = useState(false);
   const [disks, setDisks] = useState<Inventory | null>(null);
@@ -244,6 +247,7 @@ export default function App() {
   };
 
   const goToHost = (value: string) => {
+    setFleetView("dashboard");
     const url = new URL(window.location.href);
     url.searchParams.set("host_id", value);
     window.history.replaceState(null, "", url);
@@ -315,7 +319,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!accessibleHost) return;
+    if (!accessibleHost || fleetView !== "dashboard") return;
 
     let cancelled = false;
 
@@ -337,26 +341,26 @@ export default function App() {
       cancelled = true;
       clearInterval(id);
     };
-  }, [hostID, token, accessibleHost]);
+  }, [hostID, token, accessibleHost, fleetView]);
 
   useEffect(() => {
-    if (!accessibleHost || view !== "events") return;
+    if (!accessibleHost || fleetView !== "dashboard" || view !== "events") return;
     const from = new Date(historyFrom).toISOString();
     const to = new Date(historyTo).toISOString();
     fetchEventHistory(hostID, { from, to, severity: historySeverity, type: historyType, limit: 50, offset: historyOffset })
       .then((page) => { setHistoryEvents(page.events); setHistoryTotal(page.total); setHistoryError(null); })
       .catch((err) => setHistoryError(err instanceof Error ? err.message : String(err)));
-  }, [hostID, token, accessibleHost, view, historyFrom, historyTo, historySeverity, historyType, historyOffset]);
+  }, [hostID, token, accessibleHost, fleetView, view, historyFrom, historyTo, historySeverity, historyType, historyOffset]);
 
   useEffect(() => {
-    if (!accessibleHost || view !== "logs") return;
+    if (!accessibleHost || fleetView !== "dashboard" || view !== "logs") return;
     fetchLogHistory(hostID, { from: new Date(logFrom).toISOString(), to: new Date(logTo).toISOString(), text: logText, source: logSource, unit: logUnit, block: logBlock, limit: LOG_PAGE_SIZE, offset: logOffset })
       .then((page) => { setLogEntries(page.entries); setLogTotal(page.total); setLogError(null); })
       .catch((err) => setLogError(err instanceof Error ? err.message : String(err)));
-  }, [hostID, token, accessibleHost, view, logFrom, logTo, logText, logSource, logUnit, logBlock, logOffset]);
+  }, [hostID, token, accessibleHost, fleetView, view, logFrom, logTo, logText, logSource, logUnit, logBlock, logOffset]);
 
   useEffect(() => {
-    if (!accessibleHost) return;
+    if (!accessibleHost || fleetView !== "dashboard") return;
 
     const poll = async () => {
       try {
@@ -370,10 +374,10 @@ export default function App() {
     poll();
     const id = setInterval(poll, POLL_INTERVAL_MS);
     return () => clearInterval(id);
-  }, [hostID, token, accessibleHost, refreshInventories]);
+  }, [hostID, token, accessibleHost, fleetView, refreshInventories]);
 
   useEffect(() => {
-    if (!accessibleHost) return;
+    if (!accessibleHost || fleetView !== "dashboard") return;
 
     const poll = async () => {
       try {
@@ -387,20 +391,22 @@ export default function App() {
     poll();
     const id = setInterval(poll, SLOW_INVENTORY_POLL_INTERVAL_MS);
     return () => clearInterval(id);
-  }, [hostID, token, accessibleHost, refreshShareInventories]);
+  }, [hostID, token, accessibleHost, fleetView, refreshShareInventories]);
 
   useEffect(() => {
-    if (!accessibleHost) return;
+    if (!accessibleHost || fleetView !== "dashboard") return;
     let cancelled = false;
     fetchActionAvailability(hostID).then((available) => { if (!cancelled) setSecondFactorAvailable(available); });
     return () => { cancelled = true; };
-  }, [hostID, token, accessibleHost]);
+  }, [hostID, token, accessibleHost, fleetView]);
 
   // Refresh authorization and liveness together on the existing cadence.
   useEffect(() => startPolling(async (alive) => {
     try {
-      const next = await fetchHosts();
+      if (document.hidden) return;
+      const next = await fetchFleet();
       if (!alive()) return;
+      setFleet(next);
       setHosts(next);
       setHostsLoaded(true);
       setHostsError(false);
@@ -411,7 +417,9 @@ export default function App() {
 
   useEffect(() => {
     if (!hostsLoaded) return;
+    if (fleetView === "open" || (fleetView === "auto" && hosts.length > 1)) return;
     const next = !hostID && addServerOpen ? "" : selectAccessibleHost(hostID, hosts);
+    if (next && fleetView === "auto") setFleetView("dashboard");
     if (next !== hostID) {
       const url = new URL(window.location.href);
       if (next) url.searchParams.set("host_id", next); else url.searchParams.delete("host_id");
@@ -419,7 +427,7 @@ export default function App() {
       setHostID(next);
       setSummary(null);
     }
-  }, [hostID, hosts, hostsLoaded, addServerOpen]);
+  }, [hostID, hosts, hostsLoaded, addServerOpen, fleetView]);
 
   const openPairPanel = async () => {
     setPairPanelOpen(true);
@@ -441,6 +449,10 @@ export default function App() {
         <p>{t.pairingDevice}</p>
       </main>
     );
+  }
+
+  if (hostsLoaded && hosts.length > 0 && (fleetView === "open" || (fleetView === "auto" && hosts.length > 1))) {
+    return <main className="dashboard-shell"><header className="fleet-header"><Brand /></header><FleetOverview hosts={fleet} onSelect={goToHost} /></main>;
   }
 
   if (!accessibleHost) {
@@ -479,6 +491,7 @@ export default function App() {
   return (
     <main className="dashboard-shell">
       <HostBar
+        onFleet={() => setFleetView("open")}
         hostID={hostID}
         host={selectedHost}
         hosts={hosts}

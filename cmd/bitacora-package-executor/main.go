@@ -13,6 +13,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -37,6 +40,9 @@ const (
 	// terminateGrace is how long apt-get, dpkg and maintainer scripts get to
 	// exit after SIGTERM before the whole process group is killed.
 	terminateGrace = 30 * time.Second
+
+	selfCgroupFile = "/proc/self/cgroup"
+	cgroupRoot     = "/sys/fs/cgroup"
 )
 
 func main() {
@@ -168,6 +174,12 @@ func execute(ctx context.Context, path string, args ...string) ([]byte, int, err
 	if ctx.Err() != nil && command.Process != nil {
 		// Whatever survived SIGTERM in the group does not outlive the report.
 		_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
+		// apt-get starts dpkg in a process group of its own, so dpkg and the
+		// maintainer script it runs are still alive, holding the dpkg lock.
+		// Stop everything else in this unit's cgroup — what systemd would do
+		// when the unit ends — so the state checks see the package system at
+		// rest rather than a lock held by a process about to be killed.
+		output.WriteString(stopUnitProcesses())
 	}
 	if err == nil {
 		return output.Bytes(), 0, nil
@@ -177,4 +189,72 @@ func execute(ctx context.Context, path string, args ...string) ([]byte, int, err
 		return output.Bytes(), exitErr.ExitCode(), err
 	}
 	return output.Bytes(), -1, err
+}
+
+// stopUnitProcesses sends SIGTERM, then SIGKILL after terminateGrace, to
+// every other process in the helper's own cgroup and waits for them to exit.
+// The helper is the unit's only long-lived process, so after an operation
+// has been ended these can only be what that operation started. It returns a
+// line for the job output describing what it did, or nothing.
+func stopUnitProcesses() string {
+	pids, err := unitProcesses(selfCgroupFile, cgroupRoot, os.Getpid())
+	if err != nil {
+		return fmt.Sprintf("bitacora-package-executor: could not list the operation's remaining processes: %v\n", err)
+	}
+	if len(pids) == 0 {
+		return ""
+	}
+	stopped := len(pids)
+	for _, step := range []struct {
+		signal syscall.Signal
+		wait   time.Duration
+	}{{syscall.SIGTERM, terminateGrace}, {syscall.SIGKILL, 5 * time.Second}} {
+		for _, pid := range pids {
+			_ = syscall.Kill(pid, step.signal)
+		}
+		deadline := time.Now().Add(step.wait)
+		for len(pids) > 0 && time.Now().Before(deadline) {
+			time.Sleep(200 * time.Millisecond)
+			if pids, err = unitProcesses(selfCgroupFile, cgroupRoot, os.Getpid()); err != nil {
+				return fmt.Sprintf("bitacora-package-executor: could not list the operation's remaining processes: %v\n", err)
+			}
+		}
+		if len(pids) == 0 {
+			return fmt.Sprintf("bitacora-package-executor: stopped %d remaining process(es) of the operation (dpkg runs outside apt-get's process group)\n", stopped)
+		}
+	}
+	return fmt.Sprintf("bitacora-package-executor: %d process(es) of the operation did not exit after SIGKILL: %v\n", len(pids), pids)
+}
+
+// unitProcesses returns the processes in the cgroup v2 group named by
+// selfCgroup (normally /proc/self/cgroup), under root, other than self.
+func unitProcesses(selfCgroup, root string, self int) ([]int, error) {
+	data, err := os.ReadFile(selfCgroup)
+	if err != nil {
+		return nil, err
+	}
+	group, found := "", false
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if rest, ok := strings.CutPrefix(line, "0::"); ok {
+			group, found = rest, true
+		}
+	}
+	if !found {
+		return nil, errors.New("not on the unified cgroup v2 hierarchy")
+	}
+	procs, err := os.ReadFile(filepath.Join(root, filepath.Clean("/"+group), "cgroup.procs"))
+	if err != nil {
+		return nil, err
+	}
+	var pids []int
+	for _, field := range strings.Fields(string(procs)) {
+		pid, err := strconv.Atoi(field)
+		if err != nil {
+			return nil, fmt.Errorf("parsing cgroup.procs: %w", err)
+		}
+		if pid != self {
+			pids = append(pids, pid)
+		}
+	}
+	return pids, nil
 }

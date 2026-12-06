@@ -265,6 +265,7 @@ scenario_timeout() {
   expect_contains "$output" "timed out after 20s and was terminated" "timed-out apply output"
   expect_contains "$output" "no repair was attempted" "timed-out apply output"
   expect_contains "$output" "bitacora-check-slow" "timed-out apply package state"
+  case "$output" in *"Could not get lock"*) fail "the state was read while the timed-out dpkg still held its lock" ;; esac
   if pgrep -f "sleep 600" >/dev/null; then fail "the hung maintainer script survived the timeout"; fi
   expect_removed_after_ack "check_apply-3"
   rm -f "$DROPIN"

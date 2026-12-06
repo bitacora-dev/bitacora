@@ -1454,3 +1454,63 @@ func TestHandleSummary_VMCounterResetYieldsNoPoint(t *testing.T) {
 		t.Fatalf("expected the reset to be skipped and only the valid interval kept, got %+v", got.VMs[0].CPUCoresUsed)
 	}
 }
+
+func TestHandleSummary_ReportsFansAndSensorTemperaturesByDevice(t *testing.T) {
+	first := time.Now().Add(-time.Minute).UTC()
+	second := first.Add(30 * time.Second)
+	metrics := &fakeMetrics{samples: map[string][]metricstore.Sample{
+		"bitacora_hwmon_temperature_celsius": {
+			{Labels: map[string]string{"host_id": "host-a", "chip": "nvme", "device": "nvme1", "sensor": "composite"}, Timestamp: first, Value: 51},
+			{Labels: map[string]string{"host_id": "host-a", "chip": "nvme", "device": "nvme0", "sensor": "composite"}, Timestamp: second, Value: 50},
+			{Labels: map[string]string{"host_id": "host-a", "chip": "nvme", "device": "nvme0", "sensor": "composite"}, Timestamp: first, Value: 49},
+			{Labels: map[string]string{"host_id": "host-a", "chip": "acpitz", "sensor": "temp1"}, Timestamp: first, Value: 28},
+			{Labels: map[string]string{"host_id": "host-b", "chip": "nvme", "device": "nvme0", "sensor": "composite"}, Timestamp: first, Value: 99},
+		},
+		"bitacora_fan_speed_rpm": {
+			{Labels: map[string]string{"host_id": "host-a", "chip": "nct6798", "device": "nct6775.656", "sensor": "cpu_fan"}, Timestamp: first, Value: 1180},
+			{Labels: map[string]string{"host_id": "host-a", "chip": "nct6798", "device": "nct6775.656", "sensor": "fan2"}, Timestamp: first, Value: 0},
+		},
+	}}
+	srv := &Server{Metrics: metrics, Events: &fakeEvents{}}
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/summary?host_id=host-a", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var got Summary
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decoding response: %v", err)
+	}
+	if len(got.SensorTemperatures) != 3 {
+		t.Fatalf("expected three sensor temperature series, got %+v", got.SensorTemperatures)
+	}
+	if s := got.SensorTemperatures[0]; s.Chip != "acpitz" || s.Device != "" || s.Sensor != "temp1" {
+		t.Fatalf("expected acpitz first, got %+v", s)
+	}
+	if s := got.SensorTemperatures[1]; s.Device != "nvme0" || len(s.Points) != 2 || s.Points[0].Value != 49 || s.Points[1].Value != 50 {
+		t.Fatalf("expected nvme0 to keep both ordered samples apart from nvme1, got %+v", s)
+	}
+	if s := got.SensorTemperatures[2]; s.Device != "nvme1" || len(s.Points) != 1 || s.Points[0].Value != 51 {
+		t.Fatalf("expected nvme1 as its own series, got %+v", s)
+	}
+	if len(got.Fans) != 2 || got.Fans[0].Sensor != "cpu_fan" || got.Fans[1].Sensor != "fan2" {
+		t.Fatalf("expected both fans, got %+v", got.Fans)
+	}
+	if len(got.Fans[1].Points) != 1 || got.Fans[1].Points[0].Value != 0 {
+		t.Fatalf("expected the stopped fan as a 0 rpm point, got %+v", got.Fans[1])
+	}
+}
+
+func TestHandleSummary_NoFansOrSensorsIsAnEmptyListNotNull(t *testing.T) {
+	srv := &Server{Metrics: &fakeMetrics{samples: map[string][]metricstore.Sample{}}, Events: &fakeEvents{}}
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/summary?host_id=host-a", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `"fans":[]`) || !strings.Contains(body, `"sensor_temperatures":[]`) {
+		t.Fatalf("expected empty fan and sensor lists, got %s", body)
+	}
+}

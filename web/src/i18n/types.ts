@@ -170,6 +170,10 @@ export interface Dictionary {
   cpuTemperaturesLabel: string;
   cpuTemperatureLabel: (chip: string, sensor: string) => string;
   temperatureCelsius: (temperature: string) => string;
+  boardTemperaturesLabel: string;
+  fansLabel: string;
+  sensorLabel: (chip: string, device: string, sensor: string) => string;
+  fanSpeedRPM: (rpm: string) => string;
   memoryUsedTitle: string;
   networkTrafficTitle: string;
   networkReceiveLabel: string;

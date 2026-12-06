@@ -27,6 +27,17 @@ export interface TemperatureSeries {
   points: SeriesPoint[];
 }
 
+// SensorSeries mirrors hubapi.SensorSeries: one non-CPU hwmon sensor (a
+// board, chipset, NVMe or NIC temperature, or a fan in rpm). `device` is the
+// kernel device behind the chip and is "" for a virtual chip without one; it
+// tells apart two drives that both report chip "nvme" and sensor "composite".
+export interface SensorSeries {
+  chip: string;
+  device: string;
+  sensor: string;
+  points: SeriesPoint[];
+}
+
 // PublicSurface mirrors hubapi.PublicSurface: the signals the public_surface
 // collector reports on internet-facing hosts.
 //
@@ -144,6 +155,10 @@ export interface Summary {
   cpu: SeriesPoint[];
   cpu_cores: CPUSeries[];
   temperatures: TemperatureSeries[];
+  // Optional so a hub predating the hwmon fan/sensor series still renders:
+  // absent and empty both mean "no such sensor", never a zero reading.
+  sensor_temperatures?: SensorSeries[];
+  fans?: SensorSeries[];
   memory: SeriesPoint[];
   memory_total_bytes: SeriesPoint[];
   memory_available_bytes: SeriesPoint[];

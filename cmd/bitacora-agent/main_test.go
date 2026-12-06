@@ -136,6 +136,40 @@ func TestPackageActionRequestHasOnlyFixedOperations(t *testing.T) {
 	}
 }
 
+type jobRecorder struct{ jobs []schema.Job }
+
+func (r *jobRecorder) Job(job schema.Job) { r.jobs = append(r.jobs, job) }
+
+func TestQueuePackageActionReportsRunningThenFailedWhenStagingFails(t *testing.T) {
+	now := time.Date(2026, 12, 6, 19, 0, 0, 0, time.UTC)
+	request := packageexecutor.Request{ID: "3M0zmbxLO6l_iNNksVcVRxmB", Operation: packageexecutor.RefreshPackageCache, HostID: "host-a"}
+
+	queued := &jobRecorder{}
+	if err := queuePackageAction(t.TempDir(), request, queued, now); err != nil {
+		t.Fatalf("queueing a hub-issued base64url ID: %v", err)
+	}
+	if len(queued.jobs) != 1 || queued.jobs[0].Status != schema.JobRunning || queued.jobs[0].ID != request.ID {
+		t.Fatalf("queued jobs = %+v, want one running job", queued.jobs)
+	}
+
+	// A request directory that cannot be created: the order was consumed, so
+	// the hub must see a terminal job rather than wait on it forever.
+	blocker := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	failed := &jobRecorder{}
+	if err := queuePackageAction(filepath.Join(blocker, "requests"), request, failed, now); err == nil {
+		t.Fatal("staging into an impossible directory succeeded")
+	}
+	if len(failed.jobs) != 1 || failed.jobs[0].Status != schema.JobFailed || failed.jobs[0].FinishedAt.IsZero() {
+		t.Fatalf("failed jobs = %+v, want one terminal failed job", failed.jobs)
+	}
+	if err := failed.jobs[0].Validate(); err != nil {
+		t.Fatalf("failed job is not valid: %v", err)
+	}
+}
+
 func TestActionConfigurationDisabledEvent(t *testing.T) {
 	tests := []struct {
 		name string

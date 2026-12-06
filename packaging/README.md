@@ -213,6 +213,9 @@ timeout). It plays the agent's part as the `bitacora` user. It is
 disposable VM. CI runs it on a GitHub-hosted runner in the
 `package-executor-systemd` job.
 
+`evidence/package-executor-ubuntu-24.04.md` records what the executor did on a
+real Ubuntu 24.04 host before and after the fixes that shaped this unit.
+
 ## Outbound registry checks
 
 Setting `BITACORA_DOCKER_SOCKET_PROXY_URL` is the only switch for two

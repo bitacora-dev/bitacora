@@ -38,6 +38,7 @@ import (
 	"github.com/bitacora-dev/bitacora/internal/collector/scheduledjobs"
 	"github.com/bitacora-dev/bitacora/internal/collector/shares"
 	"github.com/bitacora-dev/bitacora/internal/collector/shareusage"
+	systemdunits "github.com/bitacora-dev/bitacora/internal/collector/systemd"
 	"github.com/bitacora-dev/bitacora/internal/collector/ups"
 	"github.com/bitacora-dev/bitacora/internal/collector/users"
 	"github.com/bitacora-dev/bitacora/internal/collector/vm"
@@ -119,9 +120,10 @@ func main() {
 	// docker-socket-proxy path could not be reached in production at all,
 	// whatever the operator had deployed.
 	regs, disabled := reg.Resolve(ctx, collector.Config{
-		"docker_socket_proxy_url": cfg.dockerProxyURL,
-		scheduledjobs.ConfigKey:   cfg.scheduledJobsFile,
-		jobspool.ConfigKey:        cfg.jobSpoolDir,
+		"docker_socket_proxy_url":    cfg.dockerProxyURL,
+		scheduledjobs.ConfigKey:      cfg.scheduledJobsFile,
+		jobspool.ConfigKey:           cfg.jobSpoolDir,
+		systemdunits.CursorConfigKey: cfg.systemdCursorFile,
 	}, host, manifest.Available())
 	if cfg.hubURL == "" {
 		logger.Printf("sending to no configured hub as %s, %d collectors enabled; telemetry will remain buffered locally", hostID, len(regs))
@@ -333,6 +335,12 @@ func buildRegistry(requestCollection func(string), actionLists ...agentactions.A
 	// The operations outbox is producer-owned and append-only; importing it is
 	// cheap and gives scheduled backups a real end-to-end path to the hub.
 	reg.Register(operations.New(), 15*time.Second, 5*time.Second)
+	// systemd timers and services over the system bus, read-only (ADR-0031).
+	// One list call plus one small Timer read per timer per cycle; units
+	// are re-read in full only when their state changes. Do not let it and
+	// operations watch the same unit: their Job IDs differ, so every run
+	// would be stored twice.
+	reg.Register(systemdunits.New(), 30*time.Second, 10*time.Second)
 	return reg
 }
 
@@ -372,6 +380,9 @@ type config struct {
 	// jobSpoolDir is where bitacora-run spools finished jobs while the agent
 	// socket is unavailable (ADR-0010).
 	jobSpoolDir string
+	// systemdCursorFile is where the systemd collector remembers which
+	// timer-triggered invocations it already reported as jobs (ADR-0031).
+	systemdCursorFile string
 }
 
 func parseConfig() (config, error) {
@@ -385,6 +396,7 @@ func parseConfig() (config, error) {
 	flag.StringVar(&cfg.dockerProxyURL, "docker-socket-proxy-url", os.Getenv("BITACORA_DOCKER_SOCKET_PROXY_URL"), "read-only docker-socket-proxy base URL, e.g. http://127.0.0.1:2375")
 	flag.StringVar(&cfg.scheduledJobsFile, "scheduled-jobs-file", scheduledJobsDefault(), "path to the scheduled job declaration (YAML)")
 	flag.StringVar(&cfg.jobSpoolDir, "job-spool-dir", jobSpoolDefault(), "directory where bitacora-run spools finished jobs")
+	flag.StringVar(&cfg.systemdCursorFile, "systemd-cursor-file", systemdunits.DefaultCursorPath, "file where the systemd collector records the timer invocations already reported as jobs")
 	flag.Parse()
 
 	token, err := readToken(cfg.tokenFile, os.Getenv("BITACORA_TOKEN"))

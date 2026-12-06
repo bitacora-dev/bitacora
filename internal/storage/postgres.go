@@ -23,6 +23,7 @@ import (
 // which ADR-0003 mentions but doesn't require for this task. Flagged as
 // a followup.
 var postgresMigrations = []string{
+	`CREATE TABLE IF NOT EXISTS unit_visibility (host_id TEXT NOT NULL, unit TEXT NOT NULL, visible BOOLEAN NOT NULL, PRIMARY KEY (host_id, unit))`,
 	`CREATE TABLE IF NOT EXISTS events (
 		id            TEXT PRIMARY KEY,
 		ts            BIGINT NOT NULL,

@@ -43,14 +43,24 @@ const (
 	StateNeverRun State = "never_run"
 	// StateUndeclared: runs exist but nobody declared a schedule. Neither
 	// punctuality nor lateness is claimed.
-	StateUndeclared State = "undeclared"
+	StateUndeclared    State = "undeclared"
+	StateRunning       State = "running"
+	StateTimerInactive State = "timer_inactive"
 )
 
 // Evaluation is the result for one job. Last result is an independent axis:
 // LastStatus says how the most recent run ended and never changes State.
 type Evaluation struct {
-	Job   string `json:"job"`
-	State State  `json:"state"`
+	Job            string     `json:"job"`
+	State          State      `json:"state"`
+	Source         string     `json:"source"`
+	Schedule       string     `json:"schedule,omitempty"`
+	RunningSince   *time.Time `json:"running_since,omitempty"`
+	LastFinishedAt *time.Time `json:"last_finished_at,omitempty"`
+	LastResult     string     `json:"last_result,omitempty"`
+	Visible        bool       `json:"visible"`
+	Origin         string     `json:"origin,omitempty"`
+	Stale          bool       `json:"stale,omitempty"`
 	// EverySeconds and GraceSeconds echo the declaration; zero for an
 	// undeclared job.
 	EverySeconds int64 `json:"every_seconds,omitempty"`
@@ -92,6 +102,7 @@ func Evaluate(declared []Declaration, runs []schema.Job, now time.Time) []Evalua
 		seen[d.Job] = true
 		ev := Evaluation{
 			Job:          d.Job,
+			Source:       "declared",
 			EverySeconds: int64(d.Every / time.Second),
 			GraceSeconds: int64(d.Grace / time.Second),
 		}
@@ -119,7 +130,7 @@ func Evaluate(declared []Declaration, runs []schema.Job, now time.Time) []Evalua
 			continue
 		}
 		last := run.StartedAt.UTC()
-		out = append(out, Evaluation{Job: name, State: StateUndeclared, LastStartedAt: &last, LastStatus: run.Status})
+		out = append(out, Evaluation{Job: name, Source: "declared", State: StateUndeclared, LastStartedAt: &last, LastStatus: run.Status})
 	}
 
 	sort.SliceStable(out, func(i, j int) bool {

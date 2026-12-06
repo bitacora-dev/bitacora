@@ -500,6 +500,8 @@ func commonAttrs(st *unitState) schema.Labels {
 	// rather than a guessed "other".
 	if st.unitLoaded {
 		attrs["fragment_path"] = st.unit.FragmentPath
+		attrs["unit_file_state"] = st.unit.UnitFileState
+		attrs["active_since"] = formatUsec(st.unit.InactiveExit)
 		attrs["origin"] = unitOrigin(st.unit.FragmentPath)
 	}
 	return attrs

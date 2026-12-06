@@ -23,7 +23,8 @@ import SharesPanel from "./components/SharesPanel";
 import ContainerPanel from "./components/ContainerPanel";
 import VirtualMachinePanel from "./components/VirtualMachinePanel";
 import { loadAverage, newestSampleAt, systemIdentity, uptimeParts } from "./overview";
-import { pollInto, startPolling } from "./polling";
+import { startPolling } from "./polling";
+import { hostReporting, selectAccessibleHost } from "./serverSelection";
 import { formatBytes } from "./bytes";
 import { useTranslation } from "./i18n";
 import LoginPanel from "./components/LoginPanel";
@@ -100,6 +101,8 @@ export default function App() {
   const [summary, setSummary] = useState<Summary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [hosts, setHosts] = useState<Host[]>([]);
+  const [hostsLoaded, setHostsLoaded] = useState(false);
+  const [hostsError, setHostsError] = useState(false);
   const [disks, setDisks] = useState<Inventory | null>(null);
   const [updates, setUpdates] = useState<Inventory | null>(null);
   const [hardwareIdentity, setHardwareIdentity] = useState<Inventory | null>(null);
@@ -116,7 +119,6 @@ export default function App() {
   const [token, setToken] = useState<string | null>(getDeviceToken);
   const [claimingFromURL, setClaimingFromURL] = useState(() => pairCodeFromURL() !== null);
   const [pairError, setPairError] = useState<string | null>(null);
-  const [bootstrapping, setBootstrapping] = useState(false);
 
   const [pairPanel, setPairPanel] = useState<PairPanelData | null>(null);
   const [pairPanelError, setPairPanelError] = useState<string | null>(null);
@@ -184,6 +186,7 @@ export default function App() {
   const bytes = useCallback((value: number) => formatBytes(value, intlTag), [intlTag]);
   const bytesPerSecond = useCallback((value: number) => t.bytesPerSecond(formatBytes(value, intlTag)), [intlTag, t]);
   const selectedHost = hosts.find((host) => host.id === hostID);
+  const accessibleHost = hostsLoaded && !!selectedHost;
   const lastSeenAt = hasInstant(selectedHost?.last_seen_at) ? selectedHost.last_seen_at : null;
   const hostStale = lastSeenAt !== null && Date.now() - new Date(lastSeenAt).getTime() > HOST_STALE_AFTER_MS;
   const sampleAt = newestSampleAt(summary);
@@ -312,7 +315,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!hostID || !token) return;
+    if (!accessibleHost) return;
 
     let cancelled = false;
 
@@ -334,26 +337,26 @@ export default function App() {
       cancelled = true;
       clearInterval(id);
     };
-  }, [hostID, token]);
+  }, [hostID, token, accessibleHost]);
 
   useEffect(() => {
-    if (!hostID || !token || view !== "events") return;
+    if (!accessibleHost || view !== "events") return;
     const from = new Date(historyFrom).toISOString();
     const to = new Date(historyTo).toISOString();
     fetchEventHistory(hostID, { from, to, severity: historySeverity, type: historyType, limit: 50, offset: historyOffset })
       .then((page) => { setHistoryEvents(page.events); setHistoryTotal(page.total); setHistoryError(null); })
       .catch((err) => setHistoryError(err instanceof Error ? err.message : String(err)));
-  }, [hostID, token, view, historyFrom, historyTo, historySeverity, historyType, historyOffset]);
+  }, [hostID, token, accessibleHost, view, historyFrom, historyTo, historySeverity, historyType, historyOffset]);
 
   useEffect(() => {
-    if (!hostID || !token || view !== "logs") return;
+    if (!accessibleHost || view !== "logs") return;
     fetchLogHistory(hostID, { from: new Date(logFrom).toISOString(), to: new Date(logTo).toISOString(), text: logText, source: logSource, unit: logUnit, block: logBlock, limit: LOG_PAGE_SIZE, offset: logOffset })
       .then((page) => { setLogEntries(page.entries); setLogTotal(page.total); setLogError(null); })
       .catch((err) => setLogError(err instanceof Error ? err.message : String(err)));
-  }, [hostID, token, view, logFrom, logTo, logText, logSource, logUnit, logBlock, logOffset]);
+  }, [hostID, token, accessibleHost, view, logFrom, logTo, logText, logSource, logUnit, logBlock, logOffset]);
 
   useEffect(() => {
-    if (!hostID || !token) return;
+    if (!accessibleHost) return;
 
     const poll = async () => {
       try {
@@ -367,10 +370,10 @@ export default function App() {
     poll();
     const id = setInterval(poll, POLL_INTERVAL_MS);
     return () => clearInterval(id);
-  }, [hostID, token, refreshInventories]);
+  }, [hostID, token, accessibleHost, refreshInventories]);
 
   useEffect(() => {
-    if (!hostID || !token) return;
+    if (!accessibleHost) return;
 
     const poll = async () => {
       try {
@@ -384,44 +387,39 @@ export default function App() {
     poll();
     const id = setInterval(poll, SLOW_INVENTORY_POLL_INTERVAL_MS);
     return () => clearInterval(id);
-  }, [hostID, token, refreshShareInventories]);
+  }, [hostID, token, accessibleHost, refreshShareInventories]);
 
   useEffect(() => {
-    if (!hostID || !token) return;
+    if (!accessibleHost) return;
     let cancelled = false;
     fetchActionAvailability(hostID).then((available) => { if (!cancelled) setSecondFactorAvailable(available); });
     return () => { cancelled = true; };
-  }, [hostID, token]);
+  }, [hostID, token, accessibleHost]);
 
-  // The host list is re-fetched on every poll, not once on mount.
-  //
-  // `last_seen_at` is the agent's own last ingest and it is what `hostStale`
-  // below ages. Read once at page load it freezes, so a perfectly healthy
-  // host grew a false "agent last seen 5 min ago" simply because the tab had
-  // been open five minutes. It rides the existing cadence — ADR-0024 forbids
-  // polling faster, and this adds no new timer.
-  useEffect(() => {
-    if (!token) return;
-    return startPolling(
-      (alive) => pollInto(fetchHosts, setHosts, alive),
-      POLL_INTERVAL_MS,
-    );
-  }, [token]);
-
-  const bootstrapPairing = async () => {
-    setBootstrapping(true);
-    setPairError(null);
+  // Refresh authorization and liveness together on the existing cadence.
+  useEffect(() => startPolling(async (alive) => {
     try {
-      const { code } = await startPairing();
-      const { token: claimed } = await claimPairing(code);
-      setDeviceToken(claimed);
-      setToken(claimed);
-    } catch (err) {
-      setPairError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBootstrapping(false);
+      const next = await fetchHosts();
+      if (!alive()) return;
+      setHosts(next);
+      setHostsLoaded(true);
+      setHostsError(false);
+    } catch {
+      if (alive()) setHostsError(true);
     }
-  };
+  }, POLL_INTERVAL_MS), [token]);
+
+  useEffect(() => {
+    if (!hostsLoaded) return;
+    const next = !hostID && addServerOpen ? "" : selectAccessibleHost(hostID, hosts);
+    if (next !== hostID) {
+      const url = new URL(window.location.href);
+      if (next) url.searchParams.set("host_id", next); else url.searchParams.delete("host_id");
+      window.history.replaceState(null, "", url);
+      setHostID(next);
+      setSummary(null);
+    }
+  }, [hostID, hosts, hostsLoaded, addServerOpen]);
 
   const openPairPanel = async () => {
     setPairPanelOpen(true);
@@ -445,55 +443,34 @@ export default function App() {
     );
   }
 
-  if (!hostID) {
+  if (!accessibleHost) {
     return (
       <main className="auth-shell">
         <section className="auth-panel auth-panel-wide">
           <Brand />
-          {hosts.length > 0 && (
-            <select aria-label={t.hostSelectorLabel} value="" onChange={(event) => event.target.value && goToHost(event.target.value)}>
-              <option value="">{t.hostSelectorLabel}</option>
-              {hosts.map((host) => <option key={host.id} value={host.id}>{host.name || host.hostname || host.id}</option>)}
-            </select>
-          )}
-          <form
-            className="host-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              const value = (e.currentTarget.elements.namedItem("host_id") as HTMLInputElement).value.trim();
-              if (!value) return;
-              goToHost(value);
-            }}
-          >
-            <label htmlFor="host_id">{t.hostIdLabel}</label>
-            <input id="host_id" name="host_id" placeholder={t.hostIdPlaceholder} autoFocus />
-            <button type="submit" className="primary-button">
-              {t.viewButton}
-            </button>
-          </form>
-
-          {addServerOpen ? (
-            <AddServerPanel onClose={() => setAddServerOpen(false)} onViewHost={goToHost} />
-          ) : (
-            <button type="button" onClick={() => setAddServerOpen(true)} className="link-button">
-              {t.addServerButton}
-            </button>
-          )}
-        </section>
-      </main>
-    );
-  }
-
-  if (!token) {
-    return (
-      <main className="auth-shell">
-        <section className="auth-panel">
-          <Brand />
-          <p>{t.notPaired}</p>
           {pairError && <div className="error-panel">{pairError}</div>}
-          <button type="button" onClick={bootstrapPairing} disabled={bootstrapping} className="primary-button">
-            {bootstrapping ? t.pairButtonPending : t.pairButton}
-          </button>
+          {!hostsLoaded ? <p>{hostsError ? t.serverListError : t.serverListLoading}</p> : (
+            <>
+              <h2>{t.hostSelectorLabel}</h2>
+              {hosts.length === 0 ? <p>{t.noServers}</p> : (
+                <ul className="server-list">
+                  {hosts.map((host) => (
+                    <li key={host.id}>
+                      <button type="button" className="server-list-item" onClick={() => goToHost(host.id)}>
+                        <strong>{host.name || host.hostname || host.id}</strong>
+                        <span>{hostReporting(host.last_seen_at) === "reporting" ? t.serverReporting : hostReporting(host.last_seen_at) === "stale" ? t.serverStale : t.serverUnknown}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {addServerOpen ? (
+                <AddServerPanel onClose={() => setAddServerOpen(false)} onViewHost={(id) => { void fetchHosts().then((next) => { setHosts(next); goToHost(id); }); }} />
+              ) : (
+                <button type="button" onClick={() => setAddServerOpen(true)} className="link-button">{t.addServerButton}</button>
+              )}
+            </>
+          )}
         </section>
       </main>
     );
@@ -526,7 +503,7 @@ export default function App() {
         onSelectHost={goToHost}
       />
 
-      {addServerOpen && <AddServerPanel onClose={() => setAddServerOpen(false)} onViewHost={goToHost} />}
+      {addServerOpen && <AddServerPanel onClose={() => setAddServerOpen(false)} onViewHost={(id) => { void fetchHosts().then((next) => { setHosts(next); goToHost(id); }); }} />}
 
       {pairPanelOpen && (
         <section className="control-panel pair-panel">

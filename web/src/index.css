@@ -3404,3 +3404,7 @@ body {
   .cpu-core-header-meta { justify-content: start; }
   .cpu-core-header-meta div { justify-items: start; }
 }
+
+.server-list { list-style: none; padding: 0; display: grid; gap: .5rem; }
+.server-list-item { width: 100%; min-height: 44px; display: flex; justify-content: space-between; gap: 1rem; text-align: left; padding: .75rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--panel-strong); color: var(--text); }
+.server-list-item span { color: var(--label); }

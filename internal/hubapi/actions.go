@@ -1,6 +1,7 @@
 package hubapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -154,4 +155,36 @@ func packageOperation(value string) (bitacorapb.PackageOperation, bool) {
 	default:
 		return bitacorapb.PackageOperation_PACKAGE_OPERATION_UNSPECIFIED, false
 	}
+}
+
+func (s *Server) handlePackageOrderStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if _, ok := s.actionIdentity(w, r); !ok {
+		return
+	}
+	hostID, requestID := r.URL.Query().Get("host_id"), r.URL.Query().Get("request_id")
+	if hostID == "" || requestID == "" {
+		writeJSONError(w, http.StatusBadRequest, "host_id and request_id are required")
+		return
+	}
+	if s.hostOutOfOperateScope(w, r, hostID) {
+		return
+	}
+	source, ok := s.Actions.(interface {
+		PackageOrderStatus(context.Context, string, string) (actionconfirm.OrderStatus, error)
+	})
+	if !ok {
+		writeJSONError(w, http.StatusServiceUnavailable, "order status unavailable")
+		return
+	}
+	status, err := source.PackageOrderStatus(r.Context(), hostID, requestID)
+	if err != nil {
+		writeJSONError(w, http.StatusNotFound, "order not found")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(status)
 }

@@ -97,3 +97,73 @@ func TestSQLiteActionBackendDoesNotReturnExpiredOrders(t *testing.T) {
 		t.Fatalf("expired order was delivered: %+v", order)
 	}
 }
+
+func TestSQLiteOrderClaimExpiresAndIsHostBound(t *testing.T) {
+	store, err := NewSQLiteStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	now := time.Now().UTC()
+	order := actionconfirm.PendingOrder{RequestID: "claim-1", HostID: "host-a", Operation: bitacorapb.PackageOperation_REFRESH_PACKAGE_CACHE, CreatedAt: now, ExpiresAt: now.Add(time.Minute)}
+	if err := store.QueuePendingOrder(context.Background(), order); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := store.ClaimPendingOrder(context.Background(), "host-b", order.RequestID, now); err != nil || ok {
+		t.Fatalf("cross-host claim: %v %v", ok, err)
+	}
+	if ok, err := store.ClaimPendingOrder(context.Background(), "host-a", order.RequestID, now.Add(2*time.Minute)); err != nil || ok {
+		t.Fatalf("expired claim: %v %v", ok, err)
+	}
+	if status, err := store.PackageOrderStatus(context.Background(), "host-a", order.RequestID, now.Add(2*time.Minute)); err != nil || status.State != "expired" {
+		t.Fatalf("unclaimed expired status: %+v %v", status, err)
+	}
+	if ok, err := store.ClaimPendingOrder(context.Background(), "host-a", order.RequestID, now); err != nil || !ok {
+		t.Fatalf("valid claim: %v %v", ok, err)
+	}
+	status, err := store.PackageOrderStatus(context.Background(), "host-a", order.RequestID, now.Add(2*time.Minute))
+	if err != nil || status.State != "picked" {
+		t.Fatalf("claimed status: %+v %v", status, err)
+	}
+	if got := store.NextPendingOrder(context.Background(), "host-a", now); got != nil {
+		t.Fatalf("claimed order redelivered: %+v", got)
+	}
+}
+
+func TestPostgresOrderClaimExpiresAndIsHostBound(t *testing.T) {
+	store, err := NewPostgresStore(postgresDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	defer func() {
+		if _, err := store.db.Exec(`TRUNCATE package_operation_claims,pending_package_operations,action_tokens,action_audit_events`); err != nil {
+			t.Error(err)
+		}
+	}()
+	now := time.Now().UTC()
+	ctx := context.Background()
+	order := actionconfirm.PendingOrder{RequestID: "pg-claim-1", HostID: "host-a", Operation: bitacorapb.PackageOperation_REFRESH_PACKAGE_CACHE, CreatedAt: now, ExpiresAt: now.Add(time.Minute)}
+	if err := store.QueuePendingOrder(ctx, order); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := store.ClaimPendingOrder(ctx, "host-b", order.RequestID, now); err != nil || ok {
+		t.Fatalf("cross-host: %v %v", ok, err)
+	}
+	if ok, err := store.ClaimPendingOrder(ctx, "host-a", order.RequestID, now.Add(2*time.Minute)); err != nil || ok {
+		t.Fatalf("expired: %v %v", ok, err)
+	}
+	if ok, err := store.ClaimPendingOrder(ctx, "host-a", order.RequestID, now); err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	if ok, err := store.ClaimPendingOrder(ctx, "host-a", order.RequestID, now.Add(2*time.Minute)); err != nil || !ok {
+		t.Fatalf("replay: %v %v", ok, err)
+	}
+	status, err := store.PackageOrderStatus(ctx, "host-a", order.RequestID, now.Add(2*time.Minute))
+	if err != nil || status.State != "picked" {
+		t.Fatalf("status: %+v %v", status, err)
+	}
+	if got := store.NextPendingOrder(ctx, "host-a", now); got != nil {
+		t.Fatalf("redelivery: %+v", got)
+	}
+}

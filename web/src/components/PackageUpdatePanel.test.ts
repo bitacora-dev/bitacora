@@ -1,8 +1,18 @@
 import { describe, expect, it } from "vitest";
 import type { JobOutputLine } from "../api";
-import { INVENTORY_STALE_AFTER_SECONDS, inventoryIsStale, linesForJob, packageActionVisibility, packageAttributeValue, phaseAfterSuccessfulCacheRefresh, splitPackageItems } from "./PackageUpdatePanel";
+import { INVENTORY_STALE_AFTER_SECONDS, inventoryIsStale, linesForJob, packageCapability, packageActionVisibility, packageAttributeValue, phaseAfterSuccessfulCacheRefresh, pickedPhase, splitPackageItems } from "./PackageUpdatePanel";
 import { en } from "../i18n/locales/en";
 import { es } from "../i18n/locales/es";
+
+describe("picked order awaiting execution evidence", () => {
+  it("reports an uncertain delay without allowing a duplicate order", () => {
+    expect(pickedPhase("2026-09-19T10:02:00Z", Date.parse("2026-09-19T10:01:00Z"))).toBe("picked");
+    const phase = pickedPhase("2026-09-19T10:02:00Z", Date.parse("2026-09-19T10:03:00Z"));
+    expect(phase).toBe("stalled");
+    expect(packageActionVisibility(true, true, true, phase)).toEqual({ showApply: false, showRefresh: false });
+    expect(pickedPhase("invalid", Date.now())).toBe("picked");
+  });
+});
 
 describe("phaseAfterSuccessfulCacheRefresh", () => {
   it("records an explicit recoverable state when the reported cache is still past the limit", () => {
@@ -30,8 +40,8 @@ describe("phaseAfterSuccessfulCacheRefresh", () => {
     });
   });
 
-  it("keeps the review-plan state after a fresh cache is returned", () => {
-    expect(phaseAfterSuccessfulCacheRefresh(null, 3600)).toBe("refreshed");
+  it("does not allow applying when the refreshed inventory is unavailable", () => {
+    expect(phaseAfterSuccessfulCacheRefresh(null, 3600)).toBe("refresh_still_stale");
   });
 });
 
@@ -98,5 +108,16 @@ describe("packageAttributeValue", () => {
     expect(packageAttributeValue("false", es)).toBe("No");
     expect(packageAttributeValue("true", en)).toBe("Yes");
     expect(packageAttributeValue("noble-updates", es)).toBe("noble-updates");
+  });
+});
+
+describe("package capability", () => {
+  it("fails closed when the executor or unit is not known to be available", () => {
+    expect(packageCapability({ refresh_package_cache: "true", executor_binary: "unavailable", executor_path_unit: "available" }, "refresh_package_cache")).toBe("executor");
+    expect(packageCapability({ refresh_package_cache: "true", executor_binary: "available", executor_path_unit: "unknown" }, "refresh_package_cache")).toBe("unknown");
+    expect(packageCapability({ refresh_package_cache: "true", executor_binary: "available", executor_path_unit: "available", executor_service_unit: "unavailable" }, "refresh_package_cache")).toBe("service");
+    expect(packageCapability({ refresh_package_cache: "true", executor_binary: "available", executor_path_unit: "available", executor_service_unit: "unknown" }, "refresh_package_cache")).toBe("unknown");
+    expect(packageCapability({ refresh_package_cache: "false", executor_binary: "available", executor_path_unit: "available", executor_service_unit: "available", helper_allowlist: "available", helper_refresh_package_cache: "true" }, "refresh_package_cache")).toBe("allowlist");
+    expect(packageCapability({ refresh_package_cache: "true", executor_binary: "available", executor_path_unit: "available", executor_service_unit: "available", helper_allowlist: "available", helper_refresh_package_cache: "true" }, "refresh_package_cache")).toBe("available");
   });
 });

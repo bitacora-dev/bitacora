@@ -29,6 +29,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/bitacora-dev/bitacora/internal/agentactions"
 	"github.com/bitacora-dev/bitacora/internal/collector"
 	"github.com/bitacora-dev/bitacora/internal/schema"
 )
@@ -44,17 +45,18 @@ const (
 
 // Collector emits an Inventory of kind package_update (ADR-0017).
 type Collector struct {
-	dpkgStatus        string
-	aptListsDir       string
-	aptSourcesList    string
-	aptSourcesDir     string
-	spoolDir          string
-	unraidPluginsDir  string
-	dockerMetadataURL string
-	httpClient        *http.Client
-	registry          *registryClient
-	hostID            string
-	actions           ActionAvailability
+	dpkgStatus          string
+	aptListsDir         string
+	aptSourcesList      string
+	aptSourcesDir       string
+	spoolDir            string
+	unraidPluginsDir    string
+	dockerMetadataURL   string
+	httpClient          *http.Client
+	registry            *registryClient
+	hostID              string
+	actions             ActionAvailability
+	actionConfigUnknown bool
 }
 
 // ActionAvailability is local configuration reported only so the UI can omit
@@ -89,6 +91,7 @@ func (c *Collector) Requires() []collector.Capability { return nil }
 // silently skipped, same degraded-mode design as
 // internal/collector/docker's own container-name lookups.
 func (c *Collector) Init(ctx context.Context, cfg collector.Config, host *collector.HostInfo) error {
+	c.actionConfigUnknown, _ = cfg["action_config_unknown"].(bool)
 	c.dpkgStatus = configuredPath(cfg, "dpkg_status", defaultDpkgStatus)
 	c.aptListsDir = configuredPath(cfg, "apt_lists_dir", defaultAptListsDir)
 	c.aptSourcesList = configuredPath(cfg, "apt_sources_list", defaultAptSourcesList)
@@ -129,13 +132,26 @@ func (c *Collector) Collect(ctx context.Context, sink collector.Sink) error {
 	items = append(items, dnfItems(c.spoolDir)...)
 	items = append(items, unraidItems(ctx, c.unraidPluginsDir, c.httpClient)...)
 	items = append(items, dockerItems(ctx, c.dockerMetadataURL, c.registry)...)
-	if c.actions.RefreshPackageCache || c.actions.ApplyPendingPackageUpdates || c.actions.PackageCacheMaxAgeSeconds > 0 {
-		items = append(items, schema.InventoryItem{ID: "package-actions", Name: "package-actions", Attrs: schema.Labels{
-			"refresh_package_cache":         strconv.FormatBool(c.actions.RefreshPackageCache),
-			"apply_pending_package_updates": strconv.FormatBool(c.actions.ApplyPendingPackageUpdates),
-			"package_cache_max_age_seconds": strconv.Itoa(c.actions.PackageCacheMaxAgeSeconds),
-		}})
+	executor := agentactions.DetectExecutor()
+	helperState, helper := agentactions.HelperAllowlist("/etc/bitacora/actions.json")
+	allowlist := "available"
+	if c.actionConfigUnknown {
+		allowlist = "unknown"
+	} else if !c.actions.RefreshPackageCache && !c.actions.ApplyPendingPackageUpdates {
+		allowlist = "unavailable"
 	}
+	items = append(items, schema.InventoryItem{ID: "package-actions", Name: "package-actions", Attrs: schema.Labels{
+		"refresh_package_cache":                strconv.FormatBool(c.actions.RefreshPackageCache),
+		"apply_pending_package_updates":        strconv.FormatBool(c.actions.ApplyPendingPackageUpdates),
+		"package_cache_max_age_seconds":        strconv.Itoa(c.actions.PackageCacheMaxAgeSeconds),
+		"allowlist":                            allowlist,
+		"executor_binary":                      executor.Binary,
+		"executor_path_unit":                   executor.PathUnit,
+		"executor_service_unit":                executor.ServiceUnit,
+		"helper_allowlist":                     helperState,
+		"helper_refresh_package_cache":         strconv.FormatBool(helper.RefreshPackageCache),
+		"helper_apply_pending_package_updates": strconv.FormatBool(helper.ApplyPendingPackageUpdates),
+	}})
 
 	sink.Inventory(schema.Inventory{
 		HostID:     c.hostID,

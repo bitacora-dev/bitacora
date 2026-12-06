@@ -35,7 +35,7 @@ func (s *PostgresStore) CreateJob(ctx context.Context, job schema.Job) error {
 	if err := job.Validate(); err != nil {
 		return fmt.Errorf("invalid job: %w", err)
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO jobs (id,job_name,host_id,started_at,status,schema) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(id) DO NOTHING`, job.ID, job.JobName, job.HostID, job.StartedAt.UnixMilli(), string(job.Status), job.Schema)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO jobs (id,job_name,host_id,started_at,status,schema,trigger) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO UPDATE SET started_at=excluded.started_at,trigger=excluded.trigger,stats_json=jsonb_build_object('picked_up_at_ms',jobs.started_at) WHERE jobs.host_id=excluded.host_id AND jobs.job_name=excluded.job_name AND jobs.status='running' AND jobs.trigger='package-order-picked' AND excluded.trigger='systemd-path' AND jobs.job_name IN ('refresh-package-cache','apply-pending-package-updates')`, job.ID, job.JobName, job.HostID, job.StartedAt.UnixMilli(), string(job.Status), job.Schema, job.Trigger)
 	return err
 }
 

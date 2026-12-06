@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { confirmAction, fetchJob, issueActionToken, type ActionToken, type Inventory, type InventoryItem, type JobOutputLine, type PackageOperation } from "../api";
+import { confirmAction, fetchJob, fetchPackageOrderStatus, issueActionToken, type ActionToken, type Inventory, type InventoryItem, type JobOutputLine, type PackageOperation } from "../api";
 import { useTranslation, type Dictionary } from "../i18n";
 import { packageVersions } from "../overview";
 import { ageSeconds, formatAge } from "../relativeTime";
@@ -15,7 +15,12 @@ const DEFAULT_MAX_CACHE_AGE_SECONDS = 24 * 60 * 60;
 const PACKAGE_INVENTORY_INTERVAL_SECONDS = 6 * 60 * 60;
 export const INVENTORY_STALE_AFTER_SECONDS = PACKAGE_INVENTORY_INTERVAL_SECONDS * 1.5;
 
-type Phase = "idle" | "confirming" | "pending" | "running" | "failed" | "refreshed" | "refresh_still_stale" | "complete";
+type Phase = "idle" | "confirming" | "pending" | "expired" | "picked" | "stalled" | "running" | "awaiting_inventory" | "failed" | "refreshed" | "refresh_still_stale" | "complete";
+
+export function pickedPhase(expiresAt: string, now = Date.now()): "picked" | "stalled" {
+  const deadline = Date.parse(expiresAt);
+  return Number.isFinite(deadline) && now >= deadline ? "stalled" : "picked";
+}
 
 interface Props {
   hostID: string;
@@ -54,7 +59,7 @@ export function inventoryIsStale(reportedAt: string | undefined | null, now = Da
 // remain available; never silently strand the operator in a success notice.
 export function phaseAfterSuccessfulCacheRefresh(inventory: Inventory | null, maxAge: number): Phase {
   const age = cacheAge(inventory);
-  return age !== null && age > maxAge ? "refresh_still_stale" : "refreshed";
+  return age === null || age > maxAge ? "refresh_still_stale" : "refreshed";
 }
 
 // Every output line names the job it belongs to. A poll issued before the
@@ -119,10 +124,20 @@ function PackageItemList({ items, t }: { items: InventoryItem[]; t: Dictionary }
   })}</ul>;
 }
 
+export function packageCapability(attrs: Record<string, string>, operation: "refresh_package_cache" | "apply_pending_package_updates"): "available" | "unknown" | "executor" | "unit" | "service" | "allowlist" {
+  if (attrs.executor_binary === "unavailable") return "executor";
+  if (attrs.executor_path_unit === "unavailable") return "unit";
+  if (attrs.executor_service_unit === "unavailable") return "service";
+  if (attrs.helper_allowlist === "unavailable") return "allowlist";
+  if (attrs.allowlist === "unknown" || attrs.helper_allowlist !== "available" || !attrs[operation] || !attrs[`helper_${operation}`] || attrs.executor_binary !== "available" || attrs.executor_path_unit !== "available" || attrs.executor_service_unit !== "available") return "unknown";
+  if (attrs[operation] !== "true" || attrs[`helper_${operation}`] !== "true") return "allowlist";
+  return "available";
+}
+
 export function packageActionVisibility(canRefresh: boolean, canApply: boolean, stale: boolean, phase: Phase) {
   return {
-    showApply: canApply && !stale && (phase === "idle" || phase === "refreshed"),
-    showRefresh: canRefresh && stale && (phase === "idle" || phase === "refresh_still_stale"),
+    showApply: canApply && !stale && (phase === "idle" || phase === "refreshed" || phase === "expired" || phase === "failed"),
+    showRefresh: canRefresh && stale && (phase === "idle" || phase === "refresh_still_stale" || phase === "expired" || phase === "failed"),
   };
 }
 
@@ -132,33 +147,53 @@ export default function PackageUpdatePanel({ hostID, inventory, secondFactorAvai
   const [operation, setOperation] = useState<PackageOperation | null>(null);
   const [issued, setIssued] = useState<ActionToken | null>(null);
   const [lines, setLines] = useState<JobOutputLine[]>([]);
+  const [times, setTimes] = useState<{ queued?: string; picked?: string; running?: string; finished?: string }>({});
+  const [refreshFinishedAt, setRefreshFinishedAt] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const afterRef = useRef(0);
   const metadata = actionMetadata(inventory);
   const age = cacheAge(inventory);
   const maxAge = Number(metadata.package_cache_max_age_seconds) || DEFAULT_MAX_CACHE_AGE_SECONDS;
-  const stale = age !== null && age > maxAge;
-  const canRefresh = metadata.refresh_package_cache === "true" && secondFactorAvailable;
-  const canApply = metadata.apply_pending_package_updates === "true" && secondFactorAvailable;
+  const stale = age === null || age > maxAge;
+  const capability = packageCapability(metadata, stale ? "refresh_package_cache" : "apply_pending_package_updates");
+  const canRefresh = packageCapability(metadata, "refresh_package_cache") === "available" && secondFactorAvailable;
+  const canApply = packageCapability(metadata, "apply_pending_package_updates") === "available" && secondFactorAvailable;
   const { pending: packageItems, notAutomatic } = useMemo(() => splitPackageItems(inventory?.items.filter((item) => item.id !== "package-actions") ?? []), [inventory]);
 
   useEffect(() => {
-    if (!issued || (phase !== "pending" && phase !== "running")) return;
+    if (!issued || (phase !== "pending" && phase !== "picked" && phase !== "stalled" && phase !== "running")) return;
     let cancelled = false;
     const poll = async () => {
       try {
-        const result = await fetchJob(hostID, issued.request_id, afterRef.current);
+        const status = await fetchPackageOrderStatus(hostID, issued.request_id);
+        if (cancelled) return;
+        setTimes((previous) => ({...previous, queued: status.created_at, picked: status.picked_at ?? previous.picked}));
+        if (status.state === "expired") { setPhase("expired"); return; }
+        let result;
+        try {
+          result = await fetchJob(hostID, issued.request_id, afterRef.current);
+        } catch {
+          if (!cancelled && status.state === "picked") setPhase(pickedPhase(status.expires_at));
+          return;
+        }
         if (cancelled) return;
         afterRef.current = result.next_after;
         setLines((previous) => [...previous, ...linesForJob(issued.request_id, result.lines)]);
+        const job = result.job;
+        const pickedMillis = Number(job.stats?.picked_up_at_ms);
+        setTimes((previous) => ({ ...previous,
+          picked: previous.picked ?? (job.trigger === "package-order-picked" ? job.started_at : Number.isFinite(pickedMillis) && pickedMillis > 0 ? new Date(pickedMillis).toISOString() : undefined),
+          running: job.trigger === "package-order-picked" || job.trigger === "package-action-rejected" ? previous.running : job.started_at,
+          finished: result.complete ? job.finished_at : previous.finished,
+        }));
         if (!result.complete) {
-          setPhase("running");
+          setPhase(job.trigger === "package-order-picked" ? pickedPhase(status.expires_at) : "running");
           return;
         }
         if (result.job.status === "success") {
           if (operation === "REFRESH_PACKAGE_CACHE") {
-            const refreshedInventory = await onRefreshInventory();
-            if (!cancelled) setPhase(phaseAfterSuccessfulCacheRefresh(refreshedInventory, maxAge));
+            setRefreshFinishedAt(result.job.finished_at);
+            setPhase("awaiting_inventory");
           } else if (!cancelled) {
             setPhase("complete");
           }
@@ -169,7 +204,8 @@ export default function PackageUpdatePanel({ hostID, inventory, secondFactorAvai
       } catch (err) {
         // A confirmed order has no Job until the disconnected host collects it.
         // This is an honest pending state, not an animation or inferred start.
-        if (!cancelled) setPhase("pending");
+        // The order-status endpoint, not a missing or delayed Job, decides
+        // whether it is queued, picked up, or expired.
       }
     };
     poll();
@@ -177,8 +213,25 @@ export default function PackageUpdatePanel({ hostID, inventory, secondFactorAvai
     return () => { cancelled = true; window.clearInterval(id); };
   }, [hostID, issued, maxAge, operation, onRefreshInventory, phase, t.packageActionFailed]);
 
+  useEffect(() => {
+    if (phase !== "awaiting_inventory" || !refreshFinishedAt) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const next = await onRefreshInventory();
+        if (!cancelled && next && Date.parse(next.reported_at) >= Date.parse(refreshFinishedAt)) {
+          setPhase(phaseAfterSuccessfulCacheRefresh(next, maxAge));
+        }
+      } catch { /* Retry inventory reads while the host reports the new plan. */ }
+    };
+    void poll();
+    const id = window.setInterval(poll, POLL_INTERVAL_MS);
+    return () => { cancelled = true; window.clearInterval(id); };
+  }, [phase, refreshFinishedAt, onRefreshInventory, maxAge]);
+
   const begin = async (next: PackageOperation) => {
     setError(null);
+    setTimes({});
     setLines([]);
     afterRef.current = 0;
     try {
@@ -195,6 +248,7 @@ export default function PackageUpdatePanel({ hostID, inventory, secondFactorAvai
     if (!operation || !issued) return;
     try {
       await confirmAction(hostID, operation, issued);
+      setTimes({queued: new Date().toISOString()});
       setPhase("pending");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -226,6 +280,8 @@ export default function PackageUpdatePanel({ hostID, inventory, secondFactorAvai
       )}
       {notAutomatic.length > 0 && <section className="package-not-automatic" aria-labelledby="package-not-automatic-heading"><h3 id="package-not-automatic-heading">{t.updatesNotAutomaticHeading}</h3><PackageItemList items={notAutomatic} t={t} /></section>}
       {age !== null && <p className={stale ? "cache-age cache-age--stale" : "cache-age"}>{t.cacheAge(new Intl.NumberFormat(intlTag, { maximumFractionDigits: 1 }).format(age / 86400), stale)}</p>}
+      {stale && <p>{t.packageRefreshFirst}</p>}
+      {capability !== "available" && <p>{t.packageCapability[capability]} <a href="https://github.com/bitacora-dev/bitacora/blob/development/packaging/README.md">{t.packageSetupDocs}</a></p>}
       {/* One control for the whole pending plan, and deliberately no
           per-package button. ADR-0022 authorises exactly two named operations
           and states that the order "no acepta argumentos, rutas, nombres de
@@ -239,7 +295,10 @@ export default function PackageUpdatePanel({ hostID, inventory, secondFactorAvai
       </div>
       {showApply && <p className="package-plan-note">{t.updatesWholePlanNote}</p>}
       {phase === "confirming" && operation && <section className="action-confirmation" aria-labelledby="action-confirmation-heading"><h3 id="action-confirmation-heading">{t.actionConfirmHeading}</h3><dl><div><dt>{t.actionHost}</dt><dd>{hostID}</dd></div><div><dt>{t.actionOperation}</dt><dd>{t.packageOperation(operation)}</dd></div><div><dt>{t.actionReason}</dt><dd>{stale ? t.actionReasonStaleCache : t.actionReasonApply}</dd></div><div><dt>{t.actionSnapshot}</dt><dd>{t.actionSnapshotCount(packageItems.length)}</dd></div><div><dt>{t.actionConsequences}</dt><dd>{operation === "REFRESH_PACKAGE_CACHE" ? t.refreshConsequences : t.applyConsequences}</dd></div></dl><div className="action-confirmation-controls"><button type="button" className="link-button" onClick={() => setPhase("idle")}>{t.actionCancel}</button><button type="button" className="primary-button package-action-button" onClick={confirm}>{t.actionConfirm}</button></div></section>}
-      {(phase === "pending" || phase === "running") && <section className="action-progress" aria-live="polite"><strong>{phase === "pending" ? t.actionPending : t.actionRunning}</strong><p>{phase === "pending" ? t.actionPendingBody : t.actionRunningBody}</p>{lines.length > 0 && <pre>{lines.map((line) => line.message).join("\n")}</pre>}</section>}
+      {(phase === "pending" || phase === "picked" || phase === "stalled" || phase === "running") && <section className="action-progress" aria-live="polite"><strong>{phase === "pending" ? t.actionPending : phase === "stalled" ? t.actionStalled : phase === "picked" ? t.actionPicked : t.actionRunning}</strong><p>{phase === "pending" ? t.actionPendingBody : phase === "stalled" ? t.actionStalledBody : phase === "picked" ? t.actionPickedBody : t.actionRunningBody}</p>{lines.length > 0 && <pre>{lines.map((line) => line.message).join("\n")}</pre>}</section>}
+      {Object.keys(times).length > 0 && <dl className="action-timeline">{(["queued", "picked", "running", "finished"] as const).map((state) => times[state] && <div key={state}><dt>{t.packageTimeline[state]}</dt><dd><time dateTime={times[state]}>{new Date(times[state]!).toLocaleString(intlTag)}</time></dd></div>)}</dl>}
+      {phase === "expired" && <p className="action-notice">{t.packageOrderExpired}</p>}
+      {phase === "awaiting_inventory" && <p className="action-notice">{t.packageWaitingInventory}</p>}
       {phase === "refreshed" && <p className="action-notice">{t.refreshCompletedReviewPlan}</p>}
       {phase === "refresh_still_stale" && <section className="action-notice" aria-live="polite">{t.refreshCompletedStillStale}</section>}
       {phase === "complete" && <p className="action-notice">{t.packageActionComplete}</p>}

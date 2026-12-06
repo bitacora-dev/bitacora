@@ -6,12 +6,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -121,6 +124,7 @@ func main() {
 	// whatever the operator had deployed.
 	regs, disabled := reg.Resolve(ctx, collector.Config{
 		"docker_socket_proxy_url":    cfg.dockerProxyURL,
+		"action_config_unknown":      actionConfigErr != nil,
 		scheduledjobs.ConfigKey:      cfg.scheduledJobsFile,
 		jobspool.ConfigKey:           cfg.jobSpoolDir,
 		systemdunits.CursorConfigKey: cfg.systemdCursorFile,
@@ -136,21 +140,93 @@ func main() {
 	consumePstoreAtStartup(sink, pstore.DefaultRoot, hostID, time.Now(), pstore.Consume, logger.Printf)
 	if cfg.hubURL != "" {
 		client := &transport.Client{BaseURL: cfg.hubURL, Token: cfg.token}
+		var intentMu sync.Mutex
+		processIntent := func(request packageexecutor.Request) {
+			claimCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			err := client.ClaimPackageOrder(claimCtx, request.ID)
+			cancel()
+			if err != nil {
+				if errors.Is(err, transport.ErrPackageClaimRejected) {
+					_ = os.Remove(filepath.Join(packageexecutor.DefaultRequestDir, request.ID+".intent"))
+				}
+				logger.Printf("claiming package operation: %v", err)
+				return
+			}
+			allowed := (request.Operation == packageexecutor.RefreshPackageCache && allowlist.RefreshPackageCache) || (request.Operation == packageexecutor.ApplyPendingPackageUpdates && allowlist.ApplyPendingPackageUpdates)
+			if !allowed || request.ExpiresAtMs <= time.Now().UnixMilli() {
+				now := time.Now().UTC()
+				if err := sink.AppendJob(schema.Job{ID: request.ID, JobName: string(request.Operation), HostID: hostID, StartedAt: now, FinishedAt: now, Status: schema.JobFailed, ExitCode: 1, Trigger: "systemd-path", Schema: schema.CurrentSchemaVersion}); err != nil {
+					logger.Printf("recording rejected package operation: %v", err)
+					return
+				}
+				_ = os.Remove(filepath.Join(packageexecutor.DefaultRequestDir, request.ID+".intent"))
+				return
+			}
+			if err := packageexecutor.PromoteIntent(packageexecutor.DefaultRequestDir, request.ID); err != nil {
+				logger.Printf("queueing package operation: %v", err)
+				return
+			}
+			sink.Job(schema.Job{ID: request.ID, JobName: string(request.Operation), HostID: hostID, StartedAt: time.Now().UTC(), Status: schema.JobRunning, Trigger: "package-order-picked", Schema: schema.CurrentSchemaVersion})
+		}
 		client.OnResponse = func(response *bitacorapb.IngestResponse) {
-			if order := response.GetPendingPackageOperation(); order != nil {
-				if actions.Handle(order) != agentactions.DecisionAccepted {
+			order := response.GetPendingPackageOperation()
+			if order == nil || actions.Handle(order) != agentactions.DecisionAccepted {
+				return
+			}
+			request, ok := packageActionRequest(order, hostID)
+			if !ok {
+				return
+			}
+			intentMu.Lock()
+			defer intentMu.Unlock()
+			if err := packageexecutor.StageIntent(packageexecutor.DefaultRequestDir, request); err != nil {
+				logger.Printf("staging package intent: %v", err)
+				return
+			}
+			processIntent(request)
+		}
+		go func() {
+			ticker := time.NewTicker(agentactions.MaxPendingPollInterval)
+			defer ticker.Stop()
+			recoverIntents := func() {
+				intentMu.Lock()
+				defer intentMu.Unlock()
+				entries, err := os.ReadDir(packageexecutor.DefaultRequestDir)
+				if err != nil {
 					return
 				}
-				request, ok := packageActionRequest(order, hostID)
-				if !ok {
-					logger.Printf("rejected unsupported package operation after validation")
-					return
+				for _, entry := range entries {
+					if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".claimed") {
+						continue
+					}
+					marker := filepath.Join(packageexecutor.DefaultRequestDir, entry.Name())
+					request, err := packageexecutor.ReadIntent(marker)
+					if err == nil && entry.Name() == request.ID+".claimed" && request.ExpiresAtMs <= time.Now().UnixMilli() {
+						_ = os.Remove(marker)
+					}
 				}
-				if err := queuePackageAction(packageexecutor.DefaultRequestDir, request, sink, time.Now().UTC()); err != nil {
-					logger.Printf("queueing package operation %s: %v", request.Operation, err)
+				for _, entry := range entries {
+					if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".intent") {
+						continue
+					}
+					request, err := packageexecutor.ReadIntent(filepath.Join(packageexecutor.DefaultRequestDir, entry.Name()))
+					if err != nil || request.HostID != hostID || entry.Name() != request.ID+".intent" {
+						continue
+					}
+					processIntent(request)
 				}
 			}
-		}
+			recoverIntents()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					recoverIntents()
+				}
+			}
+		}()
+
 		flushOptions := agentbuffer.FlushOptions{
 			PollInterval: actions.PollInterval,
 		}
@@ -372,7 +448,7 @@ func packageActionRequest(order *bitacorapb.PendingPackageOperation, hostID stri
 	default:
 		return packageexecutor.Request{}, false
 	}
-	return packageexecutor.Request{ID: order.GetRequestId(), Operation: operation, HostID: hostID}, true
+	return packageexecutor.Request{ID: order.GetRequestId(), Operation: operation, HostID: hostID, ExpiresAtMs: order.GetExpiresAtMs()}, true
 }
 
 type config struct {

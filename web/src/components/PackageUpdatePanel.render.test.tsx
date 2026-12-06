@@ -5,6 +5,8 @@ import { LocaleProvider } from "../i18n";
 import PackageUpdatePanel from "./PackageUpdatePanel";
 import { es } from "../i18n/locales/es";
 
+const available = { executor_binary: "available", executor_path_unit: "available", executor_service_unit: "available", helper_allowlist: "available", helper_refresh_package_cache: "true", helper_apply_pending_package_updates: "true" };
+
 const inventory = (items: Inventory["items"]): Inventory => ({
   host_id: "host-a",
   kind: "package_update",
@@ -41,7 +43,7 @@ describe("PackageUpdatePanel", () => {
     // has no path from this screen to the agent, so a per-row "update" button
     // could only ever apply everything while pretending to be specific.
     const html = render(inventory([
-      { id: "package-actions", name: "package-actions", attrs: { apply_pending_package_updates: "true", refresh_package_cache: "true", cache_age_seconds: "600" } },
+      { id: "package-actions", name: "package-actions", attrs: { ...available, apply_pending_package_updates: "true", refresh_package_cache: "true", cache_age_seconds: "600" } },
       { id: "curl", name: "curl", attrs: { installed_version: "8.5.0", candidate_version: "8.6.0" } },
       { id: "nginx", name: "nginx", attrs: { installed_version: "1.26", candidate_version: "1.27" } },
     ]));
@@ -61,13 +63,27 @@ describe("PackageUpdatePanel", () => {
     // describes a control that is not on screen here, so printing it made
     // the panel explain a button the operator could not press.
     const html = render(inventory([
-      { id: "package-actions", name: "package-actions", attrs: { apply_pending_package_updates: "true", refresh_package_cache: "true", cache_age_seconds: "9999999", package_cache_max_age_seconds: "86400" } },
+      { id: "package-actions", name: "package-actions", attrs: { ...available, apply_pending_package_updates: "true", refresh_package_cache: "true", cache_age_seconds: "9999999", package_cache_max_age_seconds: "86400" } },
       { id: "curl", name: "curl", attrs: { installed_version: "8.5.0", candidate_version: "8.6.0" } },
     ]));
 
     expect(html).toContain(es.refreshPackageCache);
     expect(html).not.toContain(es.applyPackageUpdates);
     expect(html).not.toContain(es.updatesWholePlanNote);
+  });
+
+  it("explains a missing executor without offering an action", () => {
+    const html = render(inventory([{ id: "package-actions", name: "package-actions", attrs: { ...available, executor_binary: "unavailable", refresh_package_cache: "true", cache_age_seconds: "999999" } }]));
+    expect(html).toContain(es.packageCapability.executor);
+    expect(html).not.toContain(es.refreshPackageCache);
+    expect(html).not.toContain(es.applyPackageUpdates);
+  });
+
+  it("explains a missing service without offering an action", () => {
+    const html = render(inventory([{ id: "package-actions", name: "package-actions", attrs: { ...available, executor_service_unit: "unavailable", refresh_package_cache: "true", cache_age_seconds: "999999" } }]));
+    expect(html).toContain(es.packageCapability.service);
+    expect(html).not.toContain(es.refreshPackageCache);
+    expect(html).not.toContain(es.applyPackageUpdates);
   });
 
   it("keeps a backports candidate out of the pending list and its count", () => {

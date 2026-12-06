@@ -19,6 +19,17 @@ import (
 // independent of browser sessions, device tokens and ingest credentials.
 const DefaultTokenTTL = 2 * time.Minute
 
+// DefaultOrderPickupTTL allows several normal agent polls while bounding how
+// long an offline host can receive a human-confirmed operation.
+const DefaultOrderPickupTTL = 2 * time.Minute
+
+type OrderStatus struct {
+	State     string     `json:"state"`
+	CreatedAt time.Time  `json:"created_at"`
+	ExpiresAt time.Time  `json:"expires_at"`
+	PickedAt  *time.Time `json:"picked_at,omitempty"`
+}
+
 var (
 	ErrInvalidToken = errors.New("invalid action token")
 	ErrTokenUsed    = errors.New("action token already used")
@@ -204,7 +215,7 @@ func (s *Store) Confirm(ctx context.Context, input ConfirmInput) error {
 	}
 	if err := s.backend.QueuePendingOrder(ctx, PendingOrder{
 		RequestID: input.RequestID, HostID: input.HostID, Operation: input.Operation,
-		ExpiresAt: matched.ExpiresAt, CreatedAt: now,
+		ExpiresAt: now.Add(DefaultOrderPickupTTL), CreatedAt: now,
 	}); err != nil {
 		failure := audit
 		failure.ID = randomAuditID()
@@ -222,6 +233,26 @@ func (s *Store) Confirm(ctx context.Context, input ConfirmInput) error {
 // closed operation contract; no arbitrary command reaches the agent.
 func (s *Store) NextPendingOrder(ctx context.Context, hostID string) *bitacorapb.PendingPackageOperation {
 	return s.backend.NextPendingOrder(ctx, hostID, s.now().UTC())
+}
+
+func (s *Store) ClaimPendingOrder(ctx context.Context, hostID, requestID string) (bool, error) {
+	backend, ok := s.backend.(interface {
+		ClaimPendingOrder(context.Context, string, string, time.Time) (bool, error)
+	})
+	if !ok {
+		return false, errors.New("order claiming unavailable")
+	}
+	return backend.ClaimPendingOrder(ctx, hostID, requestID, s.now().UTC())
+}
+
+func (s *Store) PackageOrderStatus(ctx context.Context, hostID, requestID string) (OrderStatus, error) {
+	backend, ok := s.backend.(interface {
+		PackageOrderStatus(context.Context, string, string, time.Time) (OrderStatus, error)
+	})
+	if !ok {
+		return OrderStatus{}, errors.New("order status unavailable")
+	}
+	return backend.PackageOrderStatus(ctx, hostID, requestID, s.now().UTC())
 }
 
 func validateBinding(subject, hostID string, operation bitacorapb.PackageOperation) error {

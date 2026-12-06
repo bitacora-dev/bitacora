@@ -39,6 +39,7 @@ const (
 type Status string
 
 const (
+	StatusRunning Status = "running"
 	StatusSuccess Status = "success"
 	StatusFailed  Status = "failed"
 )
@@ -46,9 +47,10 @@ const (
 // Request is written by the unprivileged agent only after it has validated a
 // signed, human-confirmed order. Its fields are identifiers, never arguments.
 type Request struct {
-	ID        string    `json:"id"`
-	Operation Operation `json:"operation"`
-	HostID    string    `json:"host_id"`
+	ID          string    `json:"id"`
+	Operation   Operation `json:"operation"`
+	HostID      string    `json:"host_id"`
+	ExpiresAtMs int64     `json:"expires_at_ms"`
 }
 
 // Result is consumed by the unprivileged agent to report the terminal job.
@@ -58,6 +60,7 @@ type Result struct {
 	StartedAt  time.Time `json:"started_at"`
 	FinishedAt time.Time `json:"finished_at"`
 	Status     Status    `json:"status"`
+	Executed   bool      `json:"executed"`
 	ExitCode   int       `json:"exit_code"`
 	Output     string    `json:"output"`
 }
@@ -110,7 +113,7 @@ type Runner func(context.Context, Operation) (output []byte, exitCode int, err e
 // Enqueue atomically writes a request for the systemd path unit. It rejects
 // unsafe IDs so no untrusted value becomes a pathname.
 func Enqueue(dir string, request Request) error {
-	if !validID(request.ID) || !validOperation(request.Operation) || request.HostID == "" {
+	if !validID(request.ID) || !validOperation(request.Operation) || request.HostID == "" || request.ExpiresAtMs <= 0 {
 		return fmt.Errorf("package action: invalid request")
 	}
 	data, err := json.Marshal(request)
@@ -209,6 +212,9 @@ func sweepAcknowledged(requestDir, resultDir string) (int, error) {
 		if entry.IsDir() || id == entry.Name() || !validID(id) {
 			continue
 		}
+		if err := os.Remove(filepath.Join(resultDir, id+".running")); err != nil && !os.IsNotExist(err) {
+			return swept, err
+		}
 		if err := os.Remove(filepath.Join(resultDir, id+".json")); err != nil && !os.IsNotExist(err) {
 			return swept, fmt.Errorf("package action: removing acknowledged result: %w", err)
 		}
@@ -246,6 +252,10 @@ func processOne(ctx context.Context, path string, cfg Config, run Runner) Result
 		return Result{Request: Request{ID: strings.TrimSuffix(filepath.Base(path), ".json.processing")}, StartedAt: started, FinishedAt: cfg.Now().UTC(), Status: StatusFailed, ExitCode: 1, Output: err.Error()}
 	}
 	result := Result{Request: request, StartedAt: started}
+	if request.ExpiresAtMs <= cfg.Now().UnixMilli() {
+		result.Status, result.ExitCode, result.Output, result.FinishedAt = StatusFailed, 1, "package operation expired before execution", cfg.Now().UTC()
+		return result
+	}
 	if !cfg.Allowlist.Allows(request.Operation) {
 		result.Status, result.ExitCode, result.Output = StatusFailed, 1, "package operation is not enabled in the local helper allowlist"
 		result.FinishedAt = cfg.Now().UTC()
@@ -265,6 +275,21 @@ func processOne(ctx context.Context, path string, cfg Config, run Runner) Result
 		result.FinishedAt = cfg.Now().UTC()
 		return result
 	}
+	running := result
+	running.Status = StatusRunning
+	data, err := json.Marshal(running)
+	if err == nil {
+		var info os.FileInfo
+		info, err = os.Stat(cfg.ResultDir)
+		if err == nil {
+			err = writeAtomic(filepath.Join(cfg.ResultDir, request.ID+".running"), data, 0640, fileGID(info))
+		}
+	}
+	if err != nil {
+		result.Status, result.ExitCode, result.Output, result.FinishedAt = StatusFailed, 1, "could not publish operation start: "+err.Error(), cfg.Now().UTC()
+		return result
+	}
+	result.Executed = true
 	runCtx, cancel := ctx, context.CancelFunc(func() {})
 	if budget > 0 {
 		runCtx, cancel = context.WithTimeout(ctx, budget)
@@ -344,7 +369,7 @@ func readRequest(path string) (Request, error) {
 	if err := decoder.Decode(&request); err != nil {
 		return Request{}, fmt.Errorf("package action: decoding request: %w", err)
 	}
-	if !validID(request.ID) || !validOperation(request.Operation) || request.HostID == "" {
+	if !validID(request.ID) || !validOperation(request.Operation) || request.HostID == "" || request.ExpiresAtMs <= 0 {
 		return Request{}, fmt.Errorf("package action: invalid request")
 	}
 	return request, nil
@@ -441,4 +466,37 @@ func fileGID(info os.FileInfo) int {
 		return int(stat.Gid)
 	}
 	return -1
+}
+
+// StageIntent persists a received order without triggering systemd. The agent
+// promotes it only after the hub records its claim.
+func StageIntent(dir string, request Request) error {
+	if !validID(request.ID) || !validOperation(request.Operation) || request.HostID == "" || request.ExpiresAtMs <= 0 {
+		return fmt.Errorf("package action: invalid intent")
+	}
+	if _, err := os.Stat(filepath.Join(dir, request.ID+".claimed")); err == nil {
+		return fmt.Errorf("package action: intent already promoted")
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	data, err := json.Marshal(request)
+	if err != nil {
+		return err
+	}
+	return writeAtomic(filepath.Join(dir, request.ID+".intent"), data, 0640, -1)
+}
+func ReadIntent(path string) (Request, error) { return readRequest(path) }
+func PromoteIntent(dir, id string) error {
+	if !validID(id) {
+		return fmt.Errorf("package action: invalid intent ID")
+	}
+	intent := filepath.Join(dir, id+".intent")
+	data, err := os.ReadFile(intent)
+	if err != nil {
+		return err
+	}
+	if err := writeAtomic(filepath.Join(dir, id+".claimed"), data, 0640, -1); err != nil {
+		return err
+	}
+	return os.Rename(intent, filepath.Join(dir, id+".json"))
 }

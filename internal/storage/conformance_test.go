@@ -161,6 +161,53 @@ func runConformanceTests(t *testing.T, newStore func(t *testing.T) Relational) {
 		}
 	})
 
+	t.Run("PackagePickupTransitionsToRunning", func(t *testing.T) {
+		s := newStore(t)
+		ctx := context.Background()
+		now := time.Now().UTC().Truncate(time.Millisecond)
+		picked := sampleRunningJob("package-picked", now, "host-a")
+		picked.JobName = "refresh-package-cache"
+		picked.Trigger = "package-order-picked"
+		if err := s.InsertJob(ctx, picked); err != nil {
+			t.Fatal(err)
+		}
+		got, ok, err := s.GetJob(ctx, "host-a", picked.ID)
+		if err != nil || !ok || got.Trigger != "package-order-picked" {
+			t.Fatalf("picked=%+v %v %v", got, ok, err)
+		}
+		running := picked
+		running.Trigger = "systemd-path"
+		running.StartedAt = now.Add(time.Second)
+		if err := s.InsertJob(ctx, running); err != nil {
+			t.Fatal(err)
+		}
+		got, ok, err = s.GetJob(ctx, "host-a", picked.ID)
+		if err != nil || !ok || got.Trigger != "systemd-path" || !got.StartedAt.Equal(running.StartedAt) {
+			t.Fatalf("running=%+v %v %v", got, ok, err)
+		}
+	})
+	t.Run("PackageResultFinishesRunningJob", func(t *testing.T) {
+		s := newStore(t)
+		ctx := context.Background()
+		started := time.Date(2026, 9, 19, 3, 0, 0, 0, time.UTC)
+		running := sampleRunningJob("package-live", started, "host-a")
+		running.JobName = "refresh-package-cache"
+		running.Trigger = "systemd-path"
+		if err := s.InsertJob(ctx, running); err != nil {
+			t.Fatal(err)
+		}
+		finished := running
+		finished.Status = schema.JobSuccess
+		finished.FinishedAt = started.Add(time.Minute)
+		finished.DurationSecond = 60
+		if err := s.InsertJob(ctx, finished); err != nil {
+			t.Fatal(err)
+		}
+		got, ok, err := s.GetJob(ctx, "host-a", running.ID)
+		if err != nil || !ok || got.Status != schema.JobSuccess {
+			t.Fatalf("job=%+v ok=%v err=%v", got, ok, err)
+		}
+	})
 	t.Run("InsertAndListEvents", func(t *testing.T) {
 		s := newStore(t)
 		ctx := context.Background()

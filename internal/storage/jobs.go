@@ -126,7 +126,7 @@ func (s *SQLiteStore) CreateJob(ctx context.Context, job schema.Job) error {
 		if err != nil {
 			return err
 		}
-		_, err = db.ExecContext(ctx, `INSERT INTO jobs (id,job_name,host_id,started_at,status,schema) VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`, job.ID, job.JobName, job.HostID, job.StartedAt.UnixMilli(), string(job.Status), job.Schema)
+		_, err = db.ExecContext(ctx, `INSERT INTO jobs (id,job_name,host_id,started_at,status,schema,trigger) VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET started_at=excluded.started_at,trigger=excluded.trigger,stats_json=json_object('picked_up_at_ms',jobs.started_at) WHERE jobs.host_id=excluded.host_id AND jobs.job_name=excluded.job_name AND jobs.status='running' AND jobs.trigger='package-order-picked' AND excluded.trigger='systemd-path' AND jobs.job_name IN ('refresh-package-cache','apply-pending-package-updates')`, job.ID, job.JobName, job.HostID, job.StartedAt.UnixMilli(), string(job.Status), job.Schema, job.Trigger)
 		return err
 	})
 }

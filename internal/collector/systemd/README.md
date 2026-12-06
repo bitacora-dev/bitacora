@@ -5,9 +5,17 @@ publishes them without any configuration (ADR-0031).
 
 ## What it publishes
 
-Every 30 seconds, two `Inventory` snapshots with **every** timer and service
-systemd has loaded. The agent does not filter: deciding what is visible by
-default is the hub's job.
+Two `Inventory` snapshots with **every** timer and service systemd has
+loaded. The agent does not filter: deciding what is visible by default is the
+hub's job.
+
+The units are polled every 30 seconds. A snapshot is sent the cycle it
+differs from the last one sent, and otherwise re-sent every 5 minutes (the
+cadence of the other inventory collectors). On a host with 221 services the
+service snapshot is ~88 KB of JSON; sending it unchanged every 30 s made it
+more than half of everything the agent buffered and, while the hub was
+unreachable, doubled the agent's RSS (~22 → ~44 MB) until the buffer's
+segment sealed.
 
 | Kind              | Item ID / Name | Attributes |
 |-------------------|----------------|------------|

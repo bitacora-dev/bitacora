@@ -11,6 +11,7 @@ package systemd
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"sort"
 	"strings"
@@ -43,6 +44,17 @@ const (
 	// The heavier Service interface is never re-read just because of it;
 	// see refreshService.
 	fullRefreshInterval = 5 * time.Minute
+
+	// republishInterval is the longest an unchanged snapshot goes unsent.
+	// A changed one is sent the cycle the change is seen. Measured on a host
+	// with 221 services (ADR-0024): the service snapshot is ~88 KB of JSON,
+	// and resending it every 30 s made it more than half of everything the
+	// agent buffers; while the hub is unreachable the buffer holds those
+	// items in memory until its segment seals, which took the agent from
+	// ~22 MB to ~44 MB RSS. Five minutes is the cadence of the other
+	// inventory collectors (shares, users, scheduledjobs), so the hub
+	// already treats a snapshot that old as current.
+	republishInterval = 5 * time.Minute
 )
 
 // Collector implements collector.Collector for systemd units.
@@ -60,6 +72,16 @@ type Collector struct {
 	units    map[string]*unitState
 	lastFull time.Time
 	cursor   map[string]string
+
+	// published remembers, per kind, what was last handed to the sink and
+	// when, so an unchanged snapshot is not resent every cycle.
+	published map[schema.InventoryKind]publication
+}
+
+// publication is the fingerprint of the last snapshot sent for one kind.
+type publication struct {
+	digest [sha256.Size]byte
+	at     time.Time
 }
 
 // unitState is what is remembered about one unit between cycles.
@@ -154,7 +176,9 @@ func (c *Collector) dropBus() error {
 // GetAll costs about four times a Unit one, ~250 KiB of decoding each).
 //
 // Nothing is published unless the whole cycle completed: the hub replaces a
-// (host, kind) snapshot wholesale, so a partial list would erase units.
+// (host, kind) snapshot wholesale, so a partial list would erase units. A
+// complete snapshot identical to the last one sent is only resent every
+// republishInterval (see publish).
 func (c *Collector) Collect(ctx context.Context, sink collector.Sink) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -243,23 +267,58 @@ func (c *Collector) Collect(ctx context.Context, sink collector.Sink) error {
 		c.lastFull = now
 	}
 
-	reportedAt := now.UTC()
-	sink.Inventory(schema.Inventory{
-		HostID:     c.hostID,
-		Kind:       schema.InventorySystemdTimer,
-		ReportedAt: reportedAt,
-		Schema:     schema.CurrentSchemaVersion,
-		Items:      timerItems(timers, next),
-	})
-	sink.Inventory(schema.Inventory{
-		HostID:     c.hostID,
-		Kind:       schema.InventorySystemdService,
-		ReportedAt: reportedAt,
-		Schema:     schema.CurrentSchemaVersion,
-		Items:      serviceItems(services, next),
-	})
+	c.publish(sink, schema.InventorySystemdTimer, timerItems(timers, next), now)
+	c.publish(sink, schema.InventorySystemdService, serviceItems(services, next), now)
 
 	return c.emitJobs(sink, timers, next)
+}
+
+// publish hands one kind's snapshot to the sink when it differs from the last
+// one sent, or when the last one is republishInterval old.
+func (c *Collector) publish(sink collector.Sink, kind schema.InventoryKind, items []schema.InventoryItem, now time.Time) {
+	digest := itemsDigest(items)
+	if c.published == nil {
+		c.published = map[schema.InventoryKind]publication{}
+	}
+	if last, ok := c.published[kind]; ok && last.digest == digest && now.Sub(last.at) < republishInterval {
+		return
+	}
+	sink.Inventory(schema.Inventory{
+		HostID:     c.hostID,
+		Kind:       kind,
+		ReportedAt: now.UTC(),
+		Schema:     schema.CurrentSchemaVersion,
+		Items:      items,
+	})
+	c.published[kind] = publication{digest: digest, at: now}
+}
+
+// itemsDigest fingerprints a snapshot. Items arrive sorted by unit name;
+// attributes are hashed in key order so map iteration order is irrelevant.
+func itemsDigest(items []schema.InventoryItem) [sha256.Size]byte {
+	h := sha256.New()
+	keys := make([]string, 0, 16)
+	for _, it := range items {
+		h.Write([]byte(it.ID))
+		h.Write([]byte{0})
+		h.Write([]byte(it.Name))
+		h.Write([]byte{0})
+		keys = keys[:0]
+		for k := range it.Attrs {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			h.Write([]byte(k))
+			h.Write([]byte{'='})
+			h.Write([]byte(it.Attrs[k]))
+			h.Write([]byte{0})
+		}
+		h.Write([]byte{1})
+	}
+	var out [sha256.Size]byte
+	copy(out[:], h.Sum(nil))
+	return out
 }
 
 // carry starts this cycle's state for a unit from last cycle's.

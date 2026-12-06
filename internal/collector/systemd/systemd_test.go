@@ -787,3 +787,68 @@ func TestCollect_WatchIsBounded(t *testing.T) {
 		t.Fatalf("service re-read %d times after one firing, want %d", reads, watchCycles)
 	}
 }
+
+func countKind(s *recordingSink, kind schema.InventoryKind) int {
+	n := 0
+	for _, inv := range s.inventories {
+		if inv.Kind == kind {
+			n++
+		}
+	}
+	return n
+}
+
+// An unchanged snapshot is not resent every cycle (ADR-0024: the service
+// snapshot of a real host is tens of KB); a change is sent the cycle it is
+// seen, only for the kind that changed; an unchanged one is resent once
+// republishInterval has passed so the hub never holds a stale reported_at
+// for longer than that.
+func TestCollect_PublishesOnChangeAndPeriodically(t *testing.T) {
+	bus := host()
+	clk := &clock{now: t0.Add(time.Hour)}
+	c := newCollector(t, bus, filepath.Join(t.TempDir(), "c.json"), clk)
+	sink := &recordingSink{}
+	collect(t, c, sink)
+	if countKind(sink, schema.InventorySystemdTimer) != 1 || countKind(sink, schema.InventorySystemdService) != 1 {
+		t.Fatalf("the first cycle publishes both kinds: %d inventories", len(sink.inventories))
+	}
+
+	clk.now = clk.now.Add(30 * time.Second)
+	collect(t, c, sink)
+	if len(sink.inventories) != 2 {
+		t.Fatalf("an unchanged cycle must not resend: %d inventories", len(sink.inventories))
+	}
+
+	bus.setRow("ssh.service", "deactivating", "stop-sigterm")
+	clk.now = clk.now.Add(30 * time.Second)
+	collect(t, c, sink)
+	if countKind(sink, schema.InventorySystemdService) != 2 || countKind(sink, schema.InventorySystemdTimer) != 1 {
+		t.Fatalf("only the changed kind is resent: timers=%d services=%d",
+			countKind(sink, schema.InventorySystemdTimer), countKind(sink, schema.InventorySystemdService))
+	}
+	if got := item(t, mustLast(t, sink, schema.InventorySystemdService), "ssh.service").Attrs["active_state"]; got != "deactivating" {
+		t.Fatalf("resent snapshot carries the change, got %q", got)
+	}
+
+	clk.now = clk.now.Add(republishInterval)
+	collect(t, c, sink)
+	if countKind(sink, schema.InventorySystemdTimer) != 2 || countKind(sink, schema.InventorySystemdService) != 3 {
+		t.Fatalf("both kinds are resent after %s: timers=%d services=%d", republishInterval,
+			countKind(sink, schema.InventorySystemdTimer), countKind(sink, schema.InventorySystemdService))
+	}
+	if last := mustLast(t, sink, schema.InventorySystemdTimer); !last.ReportedAt.Equal(clk.now) {
+		t.Fatalf("a resent snapshot is stamped with the cycle that sent it: %s", last.ReportedAt)
+	}
+}
+
+func TestItemsDigest_IgnoresAttrOrderButNotValues(t *testing.T) {
+	a := []schema.InventoryItem{{ID: "x", Name: "x", Attrs: schema.Labels{"a": "1", "b": "2"}}}
+	b := []schema.InventoryItem{{ID: "x", Name: "x", Attrs: schema.Labels{"b": "2", "a": "1"}}}
+	if itemsDigest(a) != itemsDigest(b) {
+		t.Fatal("the same attributes must give the same digest")
+	}
+	moved := []schema.InventoryItem{{ID: "x", Name: "x", Attrs: schema.Labels{"a": "12", "b": ""}}}
+	if itemsDigest(a) == itemsDigest(moved) {
+		t.Fatal("a value moving between attributes must change the digest")
+	}
+}

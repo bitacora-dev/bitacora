@@ -1,6 +1,6 @@
 # ADR-0031: Descubrimiento automático de unidades systemd
 
-- **Estado:** Propuesto
+- **Estado:** Aceptado
 - **Fecha:** 2026-12-06
 - **Enmienda parcialmente:** ADR-0030 (la declaración manual deja de ser la
   única fuente de la programación; pasa a ser la vía para lo que systemd no

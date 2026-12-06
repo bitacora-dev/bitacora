@@ -5,6 +5,8 @@
 - **Enmienda parcialmente:** ADR-0010 (`next_expected` deja de ser la fuente de
   la programación).
 - **Concreta:** la regla deadman de trabajos de ADR-0009.
+- **Enmendado parcialmente por:** ADR-0031 (los trabajos de systemd se
+  descubren; la declaración queda para lo que systemd no conoce).
 
 ## Contexto
 

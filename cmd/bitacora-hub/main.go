@@ -177,9 +177,10 @@ func newHubWithLocalAuth(dataDir string, localAuth *hubauth.LocalStore, pipeline
 		return nil, fmt.Errorf("opening relational store: %w", err)
 	}
 
-	metricsStore, err := metricstore.Open(
+	metricsStore, err := openMetricStoreWithRetry(
 		filepath.Join(dataDir, "metrics", string(metricstore.ResolutionRaw)),
 		metricstore.DefaultRetention[metricstore.ResolutionRaw],
+		metricStoreLockWait, metricStoreLockRetryInterval, metricstore.Open, log.Printf,
 	)
 	if err != nil {
 		relStore.Close()

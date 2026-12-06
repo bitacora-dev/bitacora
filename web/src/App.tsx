@@ -500,7 +500,7 @@ export default function App() {
   }
 
   return (
-    <main className="dashboard-shell dashboard-shell--tall-portrait">
+    <main className="dashboard-shell">
       <HostBar
         hostID={hostID}
         host={selectedHost}

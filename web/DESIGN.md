@@ -75,7 +75,9 @@ polling updates from visually jumping.
 
 The dashboard uses the full viewport width, but it does not stretch every piece
 of content equally. More horizontal room should increase chart and grid reading
-space while text-heavy blocks keep readable line lengths.
+space while text-heavy blocks keep readable line lengths. Layout breakpoints are
+width-only: viewport height and orientation must not change column counts, panel
+order, or visibility. Extra height reveals more content without stretching charts.
 
 The overview is three stacked structures: a one-line **host bar**, a **band of
 constants**, and **three columns** of panels. On a 1440×900 desktop with data
@@ -91,7 +93,6 @@ fold at 1440×900 has broken it.
 | `<= 760px` | One column. Band at two cells, containers at two, cores at one. | Secondary table columns (the SMART verdict, the job trigger, the job duration) are hidden, and every interactive control is at least `44px` tall. ADR-0014 makes the phone the primary client, so this is a floor, not a preference. A column may only be hidden when the fact it carries reaches the reader another way: the SMART verdict survives in the disk state cell, and the job trigger and duration are repeated inside the row's disclosure. The tunnel peer and endpoint have no such second home, so they stay on screen and wrap instead. Detail folds into disclosures at this width — see "Folding detail below 760px". |
 | `< 560px` | The disks and tunnels tables stack into labelled cards. | A table with no header row has to name each cell: `data-label` carries the heading into the stacked cell. |
 | `>= 1920px` | Wider plots, a four-column container grid, larger band numbers. | Widen plots and data grids; do not turn prose into long horizontal ribbons. |
-| Tall portrait, `900px+` wide and `1500px+` high in portrait orientation (including `1080×1920`) | Columns stack, the band keeps six cells, charts use `clamp(16rem, 18vh, 20rem)`. | Preserve long-form signal reading without forcing narrow landscape charts. |
 
 There is no horizontal scrollbar at any width down to `360px`. This is
 verifiable rather than a matter of opinion: `document.documentElement.scrollWidth`
@@ -150,9 +151,9 @@ Use stable dimensions for fixed-format UI: panel radius is `8px`, panel borders
 are `1px`, and normal dashboard gaps are `1rem`. Chart heights now depend on
 where the chart sits: `150px` inside an overview column (the shape is what is
 being read there; the current value lives in the React readout beside it),
-`220px` for the full-width window-detail charts below the columns, and the
-tall-portrait clamp above. Changing these values is a design change, not
-incidental cleanup.
+`220px` for the full-width window-detail charts below the columns, with
+width-based adjustments at narrower breakpoints. Changing these values is a
+design change, not incidental cleanup.
 
 ## Density And Information Order
 
@@ -705,7 +706,6 @@ The current baseline comes from [`index.css`](src/index.css),
 - [ ] Small text uses `--label` or lighter; `--dim` colours no text a reader has to read.
 - [ ] New motion interpolates between two measured samples, respects `prefers-reduced-motion`, and raises no polling cadence (ADR-0024).
 - [ ] No control sends a package name, a path or any inventory value to the agent (ADR-0022).
-- [ ] Tall portrait (`1080×1920`) layouts stack charts and use available height.
 - [ ] Empty, disabled, and pending-collector states are explicit and not treated as broken UI.
 - [ ] Fields the hub already sends are declared in `api.ts` and either rendered or no longer requested.
 - [ ] Inventory kinds the agent emits are either requested and rendered, or deliberately and visibly out of scope.

@@ -247,6 +247,7 @@ body {
 
 .dashboard-shell {
   display: grid;
+  align-content: start;
   gap: 1rem;
   width: 100%;
   min-height: 100vh;
@@ -3402,15 +3403,4 @@ body {
 
   .cpu-core-header-meta { justify-content: start; }
   .cpu-core-header-meta div { justify-items: start; }
-}
-
-/* 1080x1920 and friends: tall and narrow enough that the three columns do
-   not fit side by side, but tall enough to read long-form signals. The
-   charts get the extra height rather than the columns getting squeezed. */
-@media (orientation: portrait) and (min-width: 900px) and (min-height: 1500px) {
-  .dashboard-shell--tall-portrait .overview-columns { grid-template-columns: 1fr; }
-  .dashboard-shell--tall-portrait .overview-column:last-child { grid-column: auto; }
-  .dashboard-shell--tall-portrait .window-detail { grid-template-columns: 1fr; }
-  .dashboard-shell--tall-portrait .chart-canvas { height: clamp(16rem, 18vh, 20rem); }
-  .dashboard-shell--tall-portrait .constants-band { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 }

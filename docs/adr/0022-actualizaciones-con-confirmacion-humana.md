@@ -214,9 +214,11 @@ que esta decisión no autoriza.
    la única orden adicional autorizada y no modifican el estado de los
    paquetes.
 5. **Plazo propio.** Cada operación tiene un plazo de 25 minutos como máximo.
-   Al vencer, el ejecutor envía SIGTERM a todo su grupo de procesos (apt-get,
-   dpkg y el script en curso) y SIGKILL 30 segundos después, ejecuta las dos
-   comprobaciones y escribe el resultado. Termina siempre antes del
+   Al vencer, el ejecutor envía SIGTERM y, 30 segundos después, SIGKILL al
+   grupo de procesos de apt-get y a todos los demás procesos del cgroup de su
+   unidad (dpkg corre en un grupo propio, junto con el script en curso);
+   espera a que terminen, ejecuta las dos comprobaciones y escribe el
+   resultado. Termina siempre antes del
    `TimeoutStartSec=30min` de la unidad, que queda solo como red de seguridad:
    si systemd tuviera que matarlo, no habría resultado.
 6. **Retirada de resultados sin escritura del agente.** El agente no puede

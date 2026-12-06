@@ -143,9 +143,12 @@ environment and stdin on `/dev/null`:
 ### Timeouts
 
 The helper bounds each operation with `-operation-timeout` (25 minutes by
-default, and at most). When it expires, the whole process group (apt-get, dpkg
-and the maintainer script that was running) gets SIGTERM and, 30 seconds
-later, SIGKILL; the helper then runs the two read-only checks and reports the
+default, and at most). When it expires, apt-get's process group gets SIGTERM
+and, 30 seconds later, SIGKILL. apt-get starts dpkg in a process group of its
+own, so the helper then does the same to every other process left in its unit's
+cgroup (dpkg and the maintainer script it was running) and waits for them to
+exit. Only then does it run the two read-only checks, so they see the package
+system at rest instead of a dpkg lock about to be released, and it reports the
 operation as failed and timed out. The helper also never lets an operation run
 past 28 minutes after it started, so it always finishes before the unit's
 `TimeoutStartSec=30min`. That limit is only a backstop: if systemd has to kill
@@ -164,6 +167,15 @@ To shorten the limit, override `ExecStart=` in a drop-in with
 4. The acknowledgement starts the helper again, which deletes the result and
    then the acknowledgement. Requests or acknowledgements staged while the
    helper is running are handled by that same run.
+
+Every one of those files, and the helper's own cleanup, starts the unit, so it
+sets `StartLimitIntervalSec=0`: with systemd's default limit (5 starts in 10
+seconds) a single refresh and its acknowledgement failed the path unit with
+`unit-start-limit-hit`, after which nothing was processed until an operator ran
+`systemctl reset-failed`. A start with nothing to do exits immediately. One gap
+remains: a file staged in the last moments of a run, after the helper's final
+scan, starts no new run, because systemd folds that start into the one
+finishing. It is picked up by the next request or acknowledgement.
 
 The agent cannot write or delete results, so it cannot forge or erase one; the
 only effect of an acknowledgement is that the helper removes that result.

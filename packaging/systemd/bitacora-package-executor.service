@@ -2,6 +2,14 @@
 Description=Bitácora package executor — runs one fixed ADR-0022 operation and exits
 After=network-online.target
 Wants=network-online.target
+# Every file the agent stages (a temporary file, then its rename) and the
+# helper's own cleanup change the watched directory, so one operation and its
+# acknowledgement start this unit about five times within a few seconds. The
+# default start limit (5 in 10s) then failed the path unit for good
+# ("unit-start-limit-hit") and no request was processed again until an
+# operator reset it. A start with nothing to do exits at once without changing
+# the directory, and the path unit's own trigger limit still stops a loop.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot

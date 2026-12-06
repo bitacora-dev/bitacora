@@ -112,6 +112,7 @@ persist its own telemetry without gaining write access to helper output.
 | `/var/lib/bitacora` | Agent state | `bitacora:bitacora 0750` | Persists `host_id`, the journald cursor, and collector cursors. |
 | `/var/lib/bitacora/spool` | Inbound: privileged helpers → agent | `root:bitacora 0750` | Root helpers atomically publish data; the agent can read it. |
 | `/var/lib/bitacora/spool/outbound` | Outbound: agent → hub | `bitacora:bitacora 0750` | The agent creates and appends its durable WAL segments. |
+| `/var/lib/bitacora/spool/jobs` | `bitacora-run` → agent | `root:bitacora 2770` (setgid) | Root wrappers spool finished jobs (one `0640` file each) while the agent socket is not served; the agent imports, deletes and, if malformed, moves them to `jobs/rejected/` (at most 100 kept). |
 | `/var/lib/bitacora/package-actions/requests` | Agent → systemd path helper | `root:bitacora 0770` | The agent atomically stages a validated, closed operation request. |
 | `/var/lib/bitacora/package-actions/results` | Privileged helper → agent | `root:bitacora 0750` | Root publishes terminal job state and output; the agent cannot forge it. |
 

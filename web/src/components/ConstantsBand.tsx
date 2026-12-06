@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import type { Inventory, SeriesPoint, Summary } from "../api";
 import { formatBytes } from "../bytes";
 import { useTranslation } from "../i18n";
-import { latestValue, memorySnapshot, storageSnapshot } from "../overview";
+import { diskIOSnapshot, latestValue, memorySnapshot, storageSnapshot, sumSeries } from "../overview";
 import type { CPUTemperatureReading } from "./CPUCorePanel";
 import Sparkline from "./Sparkline";
 
@@ -14,6 +14,10 @@ import Sparkline from "./Sparkline";
 // It is a band rather than a card row on purpose: cards put a border, a
 // radius and a shadow around every number, which is three pieces of chrome
 // per fact and pushes the three columns below the fold on a 1440×900 screen.
+//
+// Disk I/O is a sixth cell: its value is read plus write throughput and its
+// context line names each direction, so a host that only reports one of them
+// says which one is missing instead of showing half a total.
 //
 // Nothing here substitutes zero for an unreported signal. A cell with no
 // samples says so in words and draws no trace.
@@ -62,6 +66,7 @@ export default function ConstantsBand({ summary, disks, temperature, powerWatts 
   const memory = memorySnapshot(summary);
   const rx = latestValue(summary.network_rx_bytes_per_second);
   const tx = latestValue(summary.network_tx_bytes_per_second);
+  const diskIO = diskIOSnapshot(summary);
   const storage = storageSnapshot(disks);
 
   const peak = (points: SeriesPoint[]): string | null => {
@@ -98,6 +103,15 @@ export default function ConstantsBand({ summary, disks, temperature, powerWatts 
   if (storage.smartUnreported > 0) storageContext.push(t.bandSmartUnreported(storage.smartUnreported));
   if (storage.degradedArrays > 0) storageContext.push(t.bandArraysDegraded(storage.degradedArrays));
 
+  const diskContext = [
+    diskIO.readBytesPerSecond === null ? t.bandDiskReadUnreported : t.bandDiskRead(rate(diskIO.readBytesPerSecond)),
+    diskIO.writtenBytesPerSecond === null ? t.bandDiskWrittenUnreported : t.bandDiskWritten(rate(diskIO.writtenBytesPerSecond)),
+  ];
+  if (diskIO.busiest !== null && diskIO.deviceCount > 1) {
+    diskContext.push(t.bandDiskBusiest(diskIO.busiest.device, rate(diskIO.busiest.bytesPerSecond)));
+  }
+  const diskReported = diskIO.readBytesPerSecond !== null || diskIO.writtenBytesPerSecond !== null;
+
   return (
     <section className="constants-band" aria-label={t.bandSectionLabel}>
       <BandCell
@@ -128,6 +142,13 @@ export default function ConstantsBand({ summary, disks, temperature, powerWatts 
         value={tx === null ? t.noSamples : rate(tx)}
         context={peak(summary.network_tx_bytes_per_second) ?? t.bandNoContext}
         points={summary.network_tx_bytes_per_second}
+        tone="green"
+      />
+      <BandCell
+        label={t.bandDiskIoLabel}
+        value={diskIO.totalBytesPerSecond === null ? t.bandDiskIoUnreported : rate(diskIO.totalBytesPerSecond)}
+        context={diskReported ? diskContext.join(" · ") : t.bandNoContext}
+        points={sumSeries(summary.disk_read_bytes_per_second, summary.disk_written_bytes_per_second)}
         tone="green"
       />
       <BandCell

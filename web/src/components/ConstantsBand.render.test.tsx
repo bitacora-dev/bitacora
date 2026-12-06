@@ -21,6 +21,16 @@ const summary = (overrides: Partial<Summary> = {}): Summary => ({
   memory_swap_free_bytes: [],
   network_rx_bytes_per_second: [],
   network_tx_bytes_per_second: [],
+  disk_read_bytes_per_second: [],
+  disk_written_bytes_per_second: [],
+  disk_io: [],
+  uptime_seconds: [],
+  load_average_1m: [],
+  load_average_5m: [],
+  load_average_15m: [],
+  memory_cache_bytes: [],
+  memory_shmem_bytes: [],
+  memory_zfs_arc_bytes: [],
   public_surface: {
     ssh_failed_logins_total: [],
     ssh_failed_logins_per_minute: [],
@@ -59,7 +69,7 @@ describe("ConstantsBand", () => {
     expect(html).not.toContain(">0 %<");
   });
 
-  it("draws the five cells with their window traces once data arrives", () => {
+  it("draws the six cells with their window traces once data arrives", () => {
     const html = render(
       <ConstantsBand
         summary={summary({
@@ -75,7 +85,7 @@ describe("ConstantsBand", () => {
         powerWatts={31.2}
       />,
     );
-    expect(html.match(/class="band-cell"/g)).toHaveLength(5);
+    expect(html.match(/class="band-cell"/g)).toHaveLength(6);
     expect(html).toContain("46,5 °C");
     expect(html).toContain("31,2 W");
     expect(html).toContain("1 disco");
@@ -110,5 +120,52 @@ describe("ConstantsBand", () => {
       />,
     );
     expect(html).toContain("46,5 °C en el núcleo más caliente");
+  });
+
+  it("says disk I/O is not reported, in words, and never as 0 B/s", () => {
+    const html = render(<ConstantsBand summary={summary()} disks={null} temperature={null} powerWatts={null} />);
+    expect(html).toContain("E/S de disco no reportada");
+    expect(html).not.toContain("0 B/s");
+  });
+
+  it("shows read and write rates, total and the busiest device", () => {
+    const at = "2026-11-27T10:00:10Z";
+    const html = render(
+      <ConstantsBand
+        summary={summary({
+          disk_read_bytes_per_second: [point(at, 2048)],
+          disk_written_bytes_per_second: [point(at, 1024)],
+          disk_io: [
+            { device: "sda", read_bytes_per_second: [point(at, 2048)], written_bytes_per_second: [point(at, 0)] },
+            { device: "sdb", read_bytes_per_second: [point(at, 0)], written_bytes_per_second: [point(at, 1024)] },
+          ],
+        })}
+        disks={null}
+        temperature={null}
+        powerWatts={null}
+      />,
+    );
+    expect(html).toContain("Disco · E/S");
+    expect(html).toContain("Lectura 2 kB/s");
+    expect(html).toContain("Escritura 1 kB/s");
+    expect(html).toContain("Más activo: sda");
+  });
+
+  it("keeps a measured idle disk as zero but names a missing direction", () => {
+    const at = "2026-11-27T10:00:10Z";
+    const idle = render(
+      <ConstantsBand
+        summary={summary({ disk_read_bytes_per_second: [point(at, 0)], disk_written_bytes_per_second: [point(at, 0)] })}
+        disks={null}
+        temperature={null}
+        powerWatts={null}
+      />,
+    );
+    expect(idle).toContain("Lectura 0 B/s");
+    const partial = render(
+      <ConstantsBand summary={summary({ disk_read_bytes_per_second: [point(at, 10)] })} disks={null} temperature={null} powerWatts={null} />,
+    );
+    expect(partial).toContain("Escritura no reportada");
+    expect(partial).not.toContain("Escritura 0");
   });
 });

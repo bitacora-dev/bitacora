@@ -126,3 +126,26 @@ func TestSink_RunFlushesAndRetriesWithoutDroppingBufferedItems(t *testing.T) {
 		t.Fatalf("expected send failure to be logged, got %v", logs)
 	}
 }
+
+func TestSink_AppendJobReportsDurableHandOff(t *testing.T) {
+	buffer, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := NewSink("host-a", buffer)
+	start := time.Unix(1_700_000_000, 0).UTC()
+	job := schema.Job{ID: "job-1", JobName: "backup", StartedAt: start, FinishedAt: start.Add(time.Second), Status: schema.JobSuccess}
+
+	if err := sink.AppendJob(job); err != nil {
+		t.Fatalf("AppendJob: %v", err)
+	}
+	items, err := buffer.oldestItems(10)
+	if err != nil || len(items) != 1 || items[0].Job == nil || items[0].Job.HostID != "host-a" {
+		t.Fatalf("items = %+v, err = %v", items, err)
+	}
+
+	buffer.Close()
+	if err := NewSink("host-a", nil).AppendJob(job); err == nil {
+		t.Fatal("AppendJob must report a missing buffer")
+	}
+}

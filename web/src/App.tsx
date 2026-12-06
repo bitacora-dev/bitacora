@@ -6,6 +6,7 @@ import TimeSeriesChart from "./components/TimeSeriesChart";
 import EventsList, { FoldedEventsList } from "./components/EventsList";
 import LogsList from "./components/LogsList";
 import AddServerPanel from "./components/AddServerPanel";
+import ScheduledJobsPanel from "./components/ScheduledJobsPanel";
 import DiskArrayPanel from "./components/DiskArrayPanel";
 import PackageUpdatePanel from "./components/PackageUpdatePanel";
 import NarrowCollapse from "./components/NarrowCollapse";
@@ -21,7 +22,7 @@ import AccessTunnelsPanel from "./components/AccessTunnelsPanel";
 import SharesPanel from "./components/SharesPanel";
 import ContainerPanel from "./components/ContainerPanel";
 import VirtualMachinePanel from "./components/VirtualMachinePanel";
-import { newestSampleAt } from "./overview";
+import { loadAverage, newestSampleAt, systemIdentity, uptimeParts } from "./overview";
 import { pollInto, startPolling } from "./polling";
 import { formatBytes } from "./bytes";
 import { useTranslation } from "./i18n";
@@ -510,6 +511,12 @@ export default function App() {
         hostStale={hostStale}
         ups={ups}
         updates={updates}
+        // A silent host's last uptime and load would read as current, so the
+        // bar drops them until the agent is heard from again. OS and kernel
+        // are identity, not liveness, and stay.
+        uptime={hostStale || !summary ? null : uptimeParts(summary)}
+        load={hostStale || !summary ? null : loadAverage(summary)}
+        system={systemIdentity(hardwareIdentity)}
         hostIDCopyStatus={hostIDCopyStatus}
         onCopyHostID={() => { void copyHostID(); }}
         onAddServer={() => setAddServerOpen((open) => !open)}
@@ -643,6 +650,7 @@ export default function App() {
             </section>
 
             <section className="overview-column" aria-label={t.columnOperationsLabel}>
+              <ScheduledJobsPanel evaluations={summary.scheduled_jobs} now={Date.parse(summary.generated_at) || undefined} />
               <article className="control-panel events-panel">
                 <div className="panel-title-row">
                   <h2>{t.jobsHeading}</h2>

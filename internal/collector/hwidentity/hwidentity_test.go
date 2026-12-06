@@ -204,6 +204,7 @@ func TestCollector_MissingDataYieldsNoItemsNotError(t *testing.T) {
 	if err := c.Init(context.Background(), collector.Config{
 		"sys_root":  filepath.Join(dir, "no-sys"),
 		"proc_root": filepath.Join(dir, "no-proc"),
+		"etc_root":  filepath.Join(dir, "no-etc"),
 	}, &collector.HostInfo{ID: "host-a"}); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -378,5 +379,90 @@ func TestCollect_CPUTopologyReportsOfflineCoreWithItsRealCore(t *testing.T) {
 		if _, ok := byID[cpu].Attrs["core_id_inferred"]; ok {
 			t.Errorf("expected no inference flag on readable %s, got %q", cpu, byID[cpu].Attrs["core_id_inferred"])
 		}
+	}
+}
+
+func systemAttrs(t *testing.T, cfg collector.Config) schema.Labels {
+	t.Helper()
+	c := New()
+	if err := c.Init(context.Background(), cfg, &collector.HostInfo{ID: "host-a"}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	sink := &recordingSink{}
+	if err := c.Collect(context.Background(), sink); err != nil {
+		t.Fatalf("Collect must not fail on missing OS sources: %v", err)
+	}
+	for _, inv := range sink.inventories {
+		if inv.Kind == schema.InventoryHardwareIdentity && len(inv.Items) == 1 {
+			return inv.Items[0].Attrs
+		}
+	}
+	return nil
+}
+
+func TestCollector_OSAndKernel(t *testing.T) {
+	cases := []struct {
+		name      string
+		osRelease string // empty means no file
+		fallback  string // /usr/lib/os-release content
+		kernel    string
+		want      map[string]string
+		absent    []string
+	}{
+		{
+			name:      "debian",
+			osRelease: "PRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\nNAME=\"Debian GNU/Linux\"\nVERSION_ID=\"12\"\nVERSION=\"12 (bookworm)\"\nID=debian\n",
+			kernel:    "6.1.0-18-amd64\n",
+			want: map[string]string{
+				"os_name": "Debian GNU/Linux", "os_pretty_name": "Debian GNU/Linux 12 (bookworm)",
+				"os_version": "12", "kernel_release": "6.1.0-18-amd64",
+			},
+		},
+		{
+			name:      "unraid single quotes and comments, no VERSION_ID falls back to VERSION",
+			osRelease: "# generated\nNAME='Unraid'\nVERSION=\"7.0.1\"\n\nnot a pair\n",
+			kernel:    "6.6.78-Unraid\n",
+			want:      map[string]string{"os_name": "Unraid", "os_version": "7.0.1", "kernel_release": "6.6.78-Unraid"},
+			absent:    []string{"os_pretty_name"},
+		},
+		{
+			name:     "usr/lib fallback when /etc/os-release is missing",
+			fallback: "NAME=Alpine Linux\nVERSION_ID=3.19.1\n",
+			want:     map[string]string{"os_name": "Alpine Linux", "os_version": "3.19.1"},
+			absent:   []string{"kernel_release"},
+		},
+		{
+			name:   "no os-release at all keeps the kernel",
+			kernel: "5.15.0\n",
+			want:   map[string]string{"kernel_release": "5.15.0"},
+			absent: []string{"os_name", "os_version", "os_pretty_name"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sysRoot, procRoot := setupFixtureRoot(t)
+			dir := filepath.Dir(sysRoot)
+			etcRoot := filepath.Join(dir, "etc")
+			if tc.osRelease != "" {
+				writeFile(t, filepath.Join(etcRoot, "os-release"), tc.osRelease)
+			}
+			if tc.fallback != "" {
+				writeFile(t, filepath.Join(dir, "usr", "lib", "os-release"), tc.fallback)
+			}
+			if tc.kernel != "" {
+				writeFile(t, filepath.Join(procRoot, "sys", "kernel", "osrelease"), tc.kernel)
+			}
+			attrs := systemAttrs(t, collector.Config{"sys_root": sysRoot, "proc_root": procRoot, "etc_root": etcRoot})
+			for k, v := range tc.want {
+				if attrs[k] != v {
+					t.Errorf("%s = %q, want %q", k, attrs[k], v)
+				}
+			}
+			for _, k := range tc.absent {
+				if v, ok := attrs[k]; ok {
+					t.Errorf("%s must be absent, got %q", k, v)
+				}
+			}
+		})
 	}
 }

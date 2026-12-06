@@ -374,6 +374,23 @@ export interface Dictionary {
   jobLogsButton: string;
   jobLogsAria: (jobName: string) => string;
   jobStatus: Record<"success" | "warning" | "failed" | "timeout" | "killed" | "running", string>;
+  // Upcoming backups (ADR-0030): the hub evaluates, these words render.
+  scheduleHeading: string;
+  // "3 scheduled · 1 overdue", with never-run jobs counted in words so a job
+  // that has never run is never read as fine.
+  scheduleSummary: (scheduled: number, overdue: number, neverRun: number) => string;
+  scheduleTableLabel: string;
+  scheduleColumn: Record<"job" | "cadence" | "next" | "last", string>;
+  scheduleCadence: (span: string) => string;
+  scheduleExpectedIn: (relative: string) => string;
+  scheduleExpectedAria: (instant: string) => string;
+  scheduleOverdueFor: (span: string) => string;
+  scheduleNeverRun: string;
+  scheduleNeverRunDetail: string;
+  scheduleUndeclared: string;
+  scheduleLastRun: (relative: string) => string;
+  scheduleLastResult: Record<"success" | "warning" | "failed" | "timeout" | "killed" | "running", string>;
+  scheduleNoRunKnown: string;
   // Dense overview: the band of constants, the host bar and the three
   // columns. Every label here names a host-wide fact, so the wording has to
   // work in a cell about 11 rem wide.
@@ -390,6 +407,24 @@ export interface Dictionary {
   bandSmartFailed: (count: number) => string;
   bandSmartUnreported: (count: number) => string;
   bandArraysDegraded: (count: number) => string;
+  bandDiskIoLabel: string;
+  bandDiskIoUnreported: string;
+  bandDiskRead: (rate: string) => string;
+  bandDiskWritten: (rate: string) => string;
+  bandDiskReadUnreported: string;
+  bandDiskWrittenUnreported: string;
+  bandDiskBusiest: (device: string, rate: string) => string;
+  hostBarUptime: (days: number, hours: number, minutes: number) => string;
+  hostBarLoad: (one: string, five: string, fifteen: string) => string;
+  hostBarKernel: (release: string) => string;
+  memoryLegendUsed: string;
+  memoryLegendUsedWithoutArc: string;
+  memoryLegendZfsArc: string;
+  memoryLegendCache: string;
+  memoryLegendFree: string;
+  memoryLegendAvailable: string;
+  memoryCacheUnreported: string;
+  memoryBreakdownAria: (parts: string) => string;
   bandNoContext: string;
   bandStorageUnreported: string;
   hostBarUpdatesPending: (count: number) => string;

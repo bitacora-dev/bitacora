@@ -203,3 +203,147 @@ export function summariseEventSeverities(events: BitacoraEvent[], maxRows?: numb
     warnings: shown.filter((event) => event.severity === "warn").length,
   };
 }
+
+// Disk throughput. Every field is null when the host reported nothing for
+// that direction: an idle disk is a 0 reading, an unreported one is null, and
+// the band says the second in words.
+export interface DiskIOSnapshot {
+  readBytesPerSecond: number | null;
+  writtenBytesPerSecond: number | null;
+  // Read + write, only when both directions were reported. One direction
+  // alone does not make a total.
+  totalBytesPerSecond: number | null;
+  // The device moving the most bytes right now, only worth naming when there
+  // are several to choose from.
+  busiest: { device: string; bytesPerSecond: number } | null;
+  deviceCount: number;
+}
+
+export function diskIOSnapshot(summary: Summary): DiskIOSnapshot {
+  const readBytesPerSecond = latestValue(summary.disk_read_bytes_per_second);
+  const writtenBytesPerSecond = latestValue(summary.disk_written_bytes_per_second);
+
+  let busiest: DiskIOSnapshot["busiest"] = null;
+  for (const entry of summary.disk_io) {
+    const read = latestValue(entry.read_bytes_per_second);
+    const written = latestValue(entry.written_bytes_per_second);
+    if (read === null && written === null) continue;
+    const bytesPerSecond = (read ?? 0) + (written ?? 0);
+    if (busiest === null || bytesPerSecond > busiest.bytesPerSecond) busiest = { device: entry.device, bytesPerSecond };
+  }
+
+  return {
+    readBytesPerSecond,
+    writtenBytesPerSecond,
+    totalBytesPerSecond: readBytesPerSecond !== null && writtenBytesPerSecond !== null ? readBytesPerSecond + writtenBytesPerSecond : null,
+    busiest,
+    deviceCount: summary.disk_io.length,
+  };
+}
+
+// The read and write series added point by point, for the cell's trace. A
+// timestamp present in only one series is skipped: half a sum would draw a dip
+// the disks never made.
+export function sumSeries(a: SeriesPoint[], b: SeriesPoint[]): SeriesPoint[] {
+  const byTS = new Map(b.map((point) => [point.ts, point.value]));
+  const out: SeriesPoint[] = [];
+  for (const point of a) {
+    const other = byTS.get(point.ts);
+    if (other !== undefined) out.push({ ts: point.ts, value: point.value + other });
+  }
+  return out;
+}
+
+// A host's uptime split for display. Null when the agent reported none, which
+// is not "just booted".
+export interface UptimeParts {
+  days: number;
+  hours: number;
+  minutes: number;
+}
+
+export function uptimeParts(summary: Summary): UptimeParts | null {
+  const seconds = latestValue(summary.uptime_seconds);
+  if (seconds === null || seconds < 0) return null;
+  const totalMinutes = Math.floor(seconds / 60);
+  return { days: Math.floor(totalMinutes / 1440), hours: Math.floor((totalMinutes % 1440) / 60), minutes: totalMinutes % 60 };
+}
+
+export interface LoadAverage {
+  one: number;
+  five: number;
+  fifteen: number;
+}
+
+// All three windows or none: a load triple with a hole in it reads as a
+// shorter-lived spike than the host actually had.
+export function loadAverage(summary: Summary): LoadAverage | null {
+  const one = latestValue(summary.load_average_1m);
+  const five = latestValue(summary.load_average_5m);
+  const fifteen = latestValue(summary.load_average_15m);
+  return one === null || five === null || fifteen === null ? null : { one, five, fifteen };
+}
+
+// What the hardware_identity inventory says about the operating system. The
+// attributes are optional on the wire (os-release can be missing), so each is
+// null rather than an empty string.
+export interface SystemIdentity {
+  os: string | null;
+  kernel: string | null;
+}
+
+export function systemIdentity(identity: Inventory | null): SystemIdentity {
+  const attrs = identity?.items.find((item) => item.id === "system")?.attrs ?? {};
+  const read = (key: string) => {
+    const value = attrs[key];
+    return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
+  };
+  const pretty = read("os_pretty_name");
+  const name = read("os_name");
+  const version = read("os_version");
+  const named = name === null ? null : version === null ? name : `${name} ${version}`;
+  return { os: pretty ?? named, kernel: read("kernel_release") };
+}
+
+// Memory split into the segments of one bar. They always add up to the
+// reported total: in use, ZFS ARC (only when the host reports one), cache
+// and free.
+//
+// Linux's "available" already counts reclaimable cache, so cache is carved
+// out of it: free = available - cache. The ZFS ARC is the opposite case: the
+// kernel counts it as used, so it is carved out of used. Each carve is
+// clamped so a rounding disagreement between two meminfo reads can never
+// produce a negative segment.
+//
+// When the host reports no cache figure the bar falls back to in use and
+// available, and `cacheReported` is false so the panel says the split is
+// missing instead of printing a cache of zero.
+export interface MemoryBreakdown {
+  totalBytes: number;
+  usedBytes: number;
+  zfsArcBytes: number | null;
+  cacheBytes: number | null;
+  freeBytes: number;
+  cacheReported: boolean;
+}
+
+export function memoryBreakdown(summary: Summary): MemoryBreakdown | null {
+  const total = latestValue(summary.memory_total_bytes);
+  const available = latestValue(summary.memory_available_bytes);
+  if (total === null || available === null || total <= 0) return null;
+
+  const used = Math.max(0, total - available);
+  const arcReported = latestValue(summary.memory_zfs_arc_bytes);
+  const cacheReported = latestValue(summary.memory_cache_bytes);
+
+  const zfsArcBytes = arcReported === null ? null : Math.min(Math.max(0, arcReported), used);
+  const cacheBytes = cacheReported === null ? null : Math.min(Math.max(0, cacheReported), available);
+  return {
+    totalBytes: total,
+    usedBytes: used - (zfsArcBytes ?? 0),
+    zfsArcBytes,
+    cacheBytes,
+    freeBytes: available - (cacheBytes ?? 0),
+    cacheReported: cacheBytes !== null,
+  };
+}

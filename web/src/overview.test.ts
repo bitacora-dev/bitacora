@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Inventory, InventoryItem, Job, Summary } from "./api";
-import { jobProgressRatio, latestValue, memorySnapshot, newestSampleAt, packageVersions, pendingUpdateItems, splitJobs, storageSnapshot } from "./overview";
+import { diskIOSnapshot, jobProgressRatio, latestValue, loadAverage, memoryBreakdown, sumSeries, systemIdentity, uptimeParts, memorySnapshot, newestSampleAt, packageVersions, pendingUpdateItems, splitJobs, storageSnapshot } from "./overview";
 
 const point = (ts: string, value: number) => ({ ts, value });
 
@@ -19,6 +19,16 @@ const emptySummary = (): Summary => ({
   memory_swap_free_bytes: [],
   network_rx_bytes_per_second: [],
   network_tx_bytes_per_second: [],
+  disk_read_bytes_per_second: [],
+  disk_written_bytes_per_second: [],
+  disk_io: [],
+  uptime_seconds: [],
+  load_average_1m: [],
+  load_average_5m: [],
+  load_average_15m: [],
+  memory_cache_bytes: [],
+  memory_shmem_bytes: [],
+  memory_zfs_arc_bytes: [],
   public_surface: {
     ssh_failed_logins_total: [],
     ssh_failed_logins_per_minute: [],
@@ -247,5 +257,117 @@ describe("newestSampleAt", () => {
     summary.cpu = [point("not-a-date", 0.5), point("2026-11-27T09:58:00Z", 0.6)];
 
     expect(newestSampleAt(summary)).toBe("2026-11-27T09:58:00Z");
+  });
+});
+
+describe("host vitals readouts", () => {
+  const at = "2026-11-27T10:00:10Z";
+
+  it("reads disk I/O as null until reported and keeps a measured zero", () => {
+    expect(diskIOSnapshot(emptySummary())).toEqual({
+      readBytesPerSecond: null,
+      writtenBytesPerSecond: null,
+      totalBytesPerSecond: null,
+      busiest: null,
+      deviceCount: 0,
+    });
+    const idle = emptySummary();
+    idle.disk_read_bytes_per_second = [point(at, 0)];
+    idle.disk_written_bytes_per_second = [point(at, 0)];
+    expect(diskIOSnapshot(idle).totalBytesPerSecond).toBe(0);
+    const half = emptySummary();
+    half.disk_read_bytes_per_second = [point(at, 5)];
+    expect(diskIOSnapshot(half).totalBytesPerSecond).toBeNull();
+  });
+
+  it("sums the two series only where both have a point", () => {
+    expect(sumSeries([point("a", 1), point("b", 2)], [point("b", 10), point("c", 3)])).toEqual([point("b", 12)]);
+  });
+
+  it("splits uptime and keeps zero distinct from absent", () => {
+    expect(uptimeParts(emptySummary())).toBeNull();
+    const s = emptySummary();
+    s.uptime_seconds = [point(at, 12 * 86400 + 3 * 3600 + 4 * 60 + 9)];
+    expect(uptimeParts(s)).toEqual({ days: 12, hours: 3, minutes: 4 });
+    s.uptime_seconds = [point(at, 0)];
+    expect(uptimeParts(s)).toEqual({ days: 0, hours: 0, minutes: 0 });
+  });
+
+  it("needs all three load windows", () => {
+    const s = emptySummary();
+    s.load_average_1m = [point(at, 1)];
+    s.load_average_5m = [point(at, 2)];
+    expect(loadAverage(s)).toBeNull();
+    s.load_average_15m = [point(at, 3)];
+    expect(loadAverage(s)).toEqual({ one: 1, five: 2, fifteen: 3 });
+  });
+
+  it("builds the OS label from the inventory with the right fallbacks", () => {
+    const inv = (attrs: Record<string, string>): Inventory => ({
+      host_id: "host-a",
+      kind: "hardware_identity",
+      reported_at: at,
+      schema: 1,
+      items: [{ id: "system", name: "system", attrs }],
+    });
+    expect(systemIdentity(null)).toEqual({ os: null, kernel: null });
+    expect(systemIdentity(inv({ os_pretty_name: "Debian GNU/Linux 12 (bookworm)", kernel_release: "6.1.0" }))).toEqual({
+      os: "Debian GNU/Linux 12 (bookworm)",
+      kernel: "6.1.0",
+    });
+    expect(systemIdentity(inv({ os_name: "Unraid", os_version: "7.0.1" })).os).toBe("Unraid 7.0.1");
+    expect(systemIdentity(inv({ os_name: "Alpine Linux" })).os).toBe("Alpine Linux");
+    expect(systemIdentity(inv({ os_name: "  " }))).toEqual({ os: null, kernel: null });
+  });
+
+  describe("memoryBreakdown", () => {
+    const withMemory = (total: number, available: number) => {
+      const s = emptySummary();
+      s.memory_total_bytes = [point(at, total)];
+      s.memory_available_bytes = [point(at, available)];
+      return s;
+    };
+
+    it("is null when total or available is unreported", () => {
+      expect(memoryBreakdown(emptySummary())).toBeNull();
+    });
+
+    it("falls back to used and available when no cache split is reported", () => {
+      expect(memoryBreakdown(withMemory(1000, 600))).toEqual({
+        totalBytes: 1000,
+        usedBytes: 400,
+        zfsArcBytes: null,
+        cacheBytes: null,
+        freeBytes: 600,
+        cacheReported: false,
+      });
+    });
+
+    it("carves cache out of available so the segments add up to the total", () => {
+      const s = withMemory(1000, 600);
+      s.memory_cache_bytes = [point(at, 250)];
+      const b = memoryBreakdown(s)!;
+      expect(b.usedBytes + b.cacheBytes! + b.freeBytes).toBe(1000);
+      expect(b).toMatchObject({ usedBytes: 400, cacheBytes: 250, freeBytes: 350, cacheReported: true });
+    });
+
+    it("carves the ZFS ARC out of used and clamps both carves", () => {
+      const s = withMemory(1000, 600);
+      s.memory_zfs_arc_bytes = [point(at, 100)];
+      s.memory_cache_bytes = [point(at, 9999)];
+      const b = memoryBreakdown(s)!;
+      expect(b.usedBytes).toBe(300);
+      expect(b.zfsArcBytes).toBe(100);
+      expect(b.cacheBytes).toBe(600);
+      expect(b.freeBytes).toBe(0);
+      s.memory_zfs_arc_bytes = [point(at, 5000)];
+      expect(memoryBreakdown(s)!.usedBytes).toBe(0);
+    });
+
+    it("keeps a measured zero cache distinct from an absent one", () => {
+      const s = withMemory(1000, 600);
+      s.memory_cache_bytes = [point(at, 0)];
+      expect(memoryBreakdown(s)).toMatchObject({ cacheBytes: 0, cacheReported: true });
+    });
   });
 });

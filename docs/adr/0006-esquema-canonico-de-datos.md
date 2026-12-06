@@ -29,7 +29,12 @@ Convenciones obligatorias:
 
 - Prefijo `bitacora_` en todos los nombres.
 - Unidades base del SI en el nombre: `_bytes`, `_seconds`, `_celsius`, `_ratio`
-  (0-1, nunca porcentaje), `_total` para contadores monótonos.
+  (0-1, nunca porcentaje), `_total` para contadores monótonos, `_tasks` para
+  un número medio de tareas (la carga media del sistema, que supera 1 y por
+  tanto no puede ser un `_ratio`), `_rpm` para una velocidad de giro en
+  revoluciones por minuto (ventiladores: es la unidad en que la entrega el
+  kernel y en la que la lee una persona; convertirla a hercios para ajustarse
+  al SI no aporta nada y obliga a deshacer la conversión en cada pantalla).
 - `host_id` presente **siempre**.
 - Cardinalidad acotada. Prohibido usar como etiqueta: PID, ID completo de
   contenedor, ruta de fichero, dirección IP de cliente. Un ID de contenedor va

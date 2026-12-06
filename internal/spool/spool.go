@@ -14,6 +14,10 @@ import (
 	"time"
 )
 
+// spoolFileMode is the mode of every published entry: owner read/write,
+// group read. Set explicitly so the process umask cannot change it.
+const spoolFileMode os.FileMode = 0o640
+
 // Entry is the on-disk shape every helper writes, verbatim from ADR-0005:
 // { "collector": "smart", "ts": "...", "schema": 1, "data": {...}, "errors": [...] }
 type Entry struct {
@@ -73,6 +77,15 @@ func WriteAtomic(dir, collector string, schema int, data any, errs []string) err
 		return fmt.Errorf("creating temp spool file in %s: %w", dir, err)
 	}
 	tmpPath := tmp.Name()
+
+	// CreateTemp makes the file 0600, which the unprivileged agent (a
+	// different user) cannot read. 0640 lets the group of the spool
+	// directory read it; the directory decides which group that is.
+	if err := tmp.Chmod(spoolFileMode); err != nil {
+		tmp.Close()
+		os.Remove(tmpPath)
+		return fmt.Errorf("setting spool entry mode: %w", err)
+	}
 
 	if _, err := tmp.Write(encoded); err != nil {
 		tmp.Close()

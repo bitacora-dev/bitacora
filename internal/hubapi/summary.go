@@ -23,6 +23,7 @@ import (
 	"github.com/bitacora-dev/bitacora/internal/hubauth"
 	"github.com/bitacora-dev/bitacora/internal/logstore"
 	"github.com/bitacora-dev/bitacora/internal/metricstore"
+	"github.com/bitacora-dev/bitacora/internal/schedule"
 	"github.com/bitacora-dev/bitacora/internal/schema"
 	"github.com/bitacora-dev/bitacora/internal/transport"
 )
@@ -93,6 +94,15 @@ type sessionExpiryReporter interface {
 type ActionConfirmationService interface {
 	Issue(ctx context.Context, input actionconfirm.IssueInput) (actionconfirm.IssuedToken, error)
 	Confirm(ctx context.Context, input actionconfirm.ConfirmInput) error
+}
+
+// LatestJobsByNameLister is the optional read the scheduled-job evaluation
+// needs on top of JobLister (ADR-0030): the newest run of each named job,
+// however old. Kept separate so a JobLister that cannot answer it still
+// serves everything else; without it, a declared job's last run is judged
+// from the recent rows alone.
+type LatestJobsByNameLister interface {
+	LatestJobsByName(ctx context.Context, hostID string, names []string) ([]schema.Job, error)
 }
 
 // InventoryGetter is the read side of storage.Relational that
@@ -514,6 +524,16 @@ type VMSeries struct {
 	CPUCoresUsed []SeriesPoint `json:"cpu_cores_used"`
 }
 
+// DiskIOSeries is one block device's read and write rate over the window,
+// differentiated per device for the same reason rateSeries differentiates
+// per interface. Either slice can be empty while the other is not, which
+// reads as "that direction was not reported", not as zero.
+type DiskIOSeries struct {
+	Device                string        `json:"device"`
+	ReadBytesPerSecond    []SeriesPoint `json:"read_bytes_per_second"`
+	WrittenBytesPerSecond []SeriesPoint `json:"written_bytes_per_second"`
+}
+
 // Summary is GET /v1/summary's response: everything the single-page
 // timeline view needs to render, in one call (ADR-0014: "el endpoint
 // GET /v1/summary?host_id=... debe devolver todo lo necesario para
@@ -537,12 +557,36 @@ type Summary struct {
 	MemorySwapFreeBytes     []SeriesPoint       `json:"memory_swap_free_bytes"`
 	NetworkRXBytesPerSecond []SeriesPoint       `json:"network_rx_bytes_per_second"`
 	NetworkTXBytesPerSecond []SeriesPoint       `json:"network_tx_bytes_per_second"`
-	PublicSurface           PublicSurface       `json:"public_surface"`
-	Containers              []ContainerSeries   `json:"containers"`
-	VMs                     []VMSeries          `json:"vms"`
+	// DiskRead/WrittenBytesPerSecond are the host-wide totals over the
+	// physical devices the agent reports; DiskIO is the same rate per
+	// device. An empty slice means "not reported", never an idle disk: a
+	// reporting host with idle disks has points with value 0.
+	DiskReadBytesPerSecond    []SeriesPoint  `json:"disk_read_bytes_per_second"`
+	DiskWrittenBytesPerSecond []SeriesPoint  `json:"disk_written_bytes_per_second"`
+	DiskIO                    []DiskIOSeries `json:"disk_io"`
+	// UptimeSeconds and the three load averages are gauges the agent reads
+	// from /proc/uptime and /proc/loadavg.
+	UptimeSeconds []SeriesPoint `json:"uptime_seconds"`
+	Load1m        []SeriesPoint `json:"load_average_1m"`
+	Load5m        []SeriesPoint `json:"load_average_5m"`
+	Load15m       []SeriesPoint `json:"load_average_15m"`
+	// Memory breakdown (see the memory collector README): cache is
+	// Buffers + (Cached - Shmem) + SReclaimable; the ZFS ARC is only
+	// present on hosts with ZFS.
+	MemoryCacheBytes  []SeriesPoint     `json:"memory_cache_bytes"`
+	MemoryShmemBytes  []SeriesPoint     `json:"memory_shmem_bytes"`
+	MemoryZFSARCBytes []SeriesPoint     `json:"memory_zfs_arc_bytes"`
+	PublicSurface     PublicSurface     `json:"public_surface"`
+	Containers        []ContainerSeries `json:"containers"`
+	VMs               []VMSeries        `json:"vms"`
 	// Events and Jobs are newest first and have no lower time bound.
 	Events []schema.Event `json:"events"`
 	Jobs   []schema.Job   `json:"jobs"`
+	// ScheduledJobs is the ADR-0030 evaluation of the host's declared jobs
+	// as of GeneratedAt, most urgent first. Empty means the host declares
+	// no scheduled job (not that everything is fine): the dashboard hides
+	// the panel on an empty list. The UI renders it and never recomputes it.
+	ScheduledJobs []schedule.Evaluation `json:"scheduled_jobs"`
 }
 
 // EventHistory is a bounded page of historical events. Events are not pruned
@@ -865,6 +909,31 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "querying network transmit metrics", http.StatusInternalServerError)
 		return
 	}
+	diskRead, err := s.Metrics.Query(r.Context(), "bitacora_disk_read_bytes_total", from, now, hostMatcher)
+	if err != nil {
+		http.Error(w, "querying disk read metrics", http.StatusInternalServerError)
+		return
+	}
+	diskWritten, err := s.Metrics.Query(r.Context(), "bitacora_disk_written_bytes_total", from, now, hostMatcher)
+	if err != nil {
+		http.Error(w, "querying disk write metrics", http.StatusInternalServerError)
+		return
+	}
+	// The simple host-level gauges share one query helper; the first failure
+	// names the metric that failed.
+	gauges := make(map[string][]metricstore.Sample, len(hostGaugeMetrics))
+	for _, spec := range hostGaugeMetrics {
+		matchers := []*labels.Matcher{hostMatcher}
+		if spec.window != "" {
+			matchers = append(matchers, labels.MustNewMatcher(labels.MatchEqual, "window", spec.window))
+		}
+		samples, err := s.Metrics.Query(r.Context(), spec.metric, from, now, matchers...)
+		if err != nil {
+			http.Error(w, "querying "+spec.key+" metrics", http.StatusInternalServerError)
+			return
+		}
+		gauges[spec.key] = samples
+	}
 	sshFailedLogins, err := s.Metrics.Query(r.Context(), "bitacora_public_ssh_failed_logins_total", from, now, hostMatcher)
 	if err != nil {
 		http.Error(w, "querying ssh failed login metrics", http.StatusInternalServerError)
@@ -931,21 +1000,37 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	scheduled, err := s.evaluateScheduledJobs(r.Context(), hostID, jobs, now)
+	if err != nil {
+		http.Error(w, "evaluating scheduled jobs", http.StatusInternalServerError)
+		return
+	}
+
 	summary := Summary{
-		HostID:                  hostID,
-		GeneratedAt:             now,
-		WindowSecs:              window.Seconds(),
-		CPU:                     toSeries(cpu),
-		CPUCores:                cpuCoreSeries(cpuCores),
-		Temperatures:            temperatureSeries(temperatures),
-		Memory:                  toSeries(mem),
-		MemoryTotalBytes:        toSeries(memTotal),
-		MemoryAvailableBytes:    toSeries(memAvailable),
-		MemoryUsedBytes:         memoryUsedSeries(memTotal, memAvailable),
-		MemorySwapTotalBytes:    toSeries(swapTotal),
-		MemorySwapFreeBytes:     toSeries(swapFree),
-		NetworkRXBytesPerSecond: rateSeries(networkRX),
-		NetworkTXBytesPerSecond: rateSeries(networkTX),
+		HostID:                    hostID,
+		GeneratedAt:               now,
+		WindowSecs:                window.Seconds(),
+		CPU:                       toSeries(cpu),
+		CPUCores:                  cpuCoreSeries(cpuCores),
+		Temperatures:              temperatureSeries(temperatures),
+		Memory:                    toSeries(mem),
+		MemoryTotalBytes:          toSeries(memTotal),
+		MemoryAvailableBytes:      toSeries(memAvailable),
+		MemoryUsedBytes:           memoryUsedSeries(memTotal, memAvailable),
+		MemorySwapTotalBytes:      toSeries(swapTotal),
+		MemorySwapFreeBytes:       toSeries(swapFree),
+		NetworkRXBytesPerSecond:   rateSeries(networkRX),
+		NetworkTXBytesPerSecond:   rateSeries(networkTX),
+		DiskReadBytesPerSecond:    rateSeries(diskRead),
+		DiskWrittenBytesPerSecond: rateSeries(diskWritten),
+		DiskIO:                    diskIOSeries(diskRead, diskWritten),
+		UptimeSeconds:             toSeries(gauges["uptime"]),
+		Load1m:                    toSeries(gauges["load_1m"]),
+		Load5m:                    toSeries(gauges["load_5m"]),
+		Load15m:                   toSeries(gauges["load_15m"]),
+		MemoryCacheBytes:          toSeries(gauges["memory_cache"]),
+		MemoryShmemBytes:          toSeries(gauges["memory_shmem"]),
+		MemoryZFSARCBytes:         toSeries(gauges["memory_zfs_arc"]),
 		PublicSurface: PublicSurface{
 			SSHFailedLoginsTotal:     toSeries(sshFailedLogins),
 			SSHFailedLoginsPerMinute: perMinuteSeries(sshFailedLogins),
@@ -958,6 +1043,8 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		VMs:        vmSeries(vmCPU),
 		Events:     events,
 		Jobs:       jobs,
+
+		ScheduledJobs: scheduled,
 	}
 	if summary.Events == nil {
 		summary.Events = []schema.Event{}
@@ -972,6 +1059,42 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		// log server-side in a real deployment. Nothing to log to yet.
 		return
 	}
+}
+
+// evaluateScheduledJobs applies ADR-0030 for one host. It returns an empty
+// list when the host has no declaration, so the caller never has to tell
+// "no inventory" from "empty inventory". Nothing is persisted: the clock is
+// the request's, the declaration is the agent's last valid inventory, and the
+// runs are whatever the job store knows right now.
+func (s *Server) evaluateScheduledJobs(ctx context.Context, hostID string, recent []schema.Job, now time.Time) ([]schedule.Evaluation, error) {
+	if s.Inventories == nil {
+		return []schedule.Evaluation{}, nil
+	}
+	inv, ok, err := s.Inventories.GetInventory(ctx, hostID, schema.InventoryScheduledJob)
+	if err != nil {
+		return nil, err
+	}
+	var declared []schedule.Declaration
+	if ok {
+		declared = schedule.FromInventory(inv)
+	}
+	if len(declared) == 0 {
+		return []schedule.Evaluation{}, nil
+	}
+
+	runs := recent
+	if lister, ok := s.Jobs.(LatestJobsByNameLister); ok {
+		names := make([]string, 0, len(declared))
+		for _, d := range declared {
+			names = append(names, d.Job)
+		}
+		latest, err := lister.LatestJobsByName(ctx, hostID, names)
+		if err != nil {
+			return nil, err
+		}
+		runs = append(append([]schema.Job{}, recent...), latest...)
+	}
+	return schedule.Evaluate(declared, runs, now), nil
 }
 
 // handleInventory implements GET /v1/inventory?host_id=...&kind=...
@@ -1074,6 +1197,65 @@ func temperatureSeries(samples []metricstore.Sample) []TemperatureSeries {
 		return temperatures[i].Chip < temperatures[j].Chip
 	})
 	return temperatures
+}
+
+// hostGaugeSpec is one plain host-level gauge the summary passes through.
+type hostGaugeSpec struct {
+	key    string
+	metric string
+	window string // optional `window` label value
+}
+
+var hostGaugeMetrics = []hostGaugeSpec{
+	{key: "uptime", metric: "bitacora_host_uptime_seconds"},
+	{key: "load_1m", metric: "bitacora_load_average_tasks", window: "1m"},
+	{key: "load_5m", metric: "bitacora_load_average_tasks", window: "5m"},
+	{key: "load_15m", metric: "bitacora_load_average_tasks", window: "15m"},
+	{key: "memory_cache", metric: "bitacora_memory_cache_bytes"},
+	{key: "memory_shmem", metric: "bitacora_memory_shmem_bytes"},
+	{key: "memory_zfs_arc", metric: "bitacora_memory_zfs_arc_bytes"},
+}
+
+// diskIOSeries groups the disk counters by device and differentiates each
+// device on its own (rateSeries over a single device's samples), sorted by
+// device name. The per-device rates of one timestamp therefore add up to the
+// totals rateSeries produces over every device together.
+func diskIOSeries(read, written []metricstore.Sample) []DiskIOSeries {
+	readBy := samplesByDevice(read)
+	writtenBy := samplesByDevice(written)
+
+	devices := make([]string, 0, len(readBy)+len(writtenBy))
+	for device := range readBy {
+		devices = append(devices, device)
+	}
+	for device := range writtenBy {
+		if _, ok := readBy[device]; !ok {
+			devices = append(devices, device)
+		}
+	}
+	sort.Strings(devices)
+
+	series := make([]DiskIOSeries, 0, len(devices))
+	for _, device := range devices {
+		series = append(series, DiskIOSeries{
+			Device:                device,
+			ReadBytesPerSecond:    rateSeries(readBy[device]),
+			WrittenBytesPerSecond: rateSeries(writtenBy[device]),
+		})
+	}
+	return series
+}
+
+func samplesByDevice(samples []metricstore.Sample) map[string][]metricstore.Sample {
+	byDevice := make(map[string][]metricstore.Sample)
+	for _, sample := range samples {
+		device := sample.Labels["device"]
+		if device == "" {
+			continue
+		}
+		byDevice[device] = append(byDevice[device], sample)
+	}
+	return byDevice
 }
 
 // rateSeries turns cumulative counter samples (e.g. the network collector's

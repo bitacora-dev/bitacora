@@ -22,9 +22,12 @@ import (
 	"github.com/bitacora-dev/bitacora/internal/collector"
 	"github.com/bitacora-dev/bitacora/internal/collector/cpu"
 	"github.com/bitacora-dev/bitacora/internal/collector/diskarray"
+	"github.com/bitacora-dev/bitacora/internal/collector/diskio"
 	"github.com/bitacora-dev/bitacora/internal/collector/docker"
+	"github.com/bitacora-dev/bitacora/internal/collector/hostvitals"
 	"github.com/bitacora-dev/bitacora/internal/collector/hwidentity"
 	"github.com/bitacora-dev/bitacora/internal/collector/hwmon"
+	"github.com/bitacora-dev/bitacora/internal/collector/jobspool"
 	"github.com/bitacora-dev/bitacora/internal/collector/journald"
 	"github.com/bitacora-dev/bitacora/internal/collector/memory"
 	"github.com/bitacora-dev/bitacora/internal/collector/network"
@@ -32,6 +35,7 @@ import (
 	"github.com/bitacora-dev/bitacora/internal/collector/packageactions"
 	"github.com/bitacora-dev/bitacora/internal/collector/pkgupdates"
 	"github.com/bitacora-dev/bitacora/internal/collector/publicsurface"
+	"github.com/bitacora-dev/bitacora/internal/collector/scheduledjobs"
 	"github.com/bitacora-dev/bitacora/internal/collector/shares"
 	"github.com/bitacora-dev/bitacora/internal/collector/shareusage"
 	"github.com/bitacora-dev/bitacora/internal/collector/ups"
@@ -116,6 +120,8 @@ func main() {
 	// whatever the operator had deployed.
 	regs, disabled := reg.Resolve(ctx, collector.Config{
 		"docker_socket_proxy_url": cfg.dockerProxyURL,
+		scheduledjobs.ConfigKey:   cfg.scheduledJobsFile,
+		jobspool.ConfigKey:        cfg.jobSpoolDir,
 	}, host, manifest.Available())
 	if cfg.hubURL == "" {
 		logger.Printf("sending to no configured hub as %s, %d collectors enabled; telemetry will remain buffered locally", hostID, len(regs))
@@ -274,6 +280,11 @@ func buildRegistry(requestCollection func(string), actionLists ...agentactions.A
 	}
 	reg.Register(cpu.New(), 10*time.Second, 5*time.Second)
 	reg.Register(memory.New(), 10*time.Second, 5*time.Second)
+	// diskio, like network, reports raw cumulative counters the hub
+	// differentiates, so it shares their 10s cadence: a rate needs
+	// consecutive samples close enough to say what the disks do now.
+	reg.Register(diskio.New(), 10*time.Second, 5*time.Second)
+	reg.Register(hostvitals.New(), 10*time.Second, 5*time.Second)
 	// network runs at the same 10s cadence as cpu and memory, not the 30s
 	// it used to: the traffic panel derives a rate from consecutive
 	// samples, so a third of the resolution meant a third of the detail
@@ -290,6 +301,9 @@ func buildRegistry(requestCollection func(string), actionLists ...agentactions.A
 	reg.Register(publicsurface.New(), 5*time.Minute, 30*time.Second)
 	reg.Register(shares.New(), 5*time.Minute, 10*time.Second)
 	reg.Register(users.New(), 5*time.Minute, 10*time.Second)
+	// One small file read; the declaration changes by hand, so a 5-minute
+	// cadence keeps the hub's copy fresh without measurable cost (ADR-0030).
+	reg.Register(scheduledjobs.New(), 5*time.Minute, 10*time.Second)
 	reg.Register(ups.New(), time.Minute, 10*time.Second)
 	// The VM collector shares docker's 30s cadence rather than the shares'
 	// 5 minutes: it reports a cumulative CPU counter the hub differentiates
@@ -313,6 +327,9 @@ func buildRegistry(requestCollection func(string), actionLists ...agentactions.A
 	// The privileged helper writes terminal results here; this collector only
 	// reads them and turns them into the job update and output log lines.
 	reg.Register(packageactions.New(requestCollection), 5*time.Second, time.Second)
+	// bitacora-run spools finished jobs here while the agent socket is not
+	// served (ADR-0010). Listing an empty directory is the whole cost.
+	reg.Register(jobspool.New(), 5*time.Second, 2*time.Second)
 	// The operations outbox is producer-owned and append-only; importing it is
 	// cheap and gives scheduled backups a real end-to-end path to the hub.
 	reg.Register(operations.New(), 15*time.Second, 5*time.Second)
@@ -349,6 +366,12 @@ type config struct {
 	// the docker collector keeps reporting cgroup metrics and simply has
 	// no container names, state or health to report.
 	dockerProxyURL string
+	// scheduledJobsFile is the operator's declaration of the jobs to watch
+	// (ADR-0030). A missing file simply means nothing is declared.
+	scheduledJobsFile string
+	// jobSpoolDir is where bitacora-run spools finished jobs while the agent
+	// socket is unavailable (ADR-0010).
+	jobSpoolDir string
 }
 
 func parseConfig() (config, error) {
@@ -360,6 +383,8 @@ func parseConfig() (config, error) {
 	flag.StringVar(&cfg.actionsFile, "actions-file", os.Getenv("BITACORA_ACTIONS_FILE"), "path to local package action allowlist")
 	flag.StringVar(&cfg.blackboxPath, "blackbox-path", DefaultBlackboxPath, "path to the persistent blackbox recorder")
 	flag.StringVar(&cfg.dockerProxyURL, "docker-socket-proxy-url", os.Getenv("BITACORA_DOCKER_SOCKET_PROXY_URL"), "read-only docker-socket-proxy base URL, e.g. http://127.0.0.1:2375")
+	flag.StringVar(&cfg.scheduledJobsFile, "scheduled-jobs-file", scheduledJobsDefault(), "path to the scheduled job declaration (YAML)")
+	flag.StringVar(&cfg.jobSpoolDir, "job-spool-dir", jobSpoolDefault(), "directory where bitacora-run spools finished jobs")
 	flag.Parse()
 
 	token, err := readToken(cfg.tokenFile, os.Getenv("BITACORA_TOKEN"))
@@ -395,4 +420,22 @@ func reportManifest(ctx context.Context, m capabilities.Manifest, cfg config, lo
 	if err := client.Send(sendCtx, m); err != nil {
 		logger.Printf("sending manifest to hub: %v", err)
 	}
+}
+
+// scheduledJobsDefault is the declaration path: the environment override if
+// set, otherwise the ADR-0030 location under /etc/bitacora.
+func scheduledJobsDefault() string {
+	if v := os.Getenv("BITACORA_SCHEDULED_JOBS_FILE"); v != "" {
+		return v
+	}
+	return scheduledjobs.DefaultPath
+}
+
+// jobSpoolDefault is the jobs spool directory: the environment override if
+// set, otherwise the directory bitacora-run writes to by default.
+func jobSpoolDefault() string {
+	if v := os.Getenv("BITACORA_JOB_SPOOL_DIR"); v != "" {
+		return v
+	}
+	return jobspool.DefaultDir
 }

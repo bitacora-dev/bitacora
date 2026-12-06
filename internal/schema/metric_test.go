@@ -130,3 +130,44 @@ func TestMetric_ValidateAcceptsNetworkBytesTotalName(t *testing.T) {
 		t.Fatalf("expected bitacora_net_rx_bytes_total to satisfy the naming contract, got %v", err)
 	}
 }
+
+// TestMetric_ValidateAcceptsHostVitalsNames pins the exact names and labels
+// the diskio, hostvitals and memory collectors emit. Their own tests use fake
+// sinks that never call Validate, so a name outside the ADR-0006 contract
+// would be silently dropped in production.
+func TestMetric_ValidateAcceptsHostVitalsNames(t *testing.T) {
+	cases := []struct {
+		name   string
+		labels Labels
+	}{
+		{"bitacora_disk_read_bytes_total", Labels{"device": "nvme0n1"}},
+		{"bitacora_disk_written_bytes_total", Labels{"device": "sda"}},
+		{"bitacora_host_uptime_seconds", nil},
+		{"bitacora_load_average_tasks", Labels{"window": "15m"}},
+		{"bitacora_memory_cache_bytes", nil},
+		{"bitacora_memory_shmem_bytes", nil},
+		{"bitacora_memory_zfs_arc_bytes", nil},
+	}
+	for _, tc := range cases {
+		m := validMetric()
+		m.Name = tc.name
+		m.Labels = tc.labels
+		if err := m.Validate(); err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+	}
+}
+
+// TestMetric_ValidateAcceptsRotationSpeed pins the _rpm suffix ADR-0006 admits
+// for fan speed, and that a reported 0 rpm (a stalled fan) is a valid sample.
+func TestMetric_ValidateAcceptsRotationSpeed(t *testing.T) {
+	for _, value := range []float64{0, 1350} {
+		m := validMetric()
+		m.Name = "bitacora_hwmon_fan_speed_rpm"
+		m.Labels = Labels{"sensor": "fan1"}
+		m.Value = value
+		if err := m.Validate(); err != nil {
+			t.Errorf("value %v: %v", value, err)
+		}
+	}
+}

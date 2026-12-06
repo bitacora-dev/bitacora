@@ -61,7 +61,7 @@ Use these hierarchy rules:
 | Role | Current evidence | Rule |
 |---|---|---|
 | Brand/page title | `.auth-panel h1` uses large, heavy text; `.host-bar h1` is deliberately small. | Reserve the large scale for the auth shells. The dashboard's brand is a label on a working bar, not a banner. |
-| Host constants | `.band-cell-value` is the largest type on the dashboard. | The five host-wide numbers are the first scan target, so they outrank every panel heading and chart readout. |
+| Host constants | `.band-cell-value` is the largest type on the dashboard. | The six host-wide numbers are the first scan target, so they outrank every panel heading and chart readout. |
 | Primary operating numbers | `.chart-value strong` uses larger text and tabular numerals. | Latest or inspected chart values are the primary scan targets inside a panel. |
 | Panel titles | `.chart-head h2`, `.panel-title-row h2`, `.signal-panel h2` are compact and bold. | Panel headings label the signal; they should not compete with current values. |
 | Context text | Muted labels, timestamps, availability, and window text use small muted type. | Context explains the value after the user has already seen the state. No rendered dashboard text may be smaller than 11px at any breakpoint; reflow or disclose detail rather than shrinking type. |
@@ -87,11 +87,11 @@ fold at 1440×900 has broken it.
 | Viewport | Behaviour | Rule |
 |---|---|---|
 | `>= 1181px` | Three columns: system, services, storage-and-operations. | The default. Each column is a flex column; `align-items: start` sits on the grid so a short column is not stretched to the tallest one's height. |
-| `761px`–`1180px` | Two columns; the third spans the full width underneath. | Storage and operations is the column that moves, because disk rows and job rows are the widest content on the page. The band keeps five cells with a smaller context line rather than wrapping to four lines. |
+| `761px`–`1180px` | Two columns; the third spans the full width underneath. | Storage and operations is the column that moves, because disk rows and job rows are the widest content on the page. The band keeps six cells with a smaller context line rather than wrapping to four lines; from `761px` to `979px` they take two rows of three. |
 | `<= 760px` | One column. Band at two cells, containers at two, cores at one. | Secondary table columns (the SMART verdict, the job trigger, the job duration) are hidden, and every interactive control is at least `44px` tall. ADR-0014 makes the phone the primary client, so this is a floor, not a preference. A column may only be hidden when the fact it carries reaches the reader another way: the SMART verdict survives in the disk state cell, and the job trigger and duration are repeated inside the row's disclosure. The tunnel peer and endpoint have no such second home, so they stay on screen and wrap instead. Detail folds into disclosures at this width — see "Folding detail below 760px". |
 | `< 560px` | The disks and tunnels tables stack into labelled cards. | A table with no header row has to name each cell: `data-label` carries the heading into the stacked cell. |
 | `>= 1920px` | Wider plots, a four-column container grid, larger band numbers. | Widen plots and data grids; do not turn prose into long horizontal ribbons. |
-| Tall portrait, `900px+` wide and `1500px+` high in portrait orientation (including `1080×1920`) | Columns stack, the band keeps five cells, charts use `clamp(16rem, 18vh, 20rem)`. | Preserve long-form signal reading without forcing narrow landscape charts. |
+| Tall portrait, `900px+` wide and `1500px+` high in portrait orientation (including `1080×1920`) | Columns stack, the band keeps six cells, charts use `clamp(16rem, 18vh, 20rem)`. | Preserve long-form signal reading without forcing narrow landscape charts. |
 
 There is no horizontal scrollbar at any width down to `360px`. This is
 verifiable rather than a matter of opinion: `document.documentElement.scrollWidth`
@@ -204,7 +204,7 @@ version, the ULID with its copy control, and the links out of this view.
 
 ### Band of constants
 
-Five cells — processor, memory, network in, network out, storage — in **one
+Six cells — processor, memory, network in, network out, disk I/O, storage — in **one
 container divided by lines**, not five cards. Cards put a border, a radius and
 a shadow around each number, which is three pieces of chrome per fact and
 pushed the three columns below the fold at 1440×900.
@@ -220,6 +220,27 @@ Bounded signals (ratios) pass their ceiling so an idle host does not have
 one percent of noise stretched to full height. Unbounded ones (byte rates)
 scale to their own peak. A cell with no samples says so in words and draws no
 trace at all.
+
+The disk I/O cell's value is read plus write throughput, and its context line
+names each direction ("Read 2 MB/s · Write 1 MB/s") and, with several devices,
+the busiest one. It says "Disk I/O not reported" when the host reported neither
+direction, and names the missing direction when it reported one: a half-total
+is never printed as a total, and an idle disk (a measured `0 B/s`) is not an
+unreported one.
+
+The host bar also carries, when the agent reported them, the OS name and
+version, the kernel release, the uptime and the 1/5/15-minute load average.
+Each chip is absent when its signal is: "up 0 min" or "load 0.00" would assert
+a measurement nobody made. Uptime and load are dropped while the host is stale
+(a last-known uptime would read as current); OS and kernel are identity and stay.
+
+The memory panel's bar is segmented — in use, ZFS cache (ARC, ZFS hosts only),
+cache, free — and each segment is named with its size in a legend, so no
+segment is told apart by colour alone. Cache is carved out of "available" and
+the ARC out of "in use", so the segments add up to total RAM. A host with no
+cache split gets in use and available plus a sentence saying the split is
+missing; it never draws a cache of zero. The panel does not attribute memory
+to Docker, VMs or any other consumer.
 
 ### Columns
 
@@ -502,6 +523,15 @@ Use explicit, dignified empty states:
   the collector's own cadence with margin, the line takes the same gold
   `--stale` treatment `cache-age--stale` uses, paired with a sentence so the
   state never rests on colour alone.
+- `ScheduledJobsPanel` ("Upcoming backups", ADR-0030) renders the hub's
+  evaluation and never computes lateness itself. It returns `null` when the
+  host declares no scheduled job, because absent is not OK: a host that
+  watches nothing must not show a reassuring "0 overdue". A declared job with
+  no run says "never run" in words and is counted in the header as needing
+  attention. An overdue row is red *and* says "overdue 5 days"; the expected
+  instant is labelled "expected" and kept in `title`. The cadence column is
+  hidden at `<= 760px`; the panel is status and is not folded.
+
 - A boolean attribute has three states in the browser: `"true"`, `"false"`, and
   absent. Never collapse absent into `false`. "The UPS did not report its power
   source" and "the UPS is on mains" lead to opposite decisions.

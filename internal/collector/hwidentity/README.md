@@ -13,6 +13,14 @@ the whole collector.
   (`/sys/class/powercap/intel-rapl:0/energy_uj`), computed as a delta
   between two timed samples — the first `Collect()` call only seeds the
   baseline and reports no wattage.
+  Also the host's operating system, each optional and omitted when its
+  source is missing: `os_name` (`NAME`), `os_pretty_name` (`PRETTY_NAME`) and
+  `os_version` (`VERSION_ID`, else `VERSION`) from `/etc/os-release` (falling
+  back to `/usr/lib/os-release`), and `kernel_release` from
+  `/proc/sys/kernel/osrelease`. Inside a container os-release describes the
+  image, not the host; the kernel is always the host's. This reuses the
+  existing kind rather than adding one: OS and kernel change as rarely as the
+  rest of the host's identity, so they share its 5-minute cadence.
 - `cpu_topology` (one item per logical CPU, ID `cpu<N>`): `core_id`,
   `online`, `isolated`, `core_type` (hybrid P-core/E-core awareness). The
   `isolated` attribute comes only from Linux's authoritative

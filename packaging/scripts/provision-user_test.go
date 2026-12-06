@@ -24,9 +24,10 @@ func TestProvisionUserScript_SeparatesAgentAndHelperWritePaths(t *testing.T) {
 
 	dirs := parseInstalledDirs(t, string(script))
 	want := map[string]provisionedDir{
-		"/var/lib/bitacora":                {owner: "bitacora", group: "bitacora", mode: "0750"},
-		"/var/lib/bitacora/spool":          {owner: "root", group: "bitacora", mode: "0750"},
-		"/var/lib/bitacora/spool/outbound": {owner: "bitacora", group: "bitacora", mode: "0750"},
+		"/var/lib/bitacora":                          {owner: "bitacora", group: "bitacora", mode: "0750"},
+		"/var/lib/bitacora/spool":                    {owner: "root", group: "bitacora", mode: "0750"},
+		"/var/lib/bitacora/spool/outbound":           {owner: "bitacora", group: "bitacora", mode: "0750"},
+		"/var/lib/bitacora/spool/jobs":               {owner: "root", group: "bitacora", mode: "2770"},
 		"/var/lib/bitacora/package-actions":          {owner: "root", group: "bitacora", mode: "0750"},
 		"/var/lib/bitacora/package-actions/requests": {owner: "root", group: "bitacora", mode: "0770"},
 		"/var/lib/bitacora/package-actions/results":  {owner: "root", group: "bitacora", mode: "0750"},

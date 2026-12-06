@@ -121,6 +121,46 @@ func runConformanceTests(t *testing.T, newStore func(t *testing.T) Relational) {
 			t.Fatalf("historical job was not persisted: job=%+v ok=%t err=%v", got, ok, err)
 		}
 	})
+	t.Run("InsertJobFinishesTheRunningJobOfTheSameHost", func(t *testing.T) {
+		// The ingest path stores every job through InsertJob. A job reported
+		// running and later reported terminal (ADR-0022 package operations)
+		// must end terminal, not stay running because the id already exists.
+		s := newStore(t)
+		ctx := context.Background()
+		startedAt := time.Date(2026, 12, 6, 19, 0, 0, 0, time.UTC)
+		running := sampleRunningJob("package-op", startedAt, "host-a")
+		if err := s.InsertJob(ctx, running); err != nil {
+			t.Fatalf("inserting running job: %v", err)
+		}
+		finished := running
+		finished.Status, finished.ExitCode = schema.JobFailed, 100
+		finished.FinishedAt = startedAt.Add(time.Minute)
+		finished.DurationSecond = 60
+		if err := s.InsertJob(ctx, finished); err != nil {
+			t.Fatalf("inserting terminal job: %v", err)
+		}
+		got, ok, err := s.GetJob(ctx, "host-a", running.ID)
+		if err != nil || !ok || got.Status != schema.JobFailed || got.ExitCode != 100 || !got.FinishedAt.Equal(finished.FinishedAt) {
+			t.Fatalf("terminal update was not applied: job=%+v ok=%t err=%v", got, ok, err)
+		}
+
+		// Replays, a different later terminal state and a job from another
+		// host reusing the id are all ignored, as before: terminal is final.
+		other := finished
+		other.Status, other.ExitCode = schema.JobSuccess, 0
+		foreign := finished
+		foreign.HostID = "host-b"
+		for _, job := range []schema.Job{finished, other, foreign} {
+			if err := s.InsertJob(ctx, job); err != nil {
+				t.Fatalf("re-inserting job %+v: %v", job, err)
+			}
+		}
+		got, ok, err = s.GetJob(ctx, "host-a", running.ID)
+		if err != nil || !ok || got.Status != schema.JobFailed || got.ExitCode != 100 {
+			t.Fatalf("terminal job changed after being final: job=%+v ok=%t err=%v", got, ok, err)
+		}
+	})
+
 	t.Run("InsertAndListEvents", func(t *testing.T) {
 		s := newStore(t)
 		ctx := context.Background()

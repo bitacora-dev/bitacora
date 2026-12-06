@@ -20,7 +20,11 @@ func (s *PostgresStore) InsertJob(ctx context.Context, job schema.Job) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO jobs (id,job_name,host_id,started_at,finished_at,duration_seconds,status,exit_code,signal,stats_json,peer_host_id,trigger,next_expected,log_refs_json,schema) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) ON CONFLICT (id) DO NOTHING`, job.ID, job.JobName, job.HostID, job.StartedAt.UnixMilli(), job.FinishedAt.UnixMilli(), job.DurationSecond, string(job.Status), job.ExitCode, job.Signal, stats, job.PeerHostID, job.Trigger, nullableMillis(job.NextExpected), refs, job.Schema)
+	// A terminal job finishes the running job of the same host with that id
+	// (jobs are reported running first, then terminal, through this same
+	// ingest path). Anything else that already exists is left as it is:
+	// terminal is final, and another host cannot rewrite this host's job.
+	_, err = s.db.ExecContext(ctx, `INSERT INTO jobs (id,job_name,host_id,started_at,finished_at,duration_seconds,status,exit_code,signal,stats_json,peer_host_id,trigger,next_expected,log_refs_json,schema) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) ON CONFLICT(id) DO UPDATE SET finished_at=excluded.finished_at,duration_seconds=excluded.duration_seconds,status=excluded.status,exit_code=excluded.exit_code,signal=excluded.signal,stats_json=excluded.stats_json,peer_host_id=excluded.peer_host_id,trigger=excluded.trigger,next_expected=excluded.next_expected,log_refs_json=excluded.log_refs_json,schema=excluded.schema WHERE jobs.status='running' AND jobs.host_id=excluded.host_id`, job.ID, job.JobName, job.HostID, job.StartedAt.UnixMilli(), job.FinishedAt.UnixMilli(), job.DurationSecond, string(job.Status), job.ExitCode, job.Signal, stats, job.PeerHostID, job.Trigger, nullableMillis(job.NextExpected), refs, job.Schema)
 	return err
 }
 

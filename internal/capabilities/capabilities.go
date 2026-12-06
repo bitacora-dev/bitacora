@@ -18,6 +18,7 @@ import (
 // Capability names, as they appear in the manifest (ADR-0004).
 const (
 	InitSystemd        collector.Capability = "init.systemd"
+	InitSystemdBus     collector.Capability = "init.systemd_bus" // systemd's API on the system D-Bus (ADR-0031); implies InitSystemd
 	LogsJournald       collector.Capability = "logs.journald"
 	LogsSyslogfile     collector.Capability = "logs.syslogfile"
 	PkgApt             collector.Capability = "pkg.apt"
@@ -48,6 +49,7 @@ const (
 // ADR-0004 documents them. Used to build a manifest with a stable key set.
 var All = []collector.Capability{
 	InitSystemd,
+	InitSystemdBus,
 	LogsJournald,
 	LogsSyslogfile,
 	PkgApt,

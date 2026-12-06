@@ -57,12 +57,15 @@ export interface Dictionary {
   notPaired: string;
   pairButton: string;
   pairButtonPending: string;
-  hostIdLabel: string;
-  hostIdPlaceholder: string;
 	serverNameLabel: string;
 	serverNamePlaceholder: string;
+  serverListError: string;
+  serverListLoading: string;
+  noServers: string;
+  serverReporting: string;
+  serverStale: string;
+  serverUnknown: string;
 	hostSelectorLabel: string;
-  viewButton: string;
   addDeviceButton: string;
   addServerButton: string;
   addServerHeading: string;

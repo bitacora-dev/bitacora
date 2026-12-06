@@ -260,3 +260,28 @@ func TestDetect_WireguardDetectedViaKernelModuleAlone(t *testing.T) {
 		t.Fatal("expected the loaded kernel module alone to be enough, without any /etc/wireguard/*.conf")
 	}
 }
+
+func TestDetect_SystemdBusNeedsSystemdAndTheBusSocket(t *testing.T) {
+	cases := []struct {
+		name  string
+		files map[string]string
+		dirs  []string
+		want  bool
+	}{
+		{"systemd and bus", map[string]string{"/run/dbus/system_bus_socket": ""}, []string{"/run/systemd/system"}, true},
+		{"systemd without bus", nil, []string{"/run/systemd/system"}, false},
+		{"bus without systemd", map[string]string{"/run/dbus/system_bus_socket": ""}, nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := Detect(fakeRoot(t, tc.files, tc.dirs), "01HOST", "myhost", "0.1.0", time.Unix(0, 0).UTC())
+			status := m.Capabilities[InitSystemdBus]
+			if status.Available != tc.want {
+				t.Fatalf("init.systemd_bus: got %+v, want available=%v", status, tc.want)
+			}
+			if !status.Available && status.Reason == "" {
+				t.Fatal("an unavailable capability must say why")
+			}
+		})
+	}
+}

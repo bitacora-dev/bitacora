@@ -76,6 +76,8 @@ export const es: Dictionary = {
   pairButtonPending: "Emparejando…",
 	serverNameLabel: "Nombre del servidor (opcional)",
 	serverNamePlaceholder: "Producción",
+  fleetNotUpdatingSince: "Datos sin actualizar desde",
+  serverRevoked: "Revocado",
   fleetHeading: "Servidores",
   fleetAttention: "Requiere atención",
   fleetBack: "Todos los servidores",

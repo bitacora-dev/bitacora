@@ -1,3 +1,4 @@
+import { fleetRefreshIsStale, showFleetOverview } from "./fleetView";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import QRCode from "qrcode";
 import { claimPairing, fetchActionAvailability, fetchEventHistory, fetchFleet, fetchHosts, fetchInventory, fetchLogHistory, fetchSummary, getDeviceToken, hasInstant, setDeviceToken, startPairing, type BitacoraEvent, type FleetHost, type Host, type Inventory, type LogEntry, type SeriesPoint, type Summary } from "./api";
@@ -106,6 +107,8 @@ export default function App() {
   const [fleetView, setFleetView] = useState<"auto" | "open" | "dashboard">(() => hostIDFromURL() ? "dashboard" : "auto");
   const [hostsLoaded, setHostsLoaded] = useState(false);
   const [hostsError, setHostsError] = useState(false);
+  const [lastFleetSuccess, setLastFleetSuccess] = useState<number | null>(null);
+  const [fleetClock, setFleetClock] = useState(Date.now);
   const [disks, setDisks] = useState<Inventory | null>(null);
   const [updates, setUpdates] = useState<Inventory | null>(null);
   const [hardwareIdentity, setHardwareIdentity] = useState<Inventory | null>(null);
@@ -400,6 +403,11 @@ export default function App() {
     return () => { cancelled = true; };
   }, [hostID, token, accessibleHost, fleetView]);
 
+  useEffect(() => {
+    const id = window.setInterval(() => setFleetClock(Date.now()), POLL_INTERVAL_MS);
+    return () => window.clearInterval(id);
+  }, []);
+
   // Refresh authorization and liveness together on the existing cadence.
   useEffect(() => startPolling(async (alive) => {
     try {
@@ -407,17 +415,19 @@ export default function App() {
       const next = await fetchFleet();
       if (!alive()) return;
       setFleet(next);
+      setLastFleetSuccess(Date.now());
+      setFleetClock(Date.now());
       setHosts(next);
       setHostsLoaded(true);
       setHostsError(false);
     } catch {
-      if (alive()) setHostsError(true);
+      if (alive()) { setHostsError(true); setFleetClock(Date.now()); }
     }
   }, POLL_INTERVAL_MS), [token]);
 
   useEffect(() => {
     if (!hostsLoaded) return;
-    if (fleetView === "open" || (fleetView === "auto" && hosts.length > 1)) return;
+    if (showFleetOverview(fleetView, hosts.length)) return;
     const next = !hostID && addServerOpen ? "" : selectAccessibleHost(hostID, hosts);
     if (next && fleetView === "auto") setFleetView("dashboard");
     if (next !== hostID) {
@@ -451,8 +461,8 @@ export default function App() {
     );
   }
 
-  if (hostsLoaded && hosts.length > 0 && (fleetView === "open" || (fleetView === "auto" && hosts.length > 1))) {
-    return <main className="dashboard-shell"><header className="fleet-header"><Brand /></header><FleetOverview hosts={fleet} onSelect={goToHost} /></main>;
+  if (hostsLoaded && hosts.length > 0 && showFleetOverview(fleetView, hosts.length)) {
+    return <main className="dashboard-shell"><header className="fleet-header"><Brand /></header><FleetOverview hosts={fleet} onSelect={goToHost} staleSince={lastFleetSuccess !== null && fleetRefreshIsStale(lastFleetSuccess, fleetClock) ? lastFleetSuccess : undefined} /></main>;
   }
 
   if (!accessibleHost) {
@@ -491,7 +501,7 @@ export default function App() {
   return (
     <main className="dashboard-shell">
       <HostBar
-        onFleet={() => setFleetView("open")}
+        onFleet={() => { const url = new URL(window.location.href); url.searchParams.delete("host_id"); window.history.replaceState(null, "", url); setFleetView("open"); }}
         hostID={hostID}
         host={selectedHost}
         hosts={hosts}

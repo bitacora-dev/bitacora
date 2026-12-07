@@ -32,6 +32,8 @@ type fleetJobLister interface {
 
 type fleetHost struct {
 	schema.Host
+	Status     string     `json:"status,omitempty"`
+	Revoked    bool       `json:"revoked"`
 	Reporting  string     `json:"reporting"`
 	SampleAt   *time.Time `json:"sample_at,omitempty"`
 	CPU        *float64   `json:"cpu_percent,omitempty"`
@@ -53,7 +55,7 @@ func (s *Server) handleFleet(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if s.HostRecords == nil || s.Metrics == nil {
+	if s.HostRecords == nil {
 		http.Error(w, "fleet unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -63,9 +65,11 @@ func (s *Server) handleFleet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hosts = s.visibleHosts(r, hosts)
+	credentials, _ := s.hostCredentials(r.Context())
 	entries := make(map[string]*fleetHost, len(hosts))
 	for _, host := range hosts {
-		entries[host.ID] = &fleetHost{Host: host, Reporting: "unknown"}
+		status := hostListEntry(host, credentials[host.ID], time.Now().UTC())
+		entries[host.ID] = &fleetHost{Host: host, Reporting: "unknown", Status: status.Status, Revoked: status.Revoked}
 	}
 	if len(entries) == 0 {
 		writeJSON(w, http.StatusOK, []fleetHost{})
@@ -75,6 +79,9 @@ func (s *Server) handleFleet(w http.ResponseWriter, r *http.Request) {
 	names := []string{"bitacora_cpu_usage_ratio", "bitacora_memory_used_ratio", "bitacora_host_uptime_seconds", "bitacora_net_rx_bytes_total", "bitacora_net_tx_bytes_total", "bitacora_memory_total_bytes", "bitacora_memory_available_bytes"}
 	grouped := make(map[string]map[string][]metricstore.Sample)
 	for _, name := range names {
+		if s.Metrics == nil {
+			break
+		}
 		var samples []metricstore.Sample
 		var e error
 		if latest, ok := s.Metrics.(fleetMetricQuerier); ok {
@@ -83,8 +90,7 @@ func (s *Server) handleFleet(w http.ResponseWriter, r *http.Request) {
 			samples, e = s.Metrics.Query(r.Context(), name, now.Add(-24*time.Hour), now)
 		}
 		if e != nil {
-			http.Error(w, "querying fleet metrics", http.StatusInternalServerError)
-			return
+			continue
 		}
 		grouped[name] = make(map[string][]metricstore.Sample)
 		for _, sample := range samples {
@@ -119,7 +125,7 @@ func (s *Server) handleFleet(w http.ResponseWriter, r *http.Request) {
 		entry.NetworkIn = fleetRate(grouped[names[3]][id])
 		entry.NetworkOut = fleetRate(grouped[names[4]][id])
 		if entry.SampleAt != nil {
-			if now.Sub(*entry.SampleAt) > 5*time.Minute {
+			if now.Sub(*entry.SampleAt) > 60*time.Second {
 				entry.Reporting = "stale"
 			} else {
 				entry.Reporting = "reporting"
@@ -130,8 +136,7 @@ func (s *Server) handleFleet(w http.ResponseWriter, r *http.Request) {
 	if batch, ok := s.Inventories.(fleetInventoryLister); ok {
 		inventories, err = batch.FleetInventories(r.Context())
 		if err != nil {
-			http.Error(w, "querying fleet inventories", 500)
-			return
+			inventories = nil
 		}
 	}
 	var jobs []schema.Job
@@ -140,8 +145,8 @@ func (s *Server) handleFleet(w http.ResponseWriter, r *http.Request) {
 		jobsAvailable = true
 		jobs, err = batch.FleetLatestJobs(r.Context())
 		if err != nil {
-			http.Error(w, "querying fleet jobs", 500)
-			return
+			jobsAvailable = false
+			jobs = nil
 		}
 	}
 	jobsByHost := map[string][]schema.Job{}
@@ -156,12 +161,12 @@ func (s *Server) handleFleet(w http.ResponseWriter, r *http.Request) {
 	if counter, ok := s.Events.(fleetEventCounter); ok {
 		counts, e := counter.FleetEventCounts(r.Context(), now.Add(-24*time.Hour), now)
 		if e != nil {
-			http.Error(w, "querying fleet events", http.StatusInternalServerError)
-			return
-		}
-		for id, entry := range entries {
-			count := counts[id]
-			entry.Events = &count
+			counts = nil
+		} else {
+			for id, entry := range entries {
+				count := counts[id]
+				entry.Events = &count
+			}
 		}
 	}
 
@@ -298,7 +303,7 @@ func fleetApplyInventory(h *fleetHost, inv schema.Inventory, jobs []schema.Job, 
 		n := 0
 		total, used := 0.0, 0.0
 		for _, d := range disks {
-			if d.status != "passed" {
+			if d.status == "failed" {
 				n++
 			}
 			if d.capacity <= 0 {

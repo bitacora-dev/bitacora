@@ -11,3 +11,10 @@ describe("FleetOverview", () => {
     expect(html).toContain("one");
   });
 });
+
+it("shows stale refresh and revoked credentials", () => {
+  const html = renderToStaticMarkup(<LocaleProvider><FleetOverview hosts={[{ id: "revoked", reporting: "stale", revoked: true }]} staleSince={1_700_000_000_000} onSelect={() => {}} /></LocaleProvider>);
+  expect(html).toContain('role="status"');
+  expect(html).toMatch(/actualizar|updating/i);
+  expect(html).toMatch(/revoc/i);
+});

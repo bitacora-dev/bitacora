@@ -76,6 +76,8 @@ export const en: Dictionary = {
   pairButtonPending: "Pairing…",
 	serverNameLabel: "Server name (optional)",
 	serverNamePlaceholder: "Production",
+  fleetNotUpdatingSince: "Data not updating since",
+  serverRevoked: "Revoked",
   fleetHeading: "Servers",
   fleetAttention: "Needs attention",
   fleetBack: "All servers",

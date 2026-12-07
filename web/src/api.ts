@@ -440,6 +440,8 @@ export interface CreateHostResponse {
 }
 
 export interface Host {
+  revoked?: boolean;
+  status?: string;
   id: string;
   name?: string;
   hostname?: string;

@@ -60,6 +60,8 @@ export interface Dictionary {
 	serverNameLabel: string;
 	serverNamePlaceholder: string;
   fleetHeading: string;
+  fleetNotUpdatingSince: string;
+  serverRevoked: string;
   fleetAttention: string;
   fleetBack: string;
   fleetSample: string;

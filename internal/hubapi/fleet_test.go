@@ -17,6 +17,7 @@ import (
 	"github.com/bitacora-dev/bitacora/internal/hubauth"
 	"github.com/bitacora-dev/bitacora/internal/metricstore"
 	"github.com/bitacora-dev/bitacora/internal/schema"
+	"github.com/prometheus/prometheus/model/labels"
 )
 
 func TestFleetScopeMissingAndOrdering(t *testing.T) {
@@ -204,5 +205,72 @@ func TestFleetCountsOnlyDeclaredScheduledJobs(t *testing.T) {
 	fleetApplyInventory(&h, inv, jobs, true, now)
 	if h.Jobs == nil || *h.Jobs != 0 {
 		t.Fatalf("scheduled attention=%v, want zero for failed undeclared job", h.Jobs)
+	}
+}
+
+func TestFleetDiskUnknownDoesNotNeedAttention(t *testing.T) {
+	h := fleetHost{}
+	fleetApplyInventory(&h, schema.Inventory{Kind: schema.InventoryDisk, Items: []schema.InventoryItem{{ID: "unknown"}, {ID: "failed", Attrs: schema.Labels{"smart_status": "failed"}}}}, nil, false, time.Now())
+	if h.Disks == nil || *h.Disks != 1 {
+		t.Fatalf("disks = %v, want 1", h.Disks)
+	}
+}
+
+func TestFleetReturnsHostsWhenMetricsUnavailable(t *testing.T) {
+	srv := &Server{HostRecords: &fakeHostRecords{hosts: []schema.Host{{ID: "host"}}}}
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/fleet", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	var got []fleetHost
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || len(got) != 1 || got[0].CPU != nil {
+		t.Fatalf("hosts: %+v, error: %v", got, err)
+	}
+}
+
+type brokenFleetMetrics struct{ fakeMetrics }
+
+func (b *brokenFleetMetrics) QueryLatest(context.Context, string, time.Time, time.Time, ...*labels.Matcher) ([]metricstore.Sample, error) {
+	return nil, fmt.Errorf("metric store unavailable")
+}
+
+func TestFleetReturnsHostsWhenMetricsFail(t *testing.T) {
+	srv := &Server{HostRecords: &fakeHostRecords{hosts: []schema.Host{{ID: "host"}}}, Metrics: &brokenFleetMetrics{}}
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/fleet", nil))
+	var got []fleetHost
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); rec.Code != 200 || err != nil || len(got) != 1 || got[0].CPU != nil {
+		t.Fatalf("status %d hosts %+v err %v", rec.Code, got, err)
+	}
+}
+
+func TestFleetRealLatestMetrics(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	metrics, err := metricstore.Open(t.TempDir(), 7*24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer metrics.Close()
+	if err := metrics.Append(context.Background(), schema.Metric{Name: "bitacora_cpu_usage_ratio", HostID: "host", Labels: schema.Labels{"cpu": "total"}, Timestamp: now, Value: .5}); err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{HostRecords: &fakeHostRecords{hosts: []schema.Host{{ID: "host"}}}, Metrics: metrics}
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/fleet", nil))
+	var got []fleetHost
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); rec.Code != 200 || err != nil || len(got) != 1 || got[0].CPU == nil || *got[0].CPU != 50 {
+		t.Fatalf("status %d hosts %+v err %v", rec.Code, got, err)
+	}
+}
+
+func TestFleetReportingUsesOneMinuteThreshold(t *testing.T) {
+	now := time.Now().UTC()
+	srv := &Server{HostRecords: &fakeHostRecords{hosts: []schema.Host{{ID: "host"}}}, Metrics: &fakeMetrics{samples: map[string][]metricstore.Sample{"bitacora_cpu_usage_ratio": {{Labels: map[string]string{"host_id": "host", "cpu": "total"}, Timestamp: now.Add(-3 * time.Minute), Value: .5}}}}}
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/fleet", nil))
+	var got []fleetHost
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || len(got) != 1 || got[0].Reporting != "stale" {
+		t.Fatalf("got %+v, error %v", got, err)
 	}
 }

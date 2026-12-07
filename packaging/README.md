@@ -263,12 +263,24 @@ persist its own telemetry without gaining write access to helper output.
   without a matching ADR.
 - `systemd/bitacora-smart.service` + `systemd/bitacora-smart.timer` — the
   first privileged helper: root, no network, dies within
-  `RuntimeMaxSec=60`, runs every 15 minutes.
+  `TimeoutStartSec=60`, runs every 15 minutes.
 - `systemd/bitacora-vpn.service` + `systemd/bitacora-vpn.timer` — the
   second privileged helper (ADR-0016): root, `CAP_NET_ADMIN` for `wg`'s
   netlink queries, runs every 5 minutes. Unlike `bitacora-smart`, it does
   **not** set `PrivateNetwork=yes` — WireGuard interfaces are
   network-namespace scoped, so an isolated netns would see none of them.
+- `systemd/bitacora-dnf.service` + `systemd/bitacora-dnf.timer` — the
+  ADR-0017 update check for dnf hosts: root, network egress to the configured
+  mirrors, runs every 6 hours.
+
+  The three spool helpers run as `User=root` with `Group=bitacora`. Their
+  capability sets do not include `CAP_DAC_OVERRIDE`, so root reaches
+  `/var/lib/bitacora` (`bitacora:bitacora 0750`) only through that group, and
+  the group also makes every entry they publish `root:bitacora 0640`, readable
+  by the agent. They are `Type=oneshot`, so `TimeoutStartSec=` bounds them
+  (systemd ignores `RuntimeMaxSec=` for oneshot units). Hosts that worked
+  around a failing helper with a `SupplementaryGroups=bitacora` drop-in can
+  remove it once these units are installed.
 - `systemd/bitacora-package-executor.service` + `.path` — the ADR-0022
   package helper: root, started by systemd-path when the agent stages a
   request or an acknowledgement, runs one fixed apt operation and exits. See
@@ -276,6 +288,10 @@ persist its own telemetry without gaining write access to helper output.
   other helpers'.
 - `scripts/check-package-executor.sh` — destructive end-to-end check of that
   helper through its real units; disposable hosts and CI only.
+- `scripts/check-helper-units.sh` — end-to-end check of the three spool
+  helpers through their real units on a tree created by `provision-user.sh`:
+  each exits 0 and publishes an entry the `bitacora` user can read but not
+  forge; disposable hosts and CI only.
 - `rpm/` — AlmaLinux/RPM notes and the SELinux policy module source.
 - `unraid/` — UnRaid plugin skeleton and rc.d service wrapper for hosts without
   systemd.

@@ -401,7 +401,7 @@ export interface Dictionary {
   scheduleHeading: string;
   // "3 scheduled · 1 overdue", with never-run jobs counted in words so a job
   // that has never run is never read as fine.
-  scheduleSummary: (scheduled: number, overdue: number, neverRun: number) => string;
+  scheduleSummary: (scheduled: number, overdue: number, neverRun: number, failed: number) => string;
   scheduleTableLabel: string;
   scheduleColumn: Record<"job" | "cadence" | "next" | "last", string>;
   scheduleCadence: (span: string) => string;

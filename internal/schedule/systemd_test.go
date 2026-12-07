@@ -153,3 +153,50 @@ func TestSystemdMergedOrder(t *testing.T) {
 		t.Fatalf("order %v, want %v", names, want)
 	}
 }
+
+func TestSystemdLastResult(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name, result, start string
+		want                schema.JobStatus
+	}{
+		{"failed", "exit-code", now.Add(-time.Hour).Format(time.RFC3339), schema.JobFailed},
+		{"success", "success", now.Add(-time.Hour).Format(time.RFC3339), schema.JobSuccess},
+		{"never", "success", "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			timers := []schema.InventoryItem{{ID: "backup.timer", Attrs: schema.Labels{"unit": "backup.service", "active_state": "active", "next_elapse": now.Add(time.Hour).Format(time.RFC3339)}}}
+			services := []schema.InventoryItem{{ID: "backup.service", Attrs: schema.Labels{"result": tt.result, "exec_main_start": tt.start, "exec_main_status": "3"}}}
+			got := EvaluateSystemd(nil, nil, timers, services, now)
+			if len(got) != 1 || got[0].LastStatus != tt.want {
+				t.Fatalf("got %+v, want status %q", got, tt.want)
+			}
+			if tt.name == "failed" && (got[0].LastResult != "exit-code" || got[0].LastExitStatus == nil || *got[0].LastExitStatus != 3) {
+				t.Fatalf("missing failure details: %+v", got[0])
+			}
+		})
+	}
+}
+
+func TestFailedSystemdSortsBeforeOnTime(t *testing.T) {
+	now := time.Now().UTC()
+	start := now.Add(-time.Hour).Format(time.RFC3339)
+	timers := []schema.InventoryItem{{ID: "a.timer", Attrs: schema.Labels{"unit": "a.service", "active_state": "active"}}, {ID: "z.timer", Attrs: schema.Labels{"unit": "z.service", "active_state": "active"}}}
+	services := []schema.InventoryItem{{ID: "a.service", Attrs: schema.Labels{"result": "success", "exec_main_start": start}}, {ID: "z.service", Attrs: schema.Labels{"result": "exit-code", "exec_main_start": start}}}
+	got := EvaluateSystemd(nil, nil, timers, services, now)
+	if len(got) != 2 || got[0].Job != "z" {
+		t.Fatalf("order: %+v", got)
+	}
+}
+
+func TestDeclaredJobStatusOverridesSystemdResult(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	timers := []schema.InventoryItem{{ID: "backup.timer", Attrs: schema.Labels{"unit": "backup.service", "active_state": "active"}}}
+	services := []schema.InventoryItem{{ID: "backup.service", Attrs: schema.Labels{"result": "exit-code", "exec_main_start": now.Add(-time.Hour).Format(time.RFC3339)}}}
+	runs := []schema.Job{{JobName: "backup", StartedAt: now.Add(-2 * time.Hour), Status: schema.JobSuccess}}
+	got := EvaluateSystemd([]Declaration{{Job: "backup", Every: 24 * time.Hour}}, runs, timers, services, now)
+	if len(got) != 1 || got[0].LastStatus != schema.JobSuccess {
+		t.Fatalf("got %+v", got)
+	}
+}

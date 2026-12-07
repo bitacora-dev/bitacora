@@ -1,6 +1,7 @@
 package schedule
 
 import (
+	"strconv"
 	"strings"
 	"time"
 
@@ -75,6 +76,9 @@ func EvaluateSystemd(declared []Declaration, runs []schema.Job, timers, services
 		svc, found := serviceByName[timer.Attrs["unit"]]
 		ev := evaluateTimer(name, timer, svc, found, latest, now)
 		if d, ok := declaredByName[name]; ok {
+			if run, exists := latest[name]; exists {
+				ev.LastStatus = run.Status
+			}
 			ev = mergeDeclared(ev, d, now)
 		}
 		result[name] = ev
@@ -97,6 +101,16 @@ func evaluateTimer(name string, timer, svc schema.InventoryItem, found bool, lat
 		LastStartedAt:  instant(svc.Attrs["exec_main_start"]),
 		LastFinishedAt: instant(svc.Attrs["exec_main_exit"]),
 		LastResult:     svc.Attrs["result"],
+	}
+	if status, err := strconv.Atoi(svc.Attrs["exec_main_status"]); err == nil {
+		ev.LastExitStatus = &status
+	}
+	if ev.LastStartedAt != nil && ev.LastResult != "" {
+		if ev.LastResult == "success" {
+			ev.LastStatus = schema.JobSuccess
+		} else {
+			ev.LastStatus = schema.JobFailed
+		}
 	}
 	if run, ok := latest[name]; ok && (ev.LastStartedAt == nil || !run.StartedAt.Before(*ev.LastStartedAt)) {
 		t := run.StartedAt.UTC()

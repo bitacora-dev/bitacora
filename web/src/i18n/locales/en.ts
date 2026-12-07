@@ -463,10 +463,10 @@ export const en: Dictionary = {
   jobLogsButton: "View its logs",
   jobLogsAria: (jobName) => `View the log lines for operation ${jobName}`,
   jobStatus: { success: "success", warning: "warning", failed: "failed", timeout: "timed out", killed: "killed", running: "running" },
-  scheduleHeading: "Upcoming backups",
-  scheduleSummary: (scheduled, overdue, neverRun) =>
-    `${scheduled} scheduled · ${overdue} overdue${neverRun > 0 ? ` · ${neverRun} never run` : ""}`,
-  scheduleTableLabel: "Scheduled backups",
+  scheduleHeading: "Scheduled jobs",
+  scheduleSummary: (scheduled, overdue, neverRun, failed) =>
+    `${scheduled} scheduled · ${overdue} overdue${neverRun > 0 ? ` · ${neverRun} never run` : ""}${failed > 0 ? ` · ${failed} failed` : ""}`,
+  scheduleTableLabel: "Scheduled jobs",
   scheduleColumn: { job: "Job", cadence: "Cadence", next: "Next run", last: "Last result" },
   scheduleCadence: (span) => `every ${span}`,
   scheduleExpectedIn: (relative) => `expected ${relative}`,

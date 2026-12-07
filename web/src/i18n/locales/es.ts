@@ -463,10 +463,10 @@ export const es: Dictionary = {
   jobLogsButton: "Ver sus logs",
   jobLogsAria: (jobName) => `Ver las líneas de log de la operación ${jobName}`,
   jobStatus: { success: "correcta", warning: "advertencia", failed: "fallida", timeout: "agotada", killed: "interrumpida", running: "en curso" },
-  scheduleHeading: "Próximas copias",
-  scheduleSummary: (scheduled, overdue, neverRun) =>
-    `${scheduled} ${scheduled === 1 ? "programada" : "programadas"} · ${overdue} ${overdue === 1 ? "atrasada" : "atrasadas"}${neverRun > 0 ? ` · ${neverRun} ${neverRun === 1 ? "nunca ejecutada" : "nunca ejecutadas"}` : ""}`,
-  scheduleTableLabel: "Copias programadas",
+  scheduleHeading: "Trabajos programados",
+  scheduleSummary: (scheduled, overdue, neverRun, failed) =>
+    `${scheduled} ${scheduled === 1 ? "programada" : "programadas"} · ${overdue} ${overdue === 1 ? "atrasada" : "atrasadas"}${neverRun > 0 ? ` · ${neverRun} ${neverRun === 1 ? "nunca ejecutada" : "nunca ejecutadas"}` : ""}${failed > 0 ? ` · ${failed} ${failed === 1 ? "fallida" : "fallidas"}` : ""}`,
+  scheduleTableLabel: "Trabajos programados",
   scheduleColumn: { job: "Trabajo", cadence: "Cadencia", next: "Próxima ejecución", last: "Último resultado" },
   scheduleCadence: (span) => `cada ${span}`,
   scheduleExpectedIn: (relative) => `esperada ${relative}`,

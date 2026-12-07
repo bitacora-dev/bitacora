@@ -3,7 +3,7 @@ import type { ScheduledJobEvaluation } from "../api";
 import { useTranslation } from "../i18n";
 import { formatAge, formatRelativeInstant, formatSpan } from "../relativeTime";
 
-// "Upcoming backups" (ADR-0030). The hub evaluates each declared job against
+// Scheduled jobs (ADR-0030 and ADR-0031). The hub evaluates each declared job against
 // the runs it knows and sends the verdict; this panel renders that verdict and
 // never recomputes lateness. Relative-time wording is formatting, not
 // evaluation, so it is done here against `now`.
@@ -35,7 +35,8 @@ export default function ScheduledJobsPanel({ evaluations, now = Date.now() }: Pr
   const undeclared = all.filter((e) => e.state === "undeclared");
   const overdue = declared.filter((e) => e.state === "overdue").length;
   const neverRun = declared.filter((e) => e.state === "never_run").length;
-  const attention = overdue + neverRun > 0;
+  const failed = declared.filter((e) => e.last_status === "failed").length;
+  const attention = overdue + neverRun + failed > 0;
 
   return (
     <article className="control-panel inventory-panel schedule-panel">
@@ -43,7 +44,7 @@ export default function ScheduledJobsPanel({ evaluations, now = Date.now() }: Pr
         <h2>{t.scheduleHeading}</h2>
       </div>
       <p className={attention ? "schedule-summary schedule-summary--attention" : "schedule-summary"} role="status">
-        {t.scheduleSummary(declared.length, overdue, neverRun)}
+        {t.scheduleSummary(declared.length, overdue, neverRun, failed)}
       </p>
       <table className="schedule-table" aria-label={t.scheduleTableLabel}>
         <thead>
@@ -101,6 +102,7 @@ function ScheduleRow({ evaluation: e, now }: { evaluation: ScheduledJobEvaluatio
                 {t.scheduleLastRun(lastRelative)}
               </span>
             )}
+            {e.source === "systemd" && e.last_status === "failed" && e.last_result && e.last_result !== "success" && <span> · {e.last_result}</span>}
           </>
         ) : lastRelative ? (
           <span className="schedule-last-age" title={e.last_started_at ? new Date(e.last_started_at).toLocaleString(intlTag) : undefined}>

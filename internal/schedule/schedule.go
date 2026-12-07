@@ -54,6 +54,7 @@ const (
 
 // Evaluation is the result for one job. Last result is an independent axis:
 // LastStatus says how the most recent run ended and never changes State.
+// Failed systemd jobs sort ahead of non-overdue jobs.
 type Evaluation struct {
 	Job   string `json:"job"`
 	State State  `json:"state"`
@@ -65,7 +66,8 @@ type Evaluation struct {
 	RunningSince   *time.Time `json:"running_since,omitempty"`
 	LastFinishedAt *time.Time `json:"last_finished_at,omitempty"`
 	// LastResult is the systemd Result of the service (e.g. "success").
-	LastResult string `json:"last_result,omitempty"`
+	LastResult     string `json:"last_result,omitempty"`
+	LastExitStatus *int   `json:"last_exit_status,omitempty"`
 	// Visible says whether the summary shows the job by default. Declared
 	// jobs are always visible; systemd-only jobs follow ADR-0031.
 	Visible bool   `json:"visible"`
@@ -154,8 +156,8 @@ func Evaluate(declared []Declaration, runs []schema.Job, now time.Time) []Evalua
 func sortEvaluations(out []Evaluation) {
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
-		if rank(a.State) != rank(b.State) {
-			return rank(a.State) < rank(b.State)
+		if evaluationRank(a) != evaluationRank(b) {
+			return evaluationRank(a) < evaluationRank(b)
 		}
 		switch a.State {
 		case StateOverdue:
@@ -174,20 +176,27 @@ func sortEvaluations(out []Evaluation) {
 	})
 }
 
+func evaluationRank(e Evaluation) int {
+	if e.Source == SourceSystemd && e.State != StateOverdue && e.LastStatus == schema.JobFailed {
+		return 1
+	}
+	return rank(e.State)
+}
+
 func rank(s State) int {
 	switch s {
 	case StateOverdue:
 		return 0
 	case StateNeverRun:
-		return 1
-	case StateTimerInactive:
 		return 2
-	case StateRunning:
+	case StateTimerInactive:
 		return 3
-	case StateOnTime:
+	case StateRunning:
 		return 4
+	case StateOnTime:
+		return 5
 	}
-	return 5
+	return 6
 }
 
 // Inventory item attribute keys of a scheduled_job item. The item ID and

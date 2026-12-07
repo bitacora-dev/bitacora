@@ -223,6 +223,7 @@ export interface ScheduledJobEvaluation {
   last_finished_at?: string;
   // The systemd Result of the service (e.g. "success", "exit-code").
   last_result?: string;
+  last_exit_status?: number;
   // Whether the hub shows the job by default; always true for declared jobs.
   visible?: boolean;
   origin?: string;

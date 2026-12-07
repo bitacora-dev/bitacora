@@ -32,7 +32,7 @@ describe("ScheduledJobsPanel", () => {
 
   it("renders an on-time job with its expected run labelled as expected", () => {
     const html = render([evaluation({})]);
-    expect(html).toContain("Próximas copias");
+    expect(html).toContain("Trabajos programados");
     expect(html).toContain("1 programada · 0 atrasadas");
     expect(html).toContain("cada 1 día");
     expect(html).toMatch(/esperada dentro de 14 horas/);
@@ -96,6 +96,14 @@ describe("ScheduledJobsPanel", () => {
     expect(en.scheduleRunning).toBe("running");
     expect(en.scheduleRunningSince("10 minutes ago")).toBe("running, started 10 minutes ago");
     expect(en.scheduleTimerInactive).toBe("timer inactive");
+  });
+
+  it("counts and describes a failed discovered run", () => {
+    const html = render([evaluation({source: "systemd", last_status: "failed", last_result: "exit-code", last_started_at: "2026-12-01T09:00:00Z"})]);
+    expect(html).toContain("1 fallida");
+    expect(html).toContain("hace 3 horas");
+    expect(html).toContain("exit-code");
+    expect(html).toContain("schedule-summary--attention");
   });
 
   it("keeps the cadence in a column the phone layout can hide", () => {

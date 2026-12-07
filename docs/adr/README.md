@@ -52,6 +52,7 @@ consecuencias, incluidas las malas.
 | [0029](0029-modo-vivo-bajo-demanda.md) | Modo en vivo bajo demanda para CPU y red | Propuesto |
 | [0030](0030-modelo-scheduled-job-y-deteccion-de-atrasos.md) | Modelo `scheduled_job` y detección de atrasos | Aceptado |
 | [0031](0031-descubrimiento-automatico-de-unidades-systemd.md) | Descubrimiento automático de unidades systemd | Aceptado |
+| [0032](0032-el-hub-distribuye-el-agente-e-instalador.md) | El hub distribuye el agente Linux y su instalador | Propuesto |
 
 ## Estado del proyecto
 

@@ -452,6 +452,20 @@ type TemperatureSeries struct {
 	Points []SeriesPoint `json:"points"`
 }
 
+// SensorSeries keeps one non-CPU hwmon sensor's samples together: a board,
+// chipset, NVMe, or NIC temperature, or a fan speed in rpm. Device is the
+// kernel device behind the chip and is empty for a virtual chip without one;
+// it is part of the identity because two drives report the same chip and
+// sensor names. Summary.SensorTemperatures and Summary.Fans are empty lists
+// on a host without such sensors, never a fabricated zero; a fan the sensor
+// reads as stopped is a 0 rpm point.
+type SensorSeries struct {
+	Chip   string        `json:"chip"`
+	Device string        `json:"device"`
+	Sensor string        `json:"sensor"`
+	Points []SeriesPoint `json:"points"`
+}
+
 // PublicSurface groups the internet-facing signals the public_surface
 // collector reports (ADR-0004 names them for the VPS case: "intentos SSH
 // fallidos, estado de fail2ban, reglas de firewall activas, consumo contra
@@ -550,6 +564,8 @@ type Summary struct {
 	CPU                     []SeriesPoint       `json:"cpu"`
 	CPUCores                []CPUSeries         `json:"cpu_cores"`
 	Temperatures            []TemperatureSeries `json:"temperatures"`
+	SensorTemperatures      []SensorSeries      `json:"sensor_temperatures"`
+	Fans                    []SensorSeries      `json:"fans"`
 	Memory                  []SeriesPoint       `json:"memory"`
 	MemoryTotalBytes        []SeriesPoint       `json:"memory_total_bytes"`
 	MemoryAvailableBytes    []SeriesPoint       `json:"memory_available_bytes"`
@@ -876,6 +892,16 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "querying temperature metrics", http.StatusInternalServerError)
 		return
 	}
+	sensorTemperatures, err := s.Metrics.Query(r.Context(), "bitacora_hwmon_temperature_celsius", from, now, hostMatcher)
+	if err != nil {
+		http.Error(w, "querying sensor temperature metrics", http.StatusInternalServerError)
+		return
+	}
+	fans, err := s.Metrics.Query(r.Context(), "bitacora_fan_speed_rpm", from, now, hostMatcher)
+	if err != nil {
+		http.Error(w, "querying fan speed metrics", http.StatusInternalServerError)
+		return
+	}
 	mem, err := s.Metrics.Query(r.Context(), "bitacora_memory_used_ratio", from, now, hostMatcher)
 	if err != nil {
 		http.Error(w, "querying memory metrics", http.StatusInternalServerError)
@@ -1015,6 +1041,8 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		CPU:                       toSeries(cpu),
 		CPUCores:                  cpuCoreSeries(cpuCores),
 		Temperatures:              temperatureSeries(temperatures),
+		SensorTemperatures:        sensorSeries(sensorTemperatures),
+		Fans:                      sensorSeries(fans),
 		Memory:                    toSeries(mem),
 		MemoryTotalBytes:          toSeries(memTotal),
 		MemoryAvailableBytes:      toSeries(memAvailable),
@@ -1190,6 +1218,36 @@ func cpuCoreSeries(samples []metricstore.Sample) []CPUSeries {
 		return cores[i].CPU < cores[j].CPU
 	})
 	return cores
+}
+
+// sensorSeries groups samples by chip, device, and sensor, ordered by that
+// identity so the panel's rows do not reshuffle between polls.
+func sensorSeries(samples []metricstore.Sample) []SensorSeries {
+	type key struct{ chip, device, sensor string }
+	bySensor := make(map[key][]metricstore.Sample)
+	for _, sample := range samples {
+		k := key{chip: sample.Labels["chip"], device: sample.Labels["device"], sensor: sample.Labels["sensor"]}
+		if k.chip == "" || k.sensor == "" {
+			continue
+		}
+		bySensor[k] = append(bySensor[k], sample)
+	}
+
+	out := make([]SensorSeries, 0, len(bySensor))
+	for k, points := range bySensor {
+		sort.Slice(points, func(i, j int) bool { return points[i].Timestamp.Before(points[j].Timestamp) })
+		out = append(out, SensorSeries{Chip: k.chip, Device: k.device, Sensor: k.sensor, Points: toSeries(points)})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Chip != out[j].Chip {
+			return out[i].Chip < out[j].Chip
+		}
+		if out[i].Device != out[j].Device {
+			return out[i].Device < out[j].Device
+		}
+		return out[i].Sensor < out[j].Sensor
+	})
+	return out
 }
 
 func temperatureSeries(samples []metricstore.Sample) []TemperatureSeries {

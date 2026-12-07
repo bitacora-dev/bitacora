@@ -1,5 +1,11 @@
 // Package packageactions imports terminal results written by the privileged
 // ADR-0022 package helper. The agent only reads those files and sends jobs.
+//
+// The agent cannot write the root-owned result directory, so it cannot remove
+// a result it has imported. Instead it stages an acknowledgement in the
+// request directory, which it can already write; that wakes the helper, which
+// deletes the result. Results with an acknowledgement are never imported
+// again, so each one is imported exactly once and none accumulates.
 package packageactions
 
 import (
@@ -7,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/bitacora-dev/bitacora/internal/collector"
 	"github.com/bitacora-dev/bitacora/internal/packageexecutor"
@@ -14,7 +21,13 @@ import (
 )
 
 type Collector struct {
-	ResultDir         string
+	ResultDir  string
+	RequestDir string
+	// importing serializes cycles. Every output line is fsynced into the
+	// agent buffer, so importing a large upgrade takes longer than the
+	// runtime's collect timeout; the runtime then starts the next cycle while
+	// this one still runs.
+	importing         sync.Mutex
 	hostID            string
 	requestCollection func(string)
 }
@@ -23,7 +36,7 @@ type Collector struct {
 // callback requests collection through the runtime without coupling this
 // package to the scheduler implementation.
 func New(requestCollection ...func(string)) *Collector {
-	c := &Collector{ResultDir: packageexecutor.DefaultResultDir}
+	c := &Collector{ResultDir: packageexecutor.DefaultResultDir, RequestDir: packageexecutor.DefaultRequestDir}
 	if len(requestCollection) > 0 {
 		c.requestCollection = requestCollection[0]
 	}
@@ -39,10 +52,23 @@ func (c *Collector) Init(_ context.Context, cfg collector.Config, host *collecto
 	if value, ok := cfg["result_dir"].(string); ok && value != "" {
 		c.ResultDir = value
 	}
+	if value, ok := cfg["request_dir"].(string); ok && value != "" {
+		c.RequestDir = value
+	}
 	return nil
 }
 
+// Collect imports every unacknowledged result. A cycle that starts while an
+// earlier one is still importing returns at once: importing the same result
+// twice would duplicate it, and waiting would time out again — three
+// timeouts in a row disable the collector until the agent restarts. The
+// earlier cycle keeps going after the runtime stops waiting for it, so its
+// result is still imported and acknowledged.
 func (c *Collector) Collect(_ context.Context, sink collector.Sink) error {
+	if !c.importing.TryLock() {
+		return nil
+	}
+	defer c.importing.Unlock()
 	entries, err := os.ReadDir(c.ResultDir)
 	if os.IsNotExist(err) {
 		return nil
@@ -55,12 +81,15 @@ func (c *Collector) Collect(_ context.Context, sink collector.Sink) error {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
 			continue
 		}
+		if packageexecutor.Acknowledged(c.RequestDir, strings.TrimSuffix(entry.Name(), ".json")) {
+			continue
+		}
 		path := filepath.Join(c.ResultDir, entry.Name())
 		result, err := packageexecutor.ReadResult(path)
 		if err != nil {
 			continue
 		}
-		if !validResult(result) {
+		if !validResult(result) || result.ID+".json" != entry.Name() {
 			continue
 		}
 		job := schema.Job{
@@ -82,7 +111,7 @@ func (c *Collector) Collect(_ context.Context, sink collector.Sink) error {
 			sink.LogLines("package-action", outputLines(result, c.hostID))
 		}
 		refreshPackageInventory = refreshPackageInventory || shouldRefreshPackageInventory(result)
-		if err := os.Remove(path); err != nil {
+		if err := packageexecutor.Acknowledge(c.RequestDir, result.ID); err != nil {
 			return err
 		}
 	}

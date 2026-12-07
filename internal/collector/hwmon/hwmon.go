@@ -1,4 +1,5 @@
-// Package hwmon emits bounded CPU temperature metrics from Linux hwmon.
+// Package hwmon emits bounded CPU temperature, fan speed, and board sensor
+// metrics from Linux hwmon.
 package hwmon
 
 import (
@@ -14,9 +15,19 @@ import (
 
 const defaultSysRoot = "/sys"
 
-// maxCPUSensors bounds this collector to 128 active series per host, leaving
-// ample room inside ADR-0006's 2,000-series host budget.
-const maxCPUSensors = 128
+// Metric names. CPUTemperatureMetric keeps its original contract (labels
+// chip and sensor) because alert rules already reference it.
+const (
+	CPUTemperatureMetric    = "bitacora_cpu_temperature_celsius"
+	FanSpeedMetric          = "bitacora_fan_speed_rpm"
+	SensorTemperatureMetric = "bitacora_hwmon_temperature_celsius"
+)
+
+// maxSeries bounds this collector to 128 active series per host, leaving
+// ample room inside ADR-0006's 2,000-series host budget. When a host exposes
+// more, the series are kept in priority order (see priority) and the tail is
+// dropped.
+const maxSeries = 128
 
 var cpuChips = map[string]bool{
 	"coretemp": true,
@@ -24,10 +35,33 @@ var cpuChips = map[string]bool{
 	"zenpower": true,
 }
 
-// Collector reports only CPU-package and CPU-core sensors. Disk, chipset,
-// VRM, and power-supply hwmon devices are intentionally excluded: one
-// bounded CPU sensor family is useful to the CPU panel without consuming the
-// unguarded per-host series budget with every device's auxiliary sensors.
+// priority is the explicit order in which series survive the maxSeries cap.
+// Lower is kept first, so the last tier is the first one dropped:
+//
+//  1. CPU temperatures: the CPU panel and the ADR-0009 example alert depend
+//     on them, and a host has a handful.
+//  2. Fan speeds: one per header, rarely more than a dozen, and the only
+//     source of the fan line.
+//  3. Every other temperature (board, chipset, NVMe, NIC, ...): the most
+//     numerous family, since every disk and add-in card can bring its own.
+type priority int
+
+const (
+	priorityCPUTemperature priority = iota
+	priorityFan
+	prioritySensorTemperature
+)
+
+// series is one candidate sample before the cap is applied.
+type series struct {
+	priority priority
+	metric   string
+	value    float64
+	labels   collector.Labels
+}
+
+// Collector reports CPU temperatures, fan speeds, and the remaining hwmon
+// temperatures, at most maxSeries series per host.
 type Collector struct{ sysRoot string }
 
 // New returns a collector using the host sysfs mount.
@@ -51,7 +85,8 @@ func (c *Collector) Init(_ context.Context, cfg collector.Config, _ *collector.H
 }
 
 // Collect implements collector.Collector. An absent or unreadable sensor is
-// omitted rather than represented as a fabricated zero-degree measurement.
+// omitted rather than represented as a fabricated zero measurement; a fan the
+// driver reads as 0 rpm is reported, because a stopped fan is a fact.
 func (c *Collector) Collect(ctx context.Context, sink collector.Sink) error {
 	select {
 	case <-ctx.Done():
@@ -59,40 +94,97 @@ func (c *Collector) Collect(ctx context.Context, sink collector.Sink) error {
 	default:
 	}
 
-	temperatures, err := sharedhwmon.ReadTemperatures(filepath.Join(c.sysRoot, "class", "hwmon"))
-	if err != nil {
-		return nil
+	root := filepath.Join(c.sysRoot, "class", "hwmon")
+	var candidates []series
+	if temperatures, err := sharedhwmon.ReadTemperatures(root); err == nil {
+		for _, temperature := range temperatures {
+			candidates = append(candidates, temperatureSeries(temperature))
+		}
 	}
-	cpuTemperatures := make([]sharedhwmon.Temperature, 0, len(temperatures))
-	for _, temperature := range temperatures {
-		if !cpuChips[temperature.Chip] {
-			continue
+	if fans, err := sharedhwmon.ReadFans(root); err == nil {
+		for _, fan := range fans {
+			candidates = append(candidates, series{
+				priority: priorityFan,
+				metric:   FanSpeedMetric,
+				value:    float64(fan.RPM),
+				labels:   deviceLabels(fan.Chip, fan.Device, sensorName(fan.Label, fan.Input)),
+			})
 		}
-		cpuTemperatures = append(cpuTemperatures, temperature)
 	}
-	sort.Slice(cpuTemperatures, func(i, j int) bool {
-		left, right := metricSensorName(cpuTemperatures[i]), metricSensorName(cpuTemperatures[j])
-		if cpuTemperatures[i].Chip == cpuTemperatures[j].Chip {
-			return left < right
-		}
-		return cpuTemperatures[i].Chip < cpuTemperatures[j].Chip
-	})
-	for index, temperature := range cpuTemperatures {
-		if index >= maxCPUSensors {
-			break
-		}
-		sink.Gauge("bitacora_cpu_temperature_celsius", float64(temperature.MilliC)/1000, collector.Labels{
-			"chip":   temperature.Chip,
-			"sensor": metricSensorName(temperature),
-		})
+
+	for _, s := range capSeries(candidates) {
+		sink.Gauge(s.metric, s.value, s.labels)
 	}
 	return nil
 }
 
-func metricSensorName(temperature sharedhwmon.Temperature) string {
-	sensor := temperature.Label
+func temperatureSeries(temperature sharedhwmon.Temperature) series {
+	value := float64(temperature.MilliC) / 1000
+	sensor := sensorName(temperature.Label, temperature.Input)
+	if cpuChips[temperature.Chip] {
+		return series{
+			priority: priorityCPUTemperature,
+			metric:   CPUTemperatureMetric,
+			value:    value,
+			labels:   collector.Labels{"chip": temperature.Chip, "sensor": sensor},
+		}
+	}
+	return series{
+		priority: prioritySensorTemperature,
+		metric:   SensorTemperatureMetric,
+		value:    value,
+		labels:   deviceLabels(temperature.Chip, temperature.Device, sensor),
+	}
+}
+
+// deviceLabels identifies a non-CPU sensor. The device label separates two
+// chips with the same driver name (two NVMe drives both report "nvme" and
+// "Composite"); a virtual chip without a device link simply has none.
+func deviceLabels(chip, device, sensor string) collector.Labels {
+	labels := collector.Labels{"chip": chip, "sensor": sensor}
+	if device != "" {
+		labels["device"] = device
+	}
+	return labels
+}
+
+// capSeries orders candidates by priority and stable identity, drops exact
+// duplicates (two virtual chips without a device link and the same name), and
+// keeps at most maxSeries. Sorting by identity rather than by hwmonN keeps the
+// surviving set stable across reboots that renumber the directories.
+func capSeries(candidates []series) []series {
+	sort.SliceStable(candidates, func(i, j int) bool {
+		if candidates[i].priority != candidates[j].priority {
+			return candidates[i].priority < candidates[j].priority
+		}
+		return identity(candidates[i]) < identity(candidates[j])
+	})
+	kept := make([]series, 0, min(len(candidates), maxSeries))
+	seen := make(map[string]bool, len(candidates))
+	for _, s := range candidates {
+		if len(kept) >= maxSeries {
+			break
+		}
+		key := identity(s)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		kept = append(kept, s)
+	}
+	return kept
+}
+
+func identity(s series) string {
+	return s.metric + "\x00" + s.labels["chip"] + "\x00" + s.labels["device"] + "\x00" + s.labels["sensor"]
+}
+
+// sensorName prefers the driver's label and falls back to the input name
+// ("temp1", "fan2"), normalised to a lower-case, underscore-separated token.
+func sensorName(label, input string) string {
+	sensor := label
 	if sensor == "" {
-		sensor = temperature.Input
+		sensor = input
 	}
 	return strings.ToLower(strings.Join(strings.Fields(sensor), "_"))
 }

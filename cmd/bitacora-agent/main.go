@@ -146,11 +146,9 @@ func main() {
 					logger.Printf("rejected unsupported package operation after validation")
 					return
 				}
-				if err := packageexecutor.Enqueue(packageexecutor.DefaultRequestDir, request); err != nil {
+				if err := queuePackageAction(packageexecutor.DefaultRequestDir, request, sink, time.Now().UTC()); err != nil {
 					logger.Printf("queueing package operation %s: %v", request.Operation, err)
-					return
 				}
-				sink.Job(schema.Job{ID: request.ID, JobName: string(request.Operation), HostID: hostID, StartedAt: time.Now().UTC(), Status: schema.JobRunning, Trigger: "systemd-path", Schema: schema.CurrentSchemaVersion})
 			}
 		}
 		flushOptions := agentbuffer.FlushOptions{
@@ -328,7 +326,9 @@ func buildRegistry(requestCollection func(string), actionLists ...agentactions.A
 	reg.Register(pkgupdates.New(pkgupdates.ActionAvailability{RefreshPackageCache: actions.RefreshPackageCache, ApplyPendingPackageUpdates: actions.ApplyPendingPackageUpdates, PackageCacheMaxAgeSeconds: actions.PackageCacheMaxAgeSeconds}), 6*time.Hour, 2*time.Minute)
 	// The privileged helper writes terminal results here; this collector only
 	// reads them and turns them into the job update and output log lines.
-	reg.Register(packageactions.New(requestCollection), 5*time.Second, time.Second)
+	// Importing a result fsyncs every output line into the buffer, so allow
+	// the most the runtime permits for a 5s interval (80%).
+	reg.Register(packageactions.New(requestCollection), 5*time.Second, 4*time.Second)
 	// bitacora-run spools finished jobs here while the agent socket is not
 	// served (ADR-0010). Listing an empty directory is the whole cost.
 	reg.Register(jobspool.New(), 5*time.Second, 2*time.Second)
@@ -342,6 +342,21 @@ func buildRegistry(requestCollection func(string), actionLists ...agentactions.A
 	// would be stored twice.
 	reg.Register(systemdunits.New(), 30*time.Second, 10*time.Second)
 	return reg
+}
+
+// queuePackageAction stages a validated request for the systemd path helper
+// and reports the job as running. If staging fails, the order has already
+// been consumed and will not be delivered again, so the job is reported as
+// failed at once instead of leaving the hub waiting on it.
+func queuePackageAction(dir string, request packageexecutor.Request, jobs interface{ Job(schema.Job) }, now time.Time) error {
+	job := schema.Job{ID: request.ID, JobName: string(request.Operation), HostID: request.HostID, StartedAt: now, Status: schema.JobRunning, Trigger: "systemd-path", Schema: schema.CurrentSchemaVersion}
+	if err := packageexecutor.Enqueue(dir, request); err != nil {
+		job.Status, job.ExitCode, job.FinishedAt = schema.JobFailed, 1, now
+		jobs.Job(job)
+		return err
+	}
+	jobs.Job(job)
+	return nil
 }
 
 func packageActionRequest(order *bitacorapb.PendingPackageOperation, hostID string) (packageexecutor.Request, bool) {

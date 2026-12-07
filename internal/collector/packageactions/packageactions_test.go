@@ -43,6 +43,7 @@ func TestCollectorEmitsTerminalJobAndOutput(t *testing.T) {
 	}
 	c := New()
 	c.ResultDir = dir
+	c.RequestDir = t.TempDir()
 	if err := c.Init(context.Background(), nil, &collector.HostInfo{ID: "host-a"}); err != nil {
 		t.Fatal(err)
 	}
@@ -119,6 +120,7 @@ func TestCollectorRequestsPackageInventoryOnlyAfterSuccessfulApply(t *testing.T)
 				calls++
 			})
 			c.ResultDir = dir
+			c.RequestDir = t.TempDir()
 			if err := c.Init(context.Background(), nil, &collector.HostInfo{ID: "host-a"}); err != nil {
 				t.Fatal(err)
 			}
@@ -129,5 +131,130 @@ func TestCollectorRequestsPackageInventoryOnlyAfterSuccessfulApply(t *testing.T)
 				t.Fatalf("collection requests = %d, want %d", calls, tt.wantCalls)
 			}
 		})
+	}
+}
+
+func TestCollectorImportsEachResultOnceWithoutWriteAccessToResults(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the directory permissions this test relies on")
+	}
+	resultDir := t.TempDir()
+	requestDir := t.TempDir()
+	now := time.Now().UTC()
+	result := packageexecutor.Result{
+		Request:   packageexecutor.Request{ID: "apply_1", HostID: "host-a", Operation: packageexecutor.ApplyPendingPackageUpdates},
+		StartedAt: now.Add(-time.Minute), FinishedAt: now, Status: packageexecutor.StatusSuccess, Output: "done\n",
+	}
+	data, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(resultDir, "apply_1.json"), data, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	// The agent's view in production: root:bitacora 0750, readable only.
+	if err := os.Chmod(resultDir, 0o550); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(resultDir, 0o750) })
+
+	c := New()
+	c.ResultDir, c.RequestDir = resultDir, requestDir
+	if err := c.Init(context.Background(), nil, &collector.HostInfo{ID: "host-a"}); err != nil {
+		t.Fatal(err)
+	}
+	sink := &recordingSink{}
+	for cycle := 0; cycle < 3; cycle++ {
+		if err := c.Collect(context.Background(), sink); err != nil {
+			t.Fatalf("cycle %d: %v", cycle, err)
+		}
+	}
+	if len(sink.jobs) != 1 || len(sink.logs) != 1 {
+		t.Fatalf("after 3 cycles: %d jobs, %d log lines; want the result imported once", len(sink.jobs), len(sink.logs))
+	}
+	if !packageexecutor.Acknowledged(requestDir, "apply_1") {
+		t.Fatal("imported result was not acknowledged for the helper to remove")
+	}
+	if _, err := os.Stat(filepath.Join(resultDir, "apply_1.json")); err != nil {
+		t.Fatalf("the agent must leave the result for the helper: %v", err)
+	}
+}
+
+func TestCollectorConfiguresRequestDir(t *testing.T) {
+	c := New()
+	if c.RequestDir != packageexecutor.DefaultRequestDir {
+		t.Fatalf("default RequestDir = %q", c.RequestDir)
+	}
+	if err := c.Init(context.Background(), collector.Config{"request_dir": "/tmp/requests"}, &collector.HostInfo{ID: "h"}); err != nil {
+		t.Fatal(err)
+	}
+	if c.RequestDir != "/tmp/requests" {
+		t.Fatalf("RequestDir = %q", c.RequestDir)
+	}
+}
+
+// blockingSink holds the first LogLines call until released, standing in for
+// an agent buffer that fsyncs every line of a large apt output.
+type blockingSink struct {
+	recordingSink
+	entered, release chan struct{}
+}
+
+func (s *blockingSink) LogLines(source string, lines []collector.LogLine) {
+	select {
+	case s.entered <- struct{}{}:
+		<-s.release
+	default:
+	}
+	s.recordingSink.LogLines(source, lines)
+}
+
+func TestCollectorDoesNotOverlapASlowImport(t *testing.T) {
+	resultDir, requestDir := t.TempDir(), t.TempDir()
+	now := time.Now().UTC()
+	data, err := json.Marshal(packageexecutor.Result{
+		Request:   packageexecutor.Request{ID: "big-apply", HostID: "host-a", Operation: packageexecutor.ApplyPendingPackageUpdates},
+		StartedAt: now.Add(-time.Minute), FinishedAt: now, Status: packageexecutor.StatusSuccess, Output: "Unpacking a\nSetting up a\n",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(resultDir, "big-apply.json"), data, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	c := New()
+	c.ResultDir, c.RequestDir = resultDir, requestDir
+	if err := c.Init(context.Background(), nil, &collector.HostInfo{ID: "host-a"}); err != nil {
+		t.Fatal(err)
+	}
+	sink := &blockingSink{entered: make(chan struct{}), release: make(chan struct{})}
+	first := make(chan error, 1)
+	go func() { first <- c.Collect(context.Background(), sink) }()
+	<-sink.entered
+
+	// The runtime gave up on the first cycle (its timeout is short) and
+	// starts the next one while the first is still importing. The next one
+	// must neither import the same, still unacknowledged, result again nor
+	// block until the first finishes — three timeouts in a row disable the
+	// collector for the life of the agent.
+	second := make(chan error, 1)
+	go func() { second <- c.Collect(context.Background(), &sink.recordingSink) }()
+	select {
+	case err := <-second:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("an overlapping cycle waited for the slow import")
+	}
+	close(sink.release)
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.jobs) != 1 {
+		t.Fatalf("jobs = %d, want the result imported exactly once", len(sink.jobs))
+	}
+	if !packageexecutor.Acknowledged(requestDir, "big-apply") {
+		t.Fatal("slow import was not acknowledged")
 	}
 }

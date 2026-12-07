@@ -10,8 +10,18 @@ ExecStart=/usr/libexec/bitacora/bitacora-dnf
 # this one legitimately needs network egress: checking for updates means
 # querying the host's configured repository mirrors, not just reading
 # local state — so PrivateNetwork is deliberately NOT set here.
+#
+# Group=bitacora (ADR-0005): this unit keeps root's full capability set, so
+# it can traverse /var/lib/bitacora (bitacora:bitacora 0750) anyway, but the
+# spool directory (root:bitacora 0750, provision-user.sh) is not setgid: with
+# root's primary group every entry would be root:root 0640 and the agent could
+# not read it. Running with the bitacora group makes it root:bitacora 0640.
 User=root
+Group=bitacora
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/var/lib/bitacora/spool
-RuntimeMaxSec=120
+# Type=oneshot ignores RuntimeMaxSec=; the start timeout is the bound. The
+# helper gives up on its own after 2 minutes and still writes its entry, so
+# systemd only kills it if that fails; the margin keeps the two from racing.
+TimeoutStartSec=150

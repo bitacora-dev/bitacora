@@ -3408,3 +3408,24 @@ body {
 .server-list { list-style: none; padding: 0; display: grid; gap: .5rem; }
 .server-list-item { width: 100%; min-height: 44px; display: flex; justify-content: space-between; gap: 1rem; text-align: left; padding: .75rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--panel-strong); color: var(--text); }
 .server-list-item span { color: var(--label); }
+
+.fleet-header { display: flex; align-items: center; min-height: 44px; }
+.fleet-overview h2 { font-size: 1.15rem; margin: 1rem 0; }
+.fleet-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: .75rem; }
+.fleet-card { display: flex; flex-direction: column; gap: .65rem; width: 100%; min-width: 0; min-height: 44px; padding: 1rem; text-align: left; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: .5rem; cursor: pointer; }
+.fleet-card:hover, .fleet-card:focus-visible { border-color: var(--cyan); }
+.fleet-card--stale, .fleet-card--unknown { border-color: var(--red); }
+.fleet-card-title { display: flex; justify-content: space-between; gap: 1rem; font-size: 1rem; }
+.fleet-card-title strong { overflow-wrap: anywhere; }
+.fleet-card--stale .fleet-card-title > span, .fleet-card--unknown .fleet-card-title > span { color: var(--red); }
+.fleet-card-meta { color: var(--label); font-size: .75rem; overflow-wrap: anywhere; }
+.fleet-readings { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .65rem; }
+.fleet-readings span { display: flex; flex-direction: column; gap: .2rem; color: var(--label); font-size: .75rem; }
+.fleet-readings b { color: var(--text); font-size: .875rem; overflow-wrap: anywhere; }
+.fleet-attention { display: flex; flex-wrap: wrap; gap: .4rem .8rem; color: var(--label); font-size: .75rem; }
+.fleet-back { min-height: 44px; }
+.fleet-card--attention.fleet-card--reporting { border-color: var(--gold); }
+.fleet-card--attention.fleet-card--reporting .fleet-card-title > span { color: var(--gold); }
+.fleet-card-title > strong { min-width: 0; flex: 1; }
+.fleet-card-title > span { flex-shrink: 0; }
+.fleet-readings > span:nth-child(4) { grid-column: span 2; }

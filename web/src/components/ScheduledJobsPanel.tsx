@@ -73,6 +73,11 @@ function ScheduleRow({ evaluation: e, now }: { evaluation: ScheduledJobEvaluatio
     next = <span className="schedule-state schedule-state--overdue" title={exact}>{t.scheduleOverdueFor(formatSpan(e.overdue_seconds ?? 0, intlTag))}</span>;
   } else if (e.state === "never_run") {
     next = <span className="schedule-state schedule-state--never" title={t.scheduleNeverRunDetail}>{t.scheduleNeverRun}</span>;
+  } else if (e.state === "running") {
+    const since = formatAge(e.running_since, intlTag, now);
+    next = <span className="schedule-state" title={e.running_since ? new Date(e.running_since).toLocaleString(intlTag) : undefined}>{since ? t.scheduleRunningSince(since) : t.scheduleRunning}</span>;
+  } else if (e.state === "timer_inactive") {
+    next = <span className="schedule-state schedule-state--never" title={t.scheduleTimerInactiveDetail}>{t.scheduleTimerInactive}</span>;
   } else if (e.state === "on_time") {
     const relative = formatRelativeInstant(e.next_expected_at, intlTag, now);
     next = <span className="schedule-state" title={exact}>{relative ? t.scheduleExpectedIn(relative) : t.scheduleNoRunKnown}</span>;
@@ -84,7 +89,7 @@ function ScheduleRow({ evaluation: e, now }: { evaluation: ScheduledJobEvaluatio
     <tr className={`schedule-row schedule-row--${e.state}`}>
       <th scope="row" className="schedule-cell-job">{e.job}</th>
       <td className="schedule-col-cadence" data-label={t.scheduleColumn.cadence}>
-        {e.every_seconds ? t.scheduleCadence(formatSpan(e.every_seconds, intlTag, true)) : ""}
+        {e.every_seconds ? t.scheduleCadence(formatSpan(e.every_seconds, intlTag, true)) : (e.schedule ?? "")}
       </td>
       <td data-label={t.scheduleColumn.next}>{next}</td>
       <td data-label={t.scheduleColumn.last}>
@@ -97,6 +102,10 @@ function ScheduleRow({ evaluation: e, now }: { evaluation: ScheduledJobEvaluatio
               </span>
             )}
           </>
+        ) : lastRelative ? (
+          <span className="schedule-last-age" title={e.last_started_at ? new Date(e.last_started_at).toLocaleString(intlTag) : undefined}>
+            {t.scheduleLastRun(lastRelative)}
+          </span>
         ) : (
           <span className="schedule-state schedule-state--none">{t.scheduleNoRunKnown}</span>
         )}

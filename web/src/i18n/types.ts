@@ -395,6 +395,11 @@ export interface Dictionary {
   scheduleNeverRun: string;
   scheduleNeverRunDetail: string;
   scheduleUndeclared: string;
+  // ADR-0031 states of a job derived from a discovered systemd timer.
+  scheduleRunning: string;
+  scheduleRunningSince: (relative: string) => string;
+  scheduleTimerInactive: string;
+  scheduleTimerInactiveDetail: string;
   scheduleLastRun: (relative: string) => string;
   scheduleLastResult: Record<"success" | "warning" | "failed" | "timeout" | "killed" | "running", string>;
   scheduleNoRunKnown: string;

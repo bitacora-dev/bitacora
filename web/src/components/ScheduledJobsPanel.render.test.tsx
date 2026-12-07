@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ScheduledJobEvaluation } from "../api";
 import { LocaleProvider } from "../i18n";
+import { en } from "../i18n/locales/en";
 import ScheduledJobsPanel from "./ScheduledJobsPanel";
 
 const NOW = Date.parse("2026-12-01T12:00:00Z");
@@ -73,6 +74,28 @@ describe("ScheduledJobsPanel", () => {
     ]);
     expect(html).toContain("sin programación declarada");
     expect(html).toContain("1 programada · 0 atrasadas");
+  });
+
+  it("labels a running systemd job as running, never as undeclared", () => {
+    const html = render([evaluation({ source: "systemd", state: "running", every_seconds: undefined, schedule: "daily", running_since: "2026-12-01T11:50:00Z", last_status: undefined, last_started_at: "2026-12-01T11:50:00Z" })]);
+    expect(html).toContain("en ejecución, inicio hace 10 minutos");
+    expect(html).toContain("daily");
+    expect(html).toContain("inicio hace 10 minutos");
+    expect(html).not.toContain("sin programación declarada");
+    expect(html).not.toContain("sin ejecuciones conocidas");
+  });
+
+  it("labels an inactive systemd timer as such, never as undeclared", () => {
+    const html = render([evaluation({ source: "systemd", state: "timer_inactive", every_seconds: undefined, schedule: "weekly", next_expected_at: undefined, last_status: undefined, last_started_at: undefined })]);
+    expect(html).toContain("temporizador inactivo");
+    expect(html).toContain("weekly");
+    expect(html).not.toContain("sin programación declarada");
+  });
+
+  it("has English labels for the systemd states", () => {
+    expect(en.scheduleRunning).toBe("running");
+    expect(en.scheduleRunningSince("10 minutes ago")).toBe("running, started 10 minutes ago");
+    expect(en.scheduleTimerInactive).toBe("timer inactive");
   });
 
   it("keeps the cadence in a column the phone layout can hide", () => {

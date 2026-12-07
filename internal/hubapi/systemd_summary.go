@@ -2,7 +2,6 @@ package hubapi
 
 import (
 	"context"
-	"strings"
 	"time"
 
 	"github.com/bitacora-dev/bitacora/internal/schedule"
@@ -56,8 +55,8 @@ func (s *Server) systemdSummary(ctx context.Context, host string, declared []sch
 	}
 	names := make([]string, 0, len(timers.Items))
 	for _, item := range timers.Items {
-		if strings.HasSuffix(item.Attrs["unit"], ".service") {
-			names = append(names, strings.TrimSuffix(item.Attrs["unit"], ".service"))
+		if name, ok := schedule.TimerJob(item); ok {
+			names = append(names, name)
 		}
 	}
 	for _, d := range declared {
@@ -74,21 +73,30 @@ func (s *Server) systemdSummary(ctx context.Context, host string, declared []sch
 	staleServices := !haveServices || now.Sub(services.ReportedAt) > systemdInventoryMaxAge
 	byJob := map[string]schema.InventoryItem{}
 	for _, t := range timers.Items {
-		if strings.HasSuffix(t.Attrs["unit"], ".service") {
-			byJob[strings.TrimSuffix(t.Attrs["unit"], ".service")] = t
+		if name, ok := schedule.TimerJob(t); ok {
+			byJob[name] = t
 		}
+	}
+	isDeclared := make(map[string]bool, len(declared))
+	for _, d := range declared {
+		isDeclared[d.Job] = true
 	}
 	evaluated := schedule.EvaluateSystemd(declared, runs, timers.Items, services.Items, now)
 	jobs := make([]schedule.Evaluation, 0, len(evaluated))
 	for _, e := range evaluated {
-		if len(declared) == 0 && e.Source != "systemd" {
+		if len(declared) == 0 && e.Source != schedule.SourceSystemd {
 			continue
 		}
+		// An explicit declaration is always visible, whatever the timer's
+		// origin or override: hiding it would also hide its overdue alert.
+		e.Visible = true
 		if t, ok := byJob[e.Job]; ok {
-			e.Visible = visibleUnit(t, overrides)
 			e.Stale = staleTimers || staleServices
-			if !all && !e.Visible {
-				continue
+			if !isDeclared[e.Job] {
+				e.Visible = visibleUnit(t, overrides)
+				if !all && !e.Visible {
+					continue
+				}
 			}
 		}
 		jobs = append(jobs, e)

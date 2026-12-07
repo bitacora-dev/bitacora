@@ -43,24 +43,35 @@ const (
 	StateNeverRun State = "never_run"
 	// StateUndeclared: runs exist but nobody declared a schedule. Neither
 	// punctuality nor lateness is claimed.
-	StateUndeclared    State = "undeclared"
-	StateRunning       State = "running"
+	StateUndeclared State = "undeclared"
+	// StateRunning: the service a discovered timer triggers is activating or
+	// active right now (ADR-0031); RunningSince says since when.
+	StateRunning State = "running"
+	// StateTimerInactive: the discovered timer is not active, is disabled or
+	// masked, or the service it triggers is not in the inventory (ADR-0031).
 	StateTimerInactive State = "timer_inactive"
 )
 
 // Evaluation is the result for one job. Last result is an independent axis:
 // LastStatus says how the most recent run ended and never changes State.
 type Evaluation struct {
-	Job            string     `json:"job"`
-	State          State      `json:"state"`
-	Source         string     `json:"source"`
+	Job   string `json:"job"`
+	State State  `json:"state"`
+	// Source is SourceSystemd when a discovered timer triggers the job (even
+	// if it is also declared) and SourceDeclared otherwise.
+	Source string `json:"source"`
+	// Schedule is the timer's calendar/monotonic expression, as text.
 	Schedule       string     `json:"schedule,omitempty"`
 	RunningSince   *time.Time `json:"running_since,omitempty"`
 	LastFinishedAt *time.Time `json:"last_finished_at,omitempty"`
-	LastResult     string     `json:"last_result,omitempty"`
-	Visible        bool       `json:"visible"`
-	Origin         string     `json:"origin,omitempty"`
-	Stale          bool       `json:"stale,omitempty"`
+	// LastResult is the systemd Result of the service (e.g. "success").
+	LastResult string `json:"last_result,omitempty"`
+	// Visible says whether the summary shows the job by default. Declared
+	// jobs are always visible; systemd-only jobs follow ADR-0031.
+	Visible bool   `json:"visible"`
+	Origin  string `json:"origin,omitempty"`
+	// Stale marks systemd data older than the hub accepts as current.
+	Stale bool `json:"stale,omitempty"`
 	// EverySeconds and GraceSeconds echo the declaration; zero for an
 	// undeclared job.
 	EverySeconds int64 `json:"every_seconds,omitempty"`
@@ -102,7 +113,7 @@ func Evaluate(declared []Declaration, runs []schema.Job, now time.Time) []Evalua
 		seen[d.Job] = true
 		ev := Evaluation{
 			Job:          d.Job,
-			Source:       "declared",
+			Source:       SourceDeclared,
 			EverySeconds: int64(d.Every / time.Second),
 			GraceSeconds: int64(d.Grace / time.Second),
 		}
@@ -130,9 +141,17 @@ func Evaluate(declared []Declaration, runs []schema.Job, now time.Time) []Evalua
 			continue
 		}
 		last := run.StartedAt.UTC()
-		out = append(out, Evaluation{Job: name, Source: "declared", State: StateUndeclared, LastStartedAt: &last, LastStatus: run.Status})
+		out = append(out, Evaluation{Job: name, Source: SourceDeclared, State: StateUndeclared, LastStartedAt: &last, LastStatus: run.Status})
 	}
 
+	sortEvaluations(out)
+	return out
+}
+
+// sortEvaluations orders evaluations by what needs attention first: overdue
+// (longest first), never run, timer inactive, running, on time (soonest
+// expected first), then undeclared, ties broken by name.
+func sortEvaluations(out []Evaluation) {
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
 		if rank(a.State) != rank(b.State) {
@@ -144,13 +163,15 @@ func Evaluate(declared []Declaration, runs []schema.Job, now time.Time) []Evalua
 				return a.OverdueSeconds > b.OverdueSeconds
 			}
 		case StateOnTime:
-			if !a.NextExpectedAt.Equal(*b.NextExpectedAt) {
+			if a.NextExpectedAt != nil && b.NextExpectedAt != nil && !a.NextExpectedAt.Equal(*b.NextExpectedAt) {
 				return a.NextExpectedAt.Before(*b.NextExpectedAt)
+			}
+			if (a.NextExpectedAt == nil) != (b.NextExpectedAt == nil) {
+				return a.NextExpectedAt != nil
 			}
 		}
 		return a.Job < b.Job
 	})
-	return out
 }
 
 func rank(s State) int {
@@ -159,10 +180,14 @@ func rank(s State) int {
 		return 0
 	case StateNeverRun:
 		return 1
-	case StateOnTime:
+	case StateTimerInactive:
 		return 2
+	case StateRunning:
+		return 3
+	case StateOnTime:
+		return 4
 	}
-	return 3
+	return 5
 }
 
 // Inventory item attribute keys of a scheduled_job item. The item ID and

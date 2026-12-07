@@ -1,6 +1,7 @@
 package schedule
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -61,7 +62,7 @@ func TestSystemdPrecedenceAndMargin(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			timers := []schema.InventoryItem{{ID: "backup.timer", Attrs: schema.Labels{"unit": "backup.service", "active_state": "active", "next_elapse": stamp(tt.next), "last_trigger": stamp(tt.trigger)}}}
 			services := []schema.InventoryItem{{ID: "backup.service", Attrs: schema.Labels{"active_state": "inactive", "exec_main_start": stamp(tt.start)}}}
-			got := EvaluateSystemd([]Declaration{{Job: "backup", Every: time.Second}}, nil, timers, services, now)
+			got := EvaluateSystemd(nil, nil, timers, services, now)
 			if len(got) != 1 || got[0].Source != "systemd" || got[0].State != tt.want {
 				t.Fatalf("got %+v", got)
 			}
@@ -79,5 +80,76 @@ func TestSystemdRunningStartAndMatchingJob(t *testing.T) {
 	got := EvaluateSystemd(nil, runs, timers, services, now)
 	if len(got) != 1 || got[0].LastStatus != schema.JobFailed || got[0].RunningSince == nil || !got[0].RunningSince.Equal(activating) {
 		t.Fatalf("got %+v", got)
+	}
+}
+
+// A declaration always wins over a hidden or vendor timer: it keeps its
+// cadence and grace, and a run older than last + every + grace is overdue
+// even when the timer says the next elapse is in the future.
+func TestSystemdDeclaredKeepsCadence(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	stamp := func(v time.Time) string { return v.Format(time.RFC3339) }
+	day := 24 * time.Hour
+	tests := []struct {
+		name        string
+		start       time.Time
+		next        time.Time
+		service     string
+		runs        []schema.Job
+		want        State
+		wantOverdue int64
+	}{
+		{"declared overdue, timer in the future", now.Add(-3 * day), now.Add(time.Hour), "inactive", nil, StateOverdue, int64(2 * day / time.Second)},
+		{"service start satisfies a declaration with no Job", now.Add(-time.Hour), now.Add(time.Hour), "inactive", nil, StateOnTime, 0},
+		{"Job run newer than service start", now.Add(-3 * day), now.Add(time.Hour), "inactive", []schema.Job{{JobName: "logrotate", StartedAt: now.Add(-time.Hour), Status: schema.JobSuccess}}, StateOnTime, 0},
+		{"running wins over declared overdue", now.Add(-3 * day), now.Add(time.Hour), "active", nil, StateRunning, 0},
+		{"timer overdue longer than declaration", now.Add(-3 * day), now.Add(-3*day + time.Hour), "inactive", nil, StateOverdue, int64((3*day - time.Hour) / time.Second)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			timers := []schema.InventoryItem{{ID: "logrotate.timer", Attrs: schema.Labels{"unit": "logrotate.service", "origin": "vendor", "active_state": "active", "unit_file_state": "static", "next_elapse": stamp(tt.next), "calendar": "daily"}}}
+			services := []schema.InventoryItem{{ID: "logrotate.service", Attrs: schema.Labels{"active_state": tt.service, "exec_main_start": stamp(tt.start)}}}
+			got := EvaluateSystemd([]Declaration{{Job: "logrotate", Every: day, Grace: time.Hour}}, tt.runs, timers, services, now)
+			if len(got) != 1 {
+				t.Fatalf("got %+v", got)
+			}
+			e := got[0]
+			if e.State != tt.want || e.Source != SourceSystemd || e.EverySeconds != int64(day/time.Second) || e.GraceSeconds != 3600 || e.Schedule != "daily" || e.OverdueSeconds != tt.wantOverdue {
+				t.Fatalf("got %+v", e)
+			}
+		})
+	}
+}
+
+func TestSystemdMergedOrder(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	stamp := func(v time.Time) string { return v.Format(time.RFC3339) }
+	declared := []Declaration{
+		{Job: "declared-on-time", Every: time.Hour},
+		{Job: "declared-never", Every: time.Hour},
+	}
+	runs := []schema.Job{{JobName: "declared-on-time", StartedAt: now.Add(-time.Minute)}, {JobName: "manual", StartedAt: now.Add(-time.Minute)}}
+	timer := func(name, active, next, trigger string) schema.InventoryItem {
+		return schema.InventoryItem{ID: name + ".timer", Attrs: schema.Labels{"unit": name + ".service", "active_state": active, "next_elapse": next, "last_trigger": trigger}}
+	}
+	timers := []schema.InventoryItem{
+		timer("sys-on-time", "active", stamp(now.Add(time.Hour)), stamp(now.Add(-time.Hour))),
+		timer("sys-never", "active", stamp(now.Add(time.Hour)), ""),
+		timer("sys-overdue", "active", stamp(now.Add(-time.Hour)), ""),
+		timer("sys-inactive", "inactive", "", ""),
+		timer("sys-running", "active", stamp(now.Add(time.Hour)), ""),
+	}
+	svc := func(name, state string) schema.InventoryItem {
+		return schema.InventoryItem{ID: name + ".service", Attrs: schema.Labels{"active_state": state}}
+	}
+	services := []schema.InventoryItem{svc("sys-on-time", "inactive"), svc("sys-never", "inactive"), svc("sys-overdue", "inactive"), svc("sys-inactive", "inactive"), svc("sys-running", "active")}
+	got := EvaluateSystemd(declared, runs, timers, services, now)
+	var names []string
+	for _, e := range got {
+		names = append(names, e.Job)
+	}
+	want := []string{"sys-overdue", "declared-never", "sys-never", "sys-inactive", "sys-running", "declared-on-time", "sys-on-time", "manual"}
+	if strings.Join(names, ",") != strings.Join(want, ",") {
+		t.Fatalf("order %v, want %v", names, want)
 	}
 }

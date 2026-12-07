@@ -118,3 +118,36 @@ jobs:
 
       - name: gitleaks
         run: gitleaks detect --source . --config .gitleaks.toml --no-git
+
+  package-executor-systemd:
+    # ADR-0022: the package executor only works if its systemd sandbox lets
+    # apt and dpkg do their job, which unit tests cannot show. GitHub's
+    # Ubuntu runners boot a real systemd and allow passwordless sudo, so this
+    # job installs the real units as packaging/README.md describes and drives
+    # refresh, a conffile upgrade, a failing upgrade and a timed-out upgrade
+    # through them. --isolate-sources keeps only the script's local test
+    # repository, so the runner's own pending updates are never applied.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build the package executor
+        run: CGO_ENABLED=0 go build -o dist/bitacora-package-executor ./cmd/bitacora-package-executor
+
+      - name: Install the test repository tooling
+        run: sudo apt-get update && sudo apt-get install -y apt-utils
+
+      - name: Run the executor through its real systemd units
+        run: >-
+          sudo packaging/scripts/check-package-executor.sh
+          --install "$PWD" "$PWD/dist/bitacora-package-executor"
+          --isolate-sources
+
+      - name: Executor journal
+        if: always()
+        run: sudo journalctl -u bitacora-package-executor.service -u bitacora-package-executor.path --no-pager | tail -100

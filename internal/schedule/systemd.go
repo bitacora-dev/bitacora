@@ -76,10 +76,17 @@ func EvaluateSystemd(declared []Declaration, runs []schema.Job, timers, services
 		svc, found := serviceByName[timer.Attrs["unit"]]
 		ev := evaluateTimer(name, timer, svc, found, latest, now)
 		if d, ok := declaredByName[name]; ok {
+			anchor := ev.LastStartedAt
 			if run, exists := latest[name]; exists {
-				ev.LastStatus = run.Status
+				if !failedWithoutStart(ev) {
+					ev.LastStatus = run.Status
+				}
+				if anchor == nil {
+					t := run.StartedAt.UTC()
+					anchor = &t
+				}
 			}
-			ev = mergeDeclared(ev, d, now)
+			ev = mergeDeclared(ev, d, anchor, now)
 		}
 		result[name] = ev
 	}
@@ -105,14 +112,22 @@ func evaluateTimer(name string, timer, svc schema.InventoryItem, found bool, lat
 	if status, err := strconv.Atoi(svc.Attrs["exec_main_status"]); err == nil {
 		ev.LastExitStatus = &status
 	}
-	if ev.LastStartedAt != nil && ev.LastResult != "" {
-		if ev.LastResult == "success" {
+	switch ev.LastResult {
+	case "":
+	case "success":
+		// systemd reports success for a unit that never ran, so success only
+		// counts once a start is known.
+		if ev.LastStartedAt != nil {
 			ev.LastStatus = schema.JobSuccess
-		} else {
-			ev.LastStatus = schema.JobFailed
 		}
+	default:
+		// Any other result is a failure, even without a start time: an
+		// activation can fail before a process exists (start-limit-hit,
+		// resources), and systemd resets Result on every start, so it always
+		// describes the latest activation.
+		ev.LastStatus = schema.JobFailed
 	}
-	if run, ok := latest[name]; ok && (ev.LastStartedAt == nil || !run.StartedAt.Before(*ev.LastStartedAt)) {
+	if run, ok := latest[name]; ok && !failedWithoutStart(ev) && (ev.LastStartedAt == nil || !run.StartedAt.Before(*ev.LastStartedAt)) {
 		t := run.StartedAt.UTC()
 		ev.LastStartedAt = &t
 		ev.LastStatus = run.Status
@@ -137,7 +152,7 @@ func evaluateTimer(name string, timer, svc schema.InventoryItem, found bool, lat
 		(ev.LastStartedAt == nil || ev.LastStartedAt.Before(*ev.NextExpectedAt)):
 		ev.State = StateOverdue
 		ev.OverdueSeconds = int64(now.Sub(*ev.NextExpectedAt) / time.Second)
-	case ev.LastStartedAt == nil && lastTrigger == nil:
+	case ev.LastStartedAt == nil && lastTrigger == nil && ev.LastStatus == "":
 		ev.State = StateNeverRun
 	default:
 		ev.State = StateOnTime
@@ -145,20 +160,29 @@ func evaluateTimer(name string, timer, svc schema.InventoryItem, found bool, lat
 	return ev
 }
 
+// failedWithoutStart reports a failed activation that never started a
+// process. It is the latest outcome, so no earlier Job may replace it and no
+// start time is attached to it.
+func failedWithoutStart(ev Evaluation) bool {
+	return ev.LastStartedAt == nil && ev.LastStatus == schema.JobFailed
+}
+
 // mergeDeclared applies a declaration to a timer evaluation. The declared
-// cadence is evaluated against the most recent start known from either side.
+// cadence is evaluated against anchor, the most recent start known from either
+// side (a Job start still anchors it when the latest activation failed before
+// starting a process).
 // A running service wins (the run in progress is the expected one); otherwise
 // a declared overdue is never hidden by the timer, and the timer's own state
 // is kept when the declaration is satisfied.
-func mergeDeclared(ev Evaluation, d Declaration, now time.Time) Evaluation {
+func mergeDeclared(ev Evaluation, d Declaration, anchor *time.Time, now time.Time) Evaluation {
 	ev.EverySeconds = int64(d.Every / time.Second)
 	ev.GraceSeconds = int64(d.Grace / time.Second)
-	if ev.State == StateRunning || ev.LastStartedAt == nil {
+	if ev.State == StateRunning || anchor == nil {
 		// No known start: the declared cadence has no anchor, so the timer's
 		// verdict (never run, overdue, inactive) stands.
 		return ev
 	}
-	next := ev.LastStartedAt.Add(d.Every)
+	next := anchor.Add(d.Every)
 	if !now.After(next.Add(d.Grace)) {
 		return ev
 	}

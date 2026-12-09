@@ -210,15 +210,24 @@ Lado hub (`internal/schedule`, `internal/hubapi`):
   (`systemd` si la dispara un temporizador descubierto, `declared` si solo
   existe la declaración de ADR-0030), `schedule` (expresión del temporizador
   como texto), `running_since` (solo en `running`), `last_finished_at`,
-  `last_result` (el `Result` de systemd), `origin`, `visible` y `stale`. Los
-  `last_exit_status` (estado de salida del proceso, cuando está disponible).
-  Si hay un inicio conocido, `last_status` normaliza `Result=success` a
-  `success` y cualquier otro resultado no vacío a `failed`; un Job declarado
-  conserva su propio estado. Un fallo se ordena antes de `on_time` y cuenta
-  como atención en el panel. Estados nuevos: `running` y `timer_inactive`.
-  El orden es: `overdue` (el más antiguo primero), fallos de la última
-  ejecución, `never_run`, `timer_inactive`, `running`, `on_time` (el más próximo primero) y
-  `undeclared`; se ordena una sola vez tras fusionar.
+  `last_result` (el `Result` de systemd), `last_exit_status` (estado de
+  salida del proceso, cuando está disponible), `origin`, `visible` y `stale`.
+  Los campos anteriores no cambian. `last_status` normaliza el `Result` de
+  systemd así: cualquier resultado no vacío distinto de `success` es `failed`
+  aunque no haya inicio conocido, porque una activación puede fallar antes de
+  arrancar un proceso (`start-limit-hit`, `resources`) y systemd reinicia
+  `Result` en cada arranque, de modo que siempre describe la última
+  activación; en ese caso no se adjunta hora de inicio ni un Job anterior
+  sustituye el fallo, aunque su inicio sigue anclando la cadencia declarada.
+  `Result=success` solo cuenta como `success` si hay un inicio conocido
+  (systemd lo informa también para una unidad que nunca se ejecutó, que sigue
+  sin ser un fallo). Si el Job declarado es igual o más reciente que el inicio
+  del servicio, conserva su propio estado. Un fallo cuenta como atención en el
+  panel, y cada trabajo se cuenta una sola vez en la cabecera: `overdue` gana
+  a `never_run`, que gana a un fallo. Estados nuevos: `running` y
+  `timer_inactive`. El orden es: `overdue` (el más antiguo primero), fallos de
+  la última ejecución, `never_run`, `timer_inactive`, `running`, `on_time` (el
+  más próximo primero) y `undeclared`; se ordena una sola vez tras fusionar.
 - **Margen de atraso de un temporizador:** `schedule.TimerLateMargin` = 2
   minutos sobre el `next_elapse`, para absorber el intervalo de recogida
   (30 s por defecto) y el transporte sin retrasar mucho el aviso.

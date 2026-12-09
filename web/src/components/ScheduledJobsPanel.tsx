@@ -35,7 +35,10 @@ export default function ScheduledJobsPanel({ evaluations, now = Date.now() }: Pr
   const undeclared = all.filter((e) => e.state === "undeclared");
   const overdue = declared.filter((e) => e.state === "overdue").length;
   const neverRun = declared.filter((e) => e.state === "never_run").length;
-  const failed = declared.filter((e) => e.last_status === "failed").length;
+  // Each job is counted once in the header, under its most urgent label:
+  // overdue wins over never run, which wins over a failed last run. The row
+  // still shows the failed result.
+  const failed = declared.filter((e) => e.last_status === "failed" && e.state !== "overdue" && e.state !== "never_run").length;
   const attention = overdue + neverRun + failed > 0;
 
   return (

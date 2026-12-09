@@ -106,6 +106,24 @@ describe("ScheduledJobsPanel", () => {
     expect(html).toContain("schedule-summary--attention");
   });
 
+  it("says a run failed before it started, with the raw result and no invented start", () => {
+    const html = render([evaluation({ source: "systemd", last_status: "failed", last_result: "start-limit-hit", last_started_at: undefined })]);
+    expect(html).toContain("falló la última");
+    expect(html).toContain("start-limit-hit");
+    expect(html).toContain("1 fallida");
+    expect(html).toContain("schedule-summary--attention");
+    expect(html).not.toContain("hace");
+    expect(html).not.toContain("schedule-last-age");
+    expect(html).not.toContain("sin ejecuciones conocidas");
+  });
+
+  it("counts a job that is both overdue and failed once, as overdue", () => {
+    const html = render([evaluation({ state: "overdue", overdue_seconds: 2 * 24 * HOUR, last_status: "failed", last_started_at: "2026-11-28T02:00:00Z", next_expected_at: "2026-11-29T02:00:00Z" })]);
+    expect(html).toContain("1 programada · 1 atrasada");
+    expect(html).not.toContain("fallida");
+    expect(html).toContain("falló la última");
+  });
+
   it("keeps the cadence in a column the phone layout can hide", () => {
     expect(render([evaluation({})])).toContain("schedule-col-cadence");
   });

@@ -163,6 +163,8 @@ func TestSystemdLastResult(t *testing.T) {
 		{"failed", "exit-code", now.Add(-time.Hour).Format(time.RFC3339), schema.JobFailed},
 		{"success", "success", now.Add(-time.Hour).Format(time.RFC3339), schema.JobSuccess},
 		{"never", "success", "", ""},
+		{"start limit hit before any process", "start-limit-hit", "", schema.JobFailed},
+		{"resources before any process", "resources", "", schema.JobFailed},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -175,18 +177,85 @@ func TestSystemdLastResult(t *testing.T) {
 			if tt.name == "failed" && (got[0].LastResult != "exit-code" || got[0].LastExitStatus == nil || *got[0].LastExitStatus != 3) {
 				t.Fatalf("missing failure details: %+v", got[0])
 			}
+			if tt.start == "" && (got[0].LastStartedAt != nil || got[0].LastResult != tt.result) {
+				t.Fatalf("a failure without a start must keep its raw result and no start time: %+v", got[0])
+			}
+			if tt.want == schema.JobFailed && tt.start == "" && got[0].State == StateNeverRun {
+				t.Fatalf("a failed activation is not never_run: %+v", got[0])
+			}
 		})
 	}
 }
 
-func TestFailedSystemdSortsBeforeOnTime(t *testing.T) {
-	now := time.Now().UTC()
-	start := now.Add(-time.Hour).Format(time.RFC3339)
-	timers := []schema.InventoryItem{{ID: "a.timer", Attrs: schema.Labels{"unit": "a.service", "active_state": "active"}}, {ID: "z.timer", Attrs: schema.Labels{"unit": "z.service", "active_state": "active"}}}
-	services := []schema.InventoryItem{{ID: "a.service", Attrs: schema.Labels{"result": "success", "exec_main_start": start}}, {ID: "z.service", Attrs: schema.Labels{"result": "exit-code", "exec_main_start": start}}}
+// A failed run needs attention: it sorts right after overdue jobs and before
+// never run, timer inactive, running and on time, including a failure that
+// never started a process.
+func TestFailedSystemdOrder(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	stamp := func(v time.Time) string { return v.Format(time.RFC3339) }
+	start := stamp(now.Add(-time.Hour))
+	timer := func(name, active, next, trigger string) schema.InventoryItem {
+		return schema.InventoryItem{ID: name + ".timer", Attrs: schema.Labels{"unit": name + ".service", "active_state": active, "next_elapse": next, "last_trigger": trigger}}
+	}
+	svc := func(name, state, result, start string) schema.InventoryItem {
+		return schema.InventoryItem{ID: name + ".service", Attrs: schema.Labels{"active_state": state, "result": result, "exec_main_start": start}}
+	}
+	timers := []schema.InventoryItem{
+		timer("a-on-time", "active", stamp(now.Add(time.Hour)), start),
+		timer("b-running", "active", stamp(now.Add(time.Hour)), ""),
+		timer("c-inactive", "inactive", "", ""),
+		timer("d-never", "active", stamp(now.Add(time.Hour)), ""),
+		timer("e-failed-exit", "active", stamp(now.Add(time.Hour)), start),
+		timer("f-failed-no-start", "active", stamp(now.Add(time.Hour)), start),
+		timer("g-failed-untriggered", "active", stamp(now.Add(time.Hour)), ""),
+		timer("z-overdue", "active", stamp(now.Add(-time.Hour)), ""),
+	}
+	services := []schema.InventoryItem{
+		svc("a-on-time", "inactive", "success", start),
+		svc("b-running", "active", "success", start),
+		svc("c-inactive", "inactive", "", ""),
+		svc("d-never", "inactive", "success", ""),
+		svc("e-failed-exit", "inactive", "exit-code", start),
+		svc("f-failed-no-start", "failed", "start-limit-hit", ""),
+		svc("g-failed-untriggered", "failed", "resources", ""),
+		svc("z-overdue", "inactive", "", ""),
+	}
 	got := EvaluateSystemd(nil, nil, timers, services, now)
-	if len(got) != 2 || got[0].Job != "z" {
-		t.Fatalf("order: %+v", got)
+	var names []string
+	for _, e := range got {
+		names = append(names, e.Job+":"+string(e.State)+":"+string(e.LastStatus))
+	}
+	want := []string{
+		"z-overdue:overdue:",
+		"e-failed-exit:on_time:failed",
+		"f-failed-no-start:on_time:failed",
+		"g-failed-untriggered:on_time:failed",
+		"d-never:never_run:",
+		"c-inactive:timer_inactive:",
+		"b-running:running:success",
+		"a-on-time:on_time:success",
+	}
+	if strings.Join(names, ",") != strings.Join(want, ",") {
+		t.Fatalf("order\n got %v\nwant %v", names, want)
+	}
+}
+
+// A failure before any process started is the latest activation: an older Job
+// neither hides it nor lends it a start time, but still anchors the declared
+// cadence.
+func TestFailedWithoutStartKeepsFailure(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	timers := []schema.InventoryItem{{ID: "backup.timer", Attrs: schema.Labels{"unit": "backup.service", "active_state": "active", "next_elapse": now.Add(time.Hour).Format(time.RFC3339), "last_trigger": now.Add(-time.Minute).Format(time.RFC3339)}}}
+	services := []schema.InventoryItem{{ID: "backup.service", Attrs: schema.Labels{"active_state": "failed", "result": "start-limit-hit"}}}
+	runs := []schema.Job{{JobName: "backup", StartedAt: now.Add(-3 * time.Hour), Status: schema.JobSuccess}}
+	for _, declared := range [][]Declaration{nil, {{Job: "backup", Every: time.Hour}}} {
+		got := EvaluateSystemd(declared, runs, timers, services, now)
+		if len(got) != 1 || got[0].LastStatus != schema.JobFailed || got[0].LastStartedAt != nil || got[0].LastResult != "start-limit-hit" {
+			t.Fatalf("declared=%v: got %+v", declared != nil, got)
+		}
+		if declared != nil && got[0].State != StateOverdue {
+			t.Fatalf("the declared cadence must still be anchored on the last Job: %+v", got[0])
+		}
 	}
 }
 

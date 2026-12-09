@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +13,67 @@ import (
 	"github.com/bitacora-dev/bitacora/internal/packageexecutor"
 	"github.com/bitacora-dev/bitacora/internal/schema"
 )
+
+func TestCollectorFailsInvalidClaimedResultsOnce(t *testing.T) {
+	now := time.Now().UTC()
+	valid := packageexecutor.Result{Request: packageexecutor.Request{ID: "order-1", HostID: "host-a", Operation: packageexecutor.RefreshPackageCache}, StartedAt: now, FinishedAt: now, Status: packageexecutor.StatusFailed}
+	missingHost := valid
+	missingHost.HostID = ""
+	wrongID := valid
+	wrongID.ID = "other-order"
+	unreadableRequest := packageexecutor.Result{Request: packageexecutor.Request{ID: "order-1"}, StartedAt: now, FinishedAt: now, Status: packageexecutor.StatusFailed, ExitCode: 1}
+	encode := func(r packageexecutor.Result) string {
+		b, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	for _, tt := range []struct{ name, data, reason string }{
+		{"truncated JSON", `{"secret":"never expose`, "JSON"},
+		{"missing host", encode(missingHost), "host"},
+		{"filename mismatch", encode(wrongID), "ID"},
+		{"unreadable request result", encode(unreadableRequest), "host"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			results, requests := t.TempDir(), t.TempDir()
+			request := packageexecutor.Request{ID: "order-1", HostID: "host-a", Operation: packageexecutor.RefreshPackageCache, ExpiresAtMs: now.Add(time.Minute).UnixMilli()}
+			b, err := json.Marshal(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(requests, "order-1.claimed"), b, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(results, "order-1.json"), []byte(tt.data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			c := New()
+			c.ResultDir, c.RequestDir = results, requests
+			if err := c.Init(context.Background(), nil, &collector.HostInfo{ID: "host-a"}); err != nil {
+				t.Fatal(err)
+			}
+			sink := &recordingSink{}
+			for i := 0; i < 3; i++ {
+				if err := c.Collect(context.Background(), sink); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(sink.jobs) != 1 || sink.jobs[0].ID != request.ID || sink.jobs[0].Status != schema.JobFailed || sink.jobs[0].JobName != string(request.Operation) {
+				t.Fatalf("jobs = %+v", sink.jobs)
+			}
+			if len(sink.logs) != 1 || !strings.Contains(sink.logs[0].Message, tt.reason) || strings.Contains(sink.logs[0].Message, "secret") || len(sink.logs[0].Message) > 256 {
+				t.Fatalf("logs = %+v", sink.logs)
+			}
+			if !packageexecutor.Acknowledged(requests, request.ID) {
+				t.Fatal("missing acknowledgement")
+			}
+			if _, err := os.Stat(filepath.Join(requests, "order-1.claimed")); !os.IsNotExist(err) {
+				t.Fatalf("claim not removed: %v", err)
+			}
+		})
+	}
+}
 
 type recordingSink struct {
 	jobs []schema.Job

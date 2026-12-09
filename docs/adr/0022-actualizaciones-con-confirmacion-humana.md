@@ -277,3 +277,9 @@ que esta decisión no autoriza.
 - El agente no obtiene permisos de escritura en el directorio de resultados:
   limpia lo que es suyo en el directorio de solicitudes y pide al helper, con
   el acuse, que borre el marcador `.running` en su siguiente arranque.
+- Los resultados se publican mediante un fichero temporal y un renombrado
+  atómico. Si un resultado publicado no se puede leer o validar, el colector
+  usa la solicitud reclamada para identificar el job, registra un fallo con un
+  motivo acotado sin contenido del fichero y deja el acuse para que el helper
+  retire el resultado. La solicitud pendiente se elimina antes del acuse para
+  impedir que esa operación vuelva a ejecutarse.

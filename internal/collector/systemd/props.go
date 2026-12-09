@@ -54,6 +54,7 @@ func truncate(s string, limit int) string {
 // immediately; only these fields stay in memory between cycles (ADR-0024).
 type unitProps struct {
 	FragmentPath  string
+	UnitFileState string
 	InvocationID  string
 	InactiveExit  uint64 // InactiveExitTimestamp: when the current/last invocation started
 	InactiveEnter uint64 // InactiveEnterTimestamp: when the unit last became inactive or failed
@@ -83,6 +84,7 @@ type serviceProps struct {
 func parseUnitProps(m map[string]any) unitProps {
 	return unitProps{
 		FragmentPath:  truncate(asString(m["FragmentPath"]), maxPathLen),
+		UnitFileState: truncate(asString(m["UnitFileState"]), maxStateLen),
 		InvocationID:  invocationID(m["InvocationID"]),
 		InactiveExit:  asUint64(m["InactiveExitTimestamp"]),
 		InactiveEnter: asUint64(m["InactiveEnterTimestamp"]),

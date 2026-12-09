@@ -30,6 +30,7 @@ var postgresMigrations = []string{
 	`CREATE TABLE IF NOT EXISTS pending_package_operations (request_id TEXT PRIMARY KEY,host_id TEXT NOT NULL,operation INTEGER NOT NULL,expires_at BIGINT NOT NULL,created_at BIGINT NOT NULL)`,
 	`CREATE INDEX IF NOT EXISTS idx_pending_package_operations_host_expiry ON pending_package_operations(host_id,expires_at,created_at)`,
 	`CREATE TABLE IF NOT EXISTS package_operation_claims (request_id TEXT PRIMARY KEY,host_id TEXT NOT NULL,claimed_at BIGINT NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS unit_visibility (host_id TEXT NOT NULL, unit TEXT NOT NULL, visible BOOLEAN NOT NULL, PRIMARY KEY (host_id, unit))`,
 	`CREATE TABLE IF NOT EXISTS events (
 		id            TEXT PRIMARY KEY,
 		ts            BIGINT NOT NULL,

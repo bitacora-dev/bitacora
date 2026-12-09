@@ -45,16 +45,16 @@ func (s *Sampler) sampleCPUFreqAndThrottle(out *Sample) {
 // at least consistent sample to sample, which is what matters for the
 // black box's own trend data.
 func (s *Sampler) sampleSensors(out *Sample) {
-	temperatures, err := hwmon.ReadTemperatures(filepath.Join(s.SysRoot, "class", "hwmon"))
+	temperatures, err := hwmon.ReadTemperatureValues(filepath.Join(s.SysRoot, "class", "hwmon"))
 	if err != nil {
 		return
 	}
 
-	for n, temperature := range temperatures {
+	for n, milliC := range temperatures {
 		if n >= MaxSensors {
 			break
 		}
-		out.SensorTempMilliC[n] = int32(temperature.MilliC)
+		out.SensorTempMilliC[n] = int32(milliC)
 		out.NumSensors++
 	}
 }

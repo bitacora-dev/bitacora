@@ -10,10 +10,14 @@ package packageactions
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/bitacora-dev/bitacora/internal/collector"
 	"github.com/bitacora-dev/bitacora/internal/packageexecutor"
@@ -108,7 +112,32 @@ func (c *Collector) Collect(_ context.Context, sink collector.Sink) error {
 		}
 		path := filepath.Join(c.ResultDir, entry.Name())
 		result, err := packageexecutor.ReadResult(path)
-		if err != nil || !validResult(result) || entry.Name() != result.ID+".json" {
+		if reason := invalidResultReason(result, entry.Name(), err); reason != "" {
+			// The claimed request supplies trusted identity even when the result
+			// is unreadable. Results are published by atomic rename, never in place.
+			id := strings.TrimSuffix(entry.Name(), ".json")
+			request, claimErr := packageexecutor.ReadIntent(filepath.Join(c.RequestDir, id+".claimed"))
+			if claimErr != nil || request.ID != id || request.HostID != c.hostID {
+				continue
+			}
+			// A result is terminal evidence: remove any still-pending request
+			// before acknowledging it, so cleanup cannot cause another run.
+			if err := os.Remove(filepath.Join(c.RequestDir, id+".json")); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			now := time.Now().UTC()
+			job := schema.Job{ID: id, JobName: string(request.Operation), HostID: c.hostID, StartedAt: now, FinishedAt: now, Status: schema.JobFailed, ExitCode: 1, Trigger: "package-action-rejected", Schema: schema.CurrentSchemaVersion}
+			if err := appendJob(sink, job); err != nil {
+				return err
+			}
+			sink.LogLines("package-action", []collector.LogLine{{TS: now, HostID: c.hostID, Source: "package-action", UnitOrContainer: id, Message: "Package result unreadable or invalid: " + reason}})
+			if err := packageexecutor.Acknowledge(c.RequestDir, id); err != nil {
+				return err
+			}
+			if err := os.Remove(filepath.Join(c.RequestDir, id+".claimed")); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			delete(c.reportedRunning, id)
 			continue
 		}
 		job := schema.Job{ID: result.ID, JobName: string(result.Operation), HostID: c.hostID,
@@ -139,6 +168,37 @@ func (c *Collector) Collect(_ context.Context, sink collector.Sink) error {
 		c.requestCollection("pkgupdates")
 	}
 	return nil
+}
+
+// Reasons intentionally exclude input bytes and operating system error text.
+func invalidResultReason(result packageexecutor.Result, name string, err error) string {
+	if err != nil {
+		var syntax *json.SyntaxError
+		var typeError *json.UnmarshalTypeError
+		if errors.As(err, &syntax) {
+			return fmt.Sprintf("invalid JSON at byte %d", syntax.Offset)
+		}
+		if errors.As(err, &typeError) {
+			return fmt.Sprintf("invalid JSON value at byte %d", typeError.Offset)
+		}
+		return "result could not be read"
+	}
+	if result.ID+".json" != name {
+		return "result ID does not match filename"
+	}
+	if result.HostID == "" {
+		return "missing host ID"
+	}
+	if result.StartedAt.IsZero() || result.FinishedAt.IsZero() {
+		return "missing start or finish time"
+	}
+	if result.Operation != packageexecutor.RefreshPackageCache && result.Operation != packageexecutor.ApplyPendingPackageUpdates {
+		return "invalid operation"
+	}
+	if result.Status != packageexecutor.StatusSuccess && result.Status != packageexecutor.StatusFailed {
+		return "invalid terminal status"
+	}
+	return ""
 }
 
 func appendJob(sink collector.Sink, job schema.Job) error {

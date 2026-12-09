@@ -86,6 +86,12 @@ func main() {
 	}
 	actions := agentactions.NewManager(allowlist, logger.Printf)
 
+	prof, err := startProfiling(cfg.profileDir)
+	if err != nil {
+		logger.Printf("profiling: %v", err)
+		os.Exit(2)
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -126,6 +132,7 @@ func main() {
 		scheduledjobs.ConfigKey:      cfg.scheduledJobsFile,
 		jobspool.ConfigKey:           cfg.jobSpoolDir,
 		systemdunits.CursorConfigKey: cfg.systemdCursorFile,
+		journald.CursorConfigKey:     cfg.journaldCursorFile,
 	}, host, manifest.Available())
 	if cfg.hubURL == "" {
 		logger.Printf("sending to no configured hub as %s, %d collectors enabled; telemetry will remain buffered locally", hostID, len(regs))
@@ -240,6 +247,9 @@ func main() {
 	}()
 
 	<-ctx.Done()
+	if err := prof.Stop(); err != nil {
+		logger.Printf("writing profiles: %v", err)
+	}
 }
 
 type pstoreConsumer func(root, hostID string, now time.Time) ([]schema.Event, []error)
@@ -445,6 +455,12 @@ type config struct {
 	// systemdCursorFile is where the systemd collector remembers which
 	// timer-triggered invocations it already reported as jobs (ADR-0031).
 	systemdCursorFile string
+	// journaldCursorFile is where the journald collector persists its read
+	// position.
+	journaldCursorFile string
+	// profileDir enables the opt-in, file-only profiling hook (see
+	// profile.go). Empty, the default, means no profiling at all.
+	profileDir string
 }
 
 func parseConfig() (config, error) {
@@ -459,6 +475,8 @@ func parseConfig() (config, error) {
 	flag.StringVar(&cfg.scheduledJobsFile, "scheduled-jobs-file", scheduledJobsDefault(), "path to the scheduled job declaration (YAML)")
 	flag.StringVar(&cfg.jobSpoolDir, "job-spool-dir", jobSpoolDefault(), "directory where bitacora-run spools finished jobs")
 	flag.StringVar(&cfg.systemdCursorFile, "systemd-cursor-file", systemdunits.DefaultCursorPath, "file where the systemd collector records the timer invocations already reported as jobs")
+	flag.StringVar(&cfg.journaldCursorFile, "journald-cursor-file", journald.DefaultCursorPath, "file where the journald collector persists its read position")
+	flag.StringVar(&cfg.profileDir, "profile-dir", os.Getenv("BITACORA_PROFILE_DIR"), "existing directory to write CPU/heap profiles and a memory report into at shutdown; empty (default) disables profiling")
 	flag.Parse()
 
 	token, err := readToken(cfg.tokenFile, os.Getenv("BITACORA_TOKEN"))

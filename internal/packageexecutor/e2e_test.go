@@ -2,6 +2,8 @@ package packageexecutor_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -19,6 +21,107 @@ import (
 )
 
 type jobSink struct{ store *storage.SQLiteStore }
+
+type countingJobSink struct {
+	jobSink
+	jobs []schema.Job
+}
+
+func (s *countingJobSink) AppendJob(j schema.Job) error {
+	if err := s.jobSink.AppendJob(j); err != nil {
+		return err
+	}
+	s.jobs = append(s.jobs, j)
+	return nil
+}
+
+func TestInvalidResultReleasesClaimedOrder(t *testing.T) {
+	now := time.Now().UTC()
+	valid := packageexecutor.Result{Request: packageexecutor.Request{ID: "order-1", HostID: "host-a", Operation: packageexecutor.RefreshPackageCache}, StartedAt: now, FinishedAt: now, Status: packageexecutor.StatusFailed}
+	missingHost := valid
+	missingHost.HostID = ""
+	wrongID := valid
+	wrongID.ID = "other"
+	unreadable := packageexecutor.Result{Request: packageexecutor.Request{ID: "order-1"}, StartedAt: now, FinishedAt: now, Status: packageexecutor.StatusFailed, ExitCode: 1}
+	encode := func(r packageexecutor.Result) []byte {
+		b, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for _, tt := range []struct {
+		name string
+		data []byte
+	}{
+		{"truncated", []byte(`{"broken":`)},
+		{"missing host", encode(missingHost)},
+		{"mismatched ID", encode(wrongID)},
+		{"unreadable request", encode(unreadable)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			store, err := storage.NewSQLiteStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			order := actionconfirm.PendingOrder{RequestID: "order-1", HostID: "host-a", Operation: bitacorapb.PackageOperation_REFRESH_PACKAGE_CACHE, CreatedAt: now, ExpiresAt: now.Add(time.Minute)}
+			if err := store.QueuePendingOrder(ctx, order); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := store.ClaimPendingOrder(ctx, order.HostID, order.RequestID, now); err != nil || !ok {
+				t.Fatalf("claim: %v %v", ok, err)
+			}
+			requests, results := t.TempDir(), t.TempDir()
+			req := packageexecutor.Request{ID: order.RequestID, HostID: order.HostID, Operation: packageexecutor.RefreshPackageCache, ExpiresAtMs: order.ExpiresAt.UnixMilli()}
+			if err := packageexecutor.StageIntent(requests, req); err != nil {
+				t.Fatal(err)
+			}
+			if err := packageexecutor.PromoteIntent(requests, req.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(results, req.ID+".json"), tt.data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			c := packageactions.New()
+			c.ResultDir, c.RequestDir = results, requests
+			if err := c.Init(ctx, nil, &collector.HostInfo{ID: order.HostID}); err != nil {
+				t.Fatal(err)
+			}
+			sink := &countingJobSink{jobSink: jobSink{store: store}}
+			next := order
+			next.RequestID = "order-2"
+			if err := store.QueuePendingOrder(ctx, next); !errors.Is(err, actionconfirm.ErrOrderInProgress) {
+				t.Fatalf("before failure: %v", err)
+			}
+			for i := 0; i < 3; i++ {
+				if err := c.Collect(ctx, sink); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(sink.jobs) != 1 || sink.jobs[0].Status != schema.JobFailed {
+				t.Fatalf("jobs: %+v", sink.jobs)
+			}
+			if !packageexecutor.Acknowledged(requests, req.ID) {
+				t.Fatal("result not acknowledged")
+			}
+			ran := false
+			if _, err := packageexecutor.ProcessAll(ctx, packageexecutor.Config{RequestDir: requests, ResultDir: results, Allowlist: packageexecutor.Allowlist{RefreshPackageCache: true}}, func(context.Context, packageexecutor.Operation) ([]byte, int, error) { ran = true; return nil, 0, nil }); err != nil {
+				t.Fatal(err)
+			}
+			if ran {
+				t.Fatal("acknowledging the invalid result reran the operation")
+			}
+			if _, err := os.Stat(filepath.Join(results, req.ID+".json")); !os.IsNotExist(err) {
+				t.Fatalf("result not cleaned: %v", err)
+			}
+			if err := store.QueuePendingOrder(ctx, next); err != nil {
+				t.Fatalf("new order rejected: %v", err)
+			}
+		})
+	}
+}
 
 func (*jobSink) Gauge(string, float64, collector.Labels)   {}
 func (*jobSink) Counter(string, float64, collector.Labels) {}

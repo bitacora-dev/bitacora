@@ -59,7 +59,15 @@ type Bus interface {
 // Close never affects another user of the shared one). It is pure Go: no
 // CGO, no os/exec (ADR-0001, ADR-0012).
 func dialSystemBus(ctx context.Context) (Bus, error) {
-	address := systemBusAddress(runtime.GOOS)
+	return dialBusAddress(ctx, systemBusAddress(runtime.GOOS))
+}
+
+// dialBusAddress dials a D-Bus address (one or more ";"-separated entries,
+// tried in order) and completes the auth and Hello handshake, all bounded by
+// ctx: a bus that accepts the connection and never answers cannot hold the
+// collection cycle past its deadline. Address discovery is kept out of it so
+// tests can exercise the deadline on every OS.
+func dialBusAddress(ctx context.Context, address string) (Bus, error) {
 	var lastErr error
 	for _, entry := range strings.Split(address, ";") {
 		network, target, err := parseBusAddress(entry)

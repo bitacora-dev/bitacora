@@ -36,6 +36,7 @@ ExecStart=/usr/libexec/bitacora/bitacora-package-executor
 #                                devices; the kernel postinst fails without.
 #   removed SystemCallFilter     @system-service SIGSYS-kills tools maintainer
 #                                scripts run (dmesg: syslog, ldconfig: chroot).
+#   removed MemoryDenyWriteExecute Java failed to mark executable memory during a package upgrade.
 User=root
 ProtectHome=yes
 PrivateTmp=yes
@@ -43,7 +44,6 @@ ProtectKernelTunables=yes
 ProtectControlGroups=yes
 RestrictNamespaces=yes
 LockPersonality=yes
-MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 
 # Backstop only. The helper bounds each operation itself (-operation-timeout,

@@ -308,7 +308,10 @@ scenario_jit() {
   check_metadata "$result" "check_apply-jit" apply-pending-package-updates success
   [ "$(dpkg-query -W -f='${Version}' ca-certificates-java)" = "$version" ] || fail "Java package was not upgraded"
   expect_contains "$output" "Picked up JAVA_TOOL_OPTIONS" "Java postinst execution"
-  expect_contains "$output" "java.lang" "JIT compilation output"
+  # PrintCompilation emits timestamp, compilation ID, flags and method name.
+  # A bare java.lang substring could instead be an exception or a class name.
+  printf '%s\n' "$output" | grep -E '^[[:space:]]*[0-9]+[[:space:]]+[0-9]+.*java[./]lang[./]' >/dev/null || \
+    fail "Java postinst did not report a compiled method"
   expect_removed_after_ack "check_apply-jit"
   rm -f "$DROPIN"
   systemctl daemon-reload

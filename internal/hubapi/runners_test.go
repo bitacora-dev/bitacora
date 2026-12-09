@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,8 +65,11 @@ func TestSummaryRunners(t *testing.T) {
 	runner := func(unit, scope, name, active, sub, origin string, extra schema.Labels) schema.InventoryItem {
 		a := schema.Labels{
 			"active_state": active, "sub_state": sub, "origin": origin,
-			systemd.AttrRecognizer:  systemd.RecognizerGitHubActionsRunner,
-			systemd.AttrRunnerScope: scope, systemd.AttrRunnerName: name,
+			systemd.AttrRecognizer: systemd.RecognizerGitHubActionsRunner,
+			systemd.AttrRunnerID:   strings.TrimSuffix(strings.TrimPrefix(unit, "actions.runner."), ".service"),
+		}
+		if scope != "" {
+			a[systemd.AttrRunnerScope], a[systemd.AttrRunnerName] = scope, name
 		}
 		if active == "active" {
 			a["active_since"] = activeSince.Format(time.RFC3339)
@@ -86,6 +90,10 @@ func TestSummaryRunners(t *testing.T) {
 		runner("actions.runner.my-org-my-repo.stopped.service", "my-org-my-repo", "stopped", "inactive", "dead", "operator",
 			schema.Labels{systemd.AttrRunnerActivity: systemd.RunnerBusy}),
 		runner("actions.runner.my-org-my-repo.failed.service", "my-org-my-repo", "failed", "failed", "failed", "operator", nil),
+		// A dotted repository: the agent cannot split the unit name, so only
+		// the raw id is known.
+		runner("actions.runner.acme-my.repo.build-01.service", "", "", "active", "running", "operator",
+			schema.Labels{systemd.AttrRunnerActivity: systemd.RunnerIdle}),
 		runner("actions.runner.vendor-pkg.hidden.service", "vendor-pkg", "hidden", "active", "running", "vendor",
 			schema.Labels{systemd.AttrRunnerActivity: systemd.RunnerIdle}),
 		{ID: "ssh.service", Name: "ssh.service", Attrs: schema.Labels{"active_state": "active", "sub_state": "running", "origin": "operator"}},
@@ -96,13 +104,19 @@ func TestSummaryRunners(t *testing.T) {
 
 	got := map[string]hubapi.RunnerSummary{}
 	for _, r := range summary("").Runners {
-		got[r.Name] = r
+		got[r.ID] = r
+		if r.Name != "" {
+			got[r.Name] = r
+		}
 	}
-	if len(got) != 5 {
-		t.Fatalf("runners = %+v; want the five visible runners", got)
+	if len(summary("").Runners) != 6 {
+		t.Fatalf("runners = %+v; want the six visible runners", got)
+	}
+	if r := got["acme-my.repo.build-01"]; r.Unit != "actions.runner.acme-my.repo.build-01.service" || r.Name != "" || r.Scope != "" || r.Status != hubapi.RunnerStatusIdle {
+		t.Errorf("ambiguous runner = %+v; want only its id, scope and name not determined", r)
 	}
 	if r := got["busy"]; r.Status != hubapi.RunnerStatusBusy || r.BusySince == nil || !r.BusySince.Equal(busySince) ||
-		r.Scope != "my-org-my-repo" || r.Unit != "actions.runner.my-org-my-repo.busy.service" ||
+		r.Scope != "my-org-my-repo" || r.ID != "my-org-my-repo.busy" || r.Unit != "actions.runner.my-org-my-repo.busy.service" ||
 		r.ServiceState != "active" || r.ActiveSince == nil || !r.ActiveSince.Equal(activeSince) || r.Stale || !r.Visible {
 		t.Errorf("busy runner = %+v", r)
 	}
@@ -120,8 +134,8 @@ func TestSummaryRunners(t *testing.T) {
 	}
 
 	all := summary("&all_units=true").Runners
-	if len(all) != 6 {
-		t.Fatalf("all_units runners = %+v; want six", all)
+	if len(all) != 7 {
+		t.Fatalf("all_units runners = %+v; want seven", all)
 	}
 	for _, r := range all {
 		if r.Name == "hidden" && (r.Visible || r.Origin != "vendor") {

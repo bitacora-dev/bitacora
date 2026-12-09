@@ -2,6 +2,7 @@ package hubapi
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/bitacora-dev/bitacora/internal/schedule"
@@ -28,6 +29,7 @@ type ServiceSummary struct {
 // import the collector, systemd_summary_test.go keeps both in step).
 const (
 	attrRecognizer                = "recognizer"
+	attrRunnerID                  = "runner_id"
 	attrRunnerScope               = "runner_scope"
 	attrRunnerName                = "runner_name"
 	attrRunnerActivity            = "runner_activity"
@@ -50,6 +52,14 @@ const (
 // known to the host and is out of scope.
 type RunnerSummary struct {
 	Unit string `json:"unit"`
+	// ID is the raw "<scope>.<name>" part of the unit name, always present:
+	// the runner's stable identity, and what to show when Scope and Name are
+	// not determined.
+	ID string `json:"id"`
+	// Name and Scope are empty when the unit name does not determine them:
+	// the installer keeps dots in "<owner>-<repo>" and the runner name may
+	// have them, so with more than one dot the boundary is unknown; and a
+	// name the installer shortened is not the real one.
 	Name string `json:"name"`
 	// Scope is the raw "<owner>-<repo>" (or "<org>") part of the unit name:
 	// owners and repositories may contain dashes, so it is never split.
@@ -84,9 +94,13 @@ func runnerSummary(item schema.InventoryItem, svc ServiceSummary) (RunnerSummary
 		return RunnerSummary{}, false
 	}
 	r := RunnerSummary{
-		Unit: item.ID, Name: a[attrRunnerName], Scope: a[attrRunnerScope],
+		Unit: item.ID, ID: a[attrRunnerID], Name: a[attrRunnerName], Scope: a[attrRunnerScope],
 		ServiceState: a["active_state"], SubState: a["sub_state"], ActiveSince: svc.ActiveSince,
 		Origin: svc.Origin, Visible: svc.Visible, Stale: svc.Stale,
+	}
+	if r.ID == "" {
+		// An agent that predates runner_id: the same raw part, from the unit.
+		r.ID = strings.TrimSuffix(strings.TrimPrefix(item.ID, "actions.runner."), ".service")
 	}
 	switch activity := a[attrRunnerActivity]; {
 	case !unitUp(r.ServiceState):

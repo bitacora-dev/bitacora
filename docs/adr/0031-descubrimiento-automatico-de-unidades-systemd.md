@@ -247,8 +247,9 @@ Lado hub (`internal/schedule`, `internal/hubapi`):
   cada servicio que el agente reconoce como tal (atributo `recognizer:
   github_actions_runner` en el inventario de servicios, sin migración: el
   inventario se guarda como JSON en SQLite y PostgreSQL). Campos: `unit`,
-  `name`, `scope` (la parte `<propietario>-<repo>` del nombre tal cual, sin
-  partir por guiones, porque ambos pueden contenerlos), `service_state`,
+  `id` (la parte `<ámbito>.<nombre>` del nombre de la unidad tal cual,
+  siempre presente), `name`, `scope` (la parte `<propietario>-<repo>` tal
+  cual, sin partir por guiones, porque ambos pueden contenerlos), `service_state`,
   `sub_state`, `status` (`busy`, `idle`, `unknown` o `down`), `busy_since`
   (solo en `busy`), `active_since`, `origin`, `visible` y `stale`. Siguen las
   mismas reglas de visibilidad y caducidad que `services[]`. Un ejecutor cuyo
@@ -259,6 +260,13 @@ Lado hub (`internal/schedule`, `internal/hubapi`):
   `Runner.Worker` según `/proc/<pid>/stat` o, si no se puede leer, el primer
   ciclo en que se vio; se reinicia cuando el proceso desaparece. Solo se lee
   el grupo de control propio de la unidad (cgroup v2), sin ejecutar nada.
+  El nombre de la unidad no siempre permite separar ámbito y nombre: el
+  instalador del ejecutor conserva puntos, guiones bajos y guiones en
+  `<propietario>/<repo>` y no sanea el nombre del ejecutor (actions/runner,
+  `ServiceControlManager.cs`), y acorta los nombres de más de 150 caracteres
+  con un sufijo aleatorio. Si hay más de un punto o el nombre pudo acortarse,
+  `name` y `scope` quedan vacíos (sin determinar) y solo vale `id`; nunca se
+  adivinan.
 - **Visibilidad.** Por defecto se ven las unidades de origen `operator`.
   `GET /v1/summary?all_units=true` devuelve también las ocultas, cada una con
   `visible` y `origin`, para la pantalla de ajustes.

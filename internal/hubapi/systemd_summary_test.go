@@ -131,3 +131,23 @@ func TestSystemdSummaryRunnersFollowServiceVisibilityAndStaleness(t *testing.T) 
 		t.Errorf("unrecognised activity = %q; want unknown", runners[1].Status)
 	}
 }
+
+func TestRunnerSummaryID(t *testing.T) {
+	item := func(unit string, attrs schema.Labels) schema.InventoryItem {
+		a := schema.Labels{"active_state": "active", attrRecognizer: recognizerGitHubActionsRunner}
+		for k, v := range attrs {
+			a[k] = v
+		}
+		return schema.InventoryItem{ID: unit, Attrs: a}
+	}
+	// The agent's runner_id is used as is.
+	r, ok := runnerSummary(item("actions.runner.acme-my.repo.build-01.service", schema.Labels{attrRunnerID: "acme-my.repo.build-01"}), ServiceSummary{})
+	if !ok || r.ID != "acme-my.repo.build-01" || r.Name != "" || r.Scope != "" {
+		t.Fatalf("runner = %+v, %v", r, ok)
+	}
+	// Without it (an older agent), the same raw part comes from the unit name.
+	r, ok = runnerSummary(item("actions.runner.acme-widgets.build-01.service", schema.Labels{attrRunnerScope: "acme-widgets", attrRunnerName: "build-01"}), ServiceSummary{})
+	if !ok || r.ID != "acme-widgets.build-01" || r.Name != "build-01" || r.Scope != "acme-widgets" {
+		t.Fatalf("runner = %+v, %v", r, ok)
+	}
+}

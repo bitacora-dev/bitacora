@@ -3,43 +3,99 @@ package systemd
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/bitacora-dev/bitacora/internal/schema"
 )
 
+// installerUnitName mirrors how the runner's installer names the service
+// (actions/runner, src/Runner.Listener/Configuration/ServiceControlManager.cs,
+// CalculateServiceName, with the Linux limits), with the random suffix fixed.
+func installerUnitName(repoOrOrg, runner string, random int) string {
+	scope := regexp.MustCompile(`[^0-9a-zA-Z._\-]`).ReplaceAllString(repoOrOrg, "-")
+	unit := fmt.Sprintf("actions.runner.%s.%s.service", scope, runner)
+	if len(unit) > runnerMaxUnitLen {
+		exceeded := len(unit) - runnerMaxUnitLen + 5
+		short := scope
+		if len(short) > runnerMaxScopeLen {
+			short = short[:runnerMaxScopeLen]
+		}
+		exceeded -= len(scope) - len(short)
+		name := runner
+		if exceeded > 0 {
+			name = runner[:len(runner)-exceeded]
+		}
+		unit = fmt.Sprintf("actions.runner.%s.%s-%d.service", short, name, random)
+	}
+	// The service script turns spaces into underscores.
+	return strings.ReplaceAll(unit, " ", "_")
+}
+
 func TestParseRunnerUnit(t *testing.T) {
+	longRunner := strings.Repeat("r", 120)
+	longRepo := "acme/" + strings.Repeat("w", 140)
 	tests := []struct {
-		unit        string
-		scope, name string
-		ok          bool
+		name         string
+		unit         string
+		id           string
+		scope, rname string
+		ok           bool
 	}{
-		{"actions.runner.acme-widgets.build-01.service", "acme-widgets", "build-01", true},
+		{"plain", installerUnitName("acme/widgets", "build-01", 0), "acme-widgets.build-01", "acme-widgets", "build-01", true},
 		// Dashes in owner and repository: the scope is kept whole, never
 		// split on a dash.
-		{"actions.runner.my-org-my-repo-name.runner-a.service", "my-org-my-repo-name", "runner-a", true},
+		{"dashes", installerUnitName("my-org/my-repo-name", "runner-a", 0), "my-org-my-repo-name.runner-a", "my-org-my-repo-name", "runner-a", true},
 		// An organisation runner has no repository part at all.
-		{"actions.runner.my-org.runner-a.service", "my-org", "runner-a", true},
-		// The installer never puts a dot in the scope; the name may have them.
-		{"actions.runner.acme-widgets.host.example.com.service", "acme-widgets", "host.example.com", true},
-		{"actions.runner.acme-widgets.service", "", "", false},
-		{"actions.runner..name.service", "", "", false},
-		{"actions.runner.scope..service", "", "", false},
-		{"actions.runner.scope.name@1.service", "", "", false},
-		{"actions.runner.scope.name.timer", "", "", false},
-		{"ssh.service", "", "", false},
-		{"my-actions.runner.scope.name.service", "", "", false},
+		{"organisation", installerUnitName("my-org", "runner-a", 0), "my-org.runner-a", "my-org", "runner-a", true},
+		{"underscores", installerUnitName("my_org/my_repo", "build_01", 0), "my_org-my_repo.build_01", "my_org-my_repo", "build_01", true},
+		// The installer keeps dots in the scope and the runner name may have
+		// them: with more than one dot the boundary is unknown, so only the
+		// raw id is reported.
+		{"dotted repository", installerUnitName("acme/my.repo", "build-01", 0), "acme-my.repo.build-01", "", "", true},
+		{"dotted runner name", installerUnitName("acme/widgets", "host.example.com", 0), "acme-widgets.host.example.com", "", "", true},
+		{"dotted repository and runner name", installerUnitName("acme/site.com", "host.lan", 0), "acme-site.com.host.lan", "", "", true},
+		{"dotted organisation", installerUnitName("acme.io", "build-01", 0), "acme.io.build-01", "", "", true},
+		// Shortened by the installer: the name (and maybe the scope) is a
+		// truncated form with a random suffix, not the real value.
+		{"truncated runner name", installerUnitName("acme/widgets", longRunner, 4821), "acme-widgets." + longRunner[:len(longRunner)-(len("actions.runner.acme-widgets..service")+len(longRunner)-runnerMaxUnitLen+5)] + "-4821", "", "", true},
+		{"truncated scope", installerUnitName(longRepo, "build-01", 1000), "acme-" + strings.Repeat("w", runnerMaxScopeLen-5) + ".build-01-1000", "", "", true},
+		// A short name that merely ends in four digits is not shortened.
+		{"numeric suffix without truncation", installerUnitName("acme/widgets", "build-2024", 0), "acme-widgets.build-2024", "acme-widgets", "build-2024", true},
+		{"no dot", "actions.runner.acme-widgets.service", "", "", "", false},
+		{"empty scope", "actions.runner..name.service", "", "", "", false},
+		{"empty name", "actions.runner.scope..service", "", "", "", false},
+		{"template instance", "actions.runner.scope.name@1.service", "", "", "", false},
+		{"timer", "actions.runner.scope.name.timer", "", "", "", false},
+		{"other service", "ssh.service", "", "", "", false},
+		{"prefix inside", "my-actions.runner.scope.name.service", "", "", "", false},
 	}
 	for _, tc := range tests {
-		scope, name, ok := parseRunnerUnit(tc.unit)
-		if scope != tc.scope || name != tc.name || ok != tc.ok {
-			t.Errorf("parseRunnerUnit(%q) = %q, %q, %v; want %q, %q, %v", tc.unit, scope, name, ok, tc.scope, tc.name, tc.ok)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := parseRunnerUnit(tc.unit)
+			if ok != tc.ok || got.id != tc.id || got.scope != tc.scope || got.name != tc.rname {
+				t.Errorf("parseRunnerUnit(%q) = %+v, %v; want id %q, scope %q, name %q, %v", tc.unit, got, ok, tc.id, tc.scope, tc.rname, tc.ok)
+			}
+		})
+	}
+}
+
+func TestInstallerUnitNameShortensLikeTheInstaller(t *testing.T) {
+	// The oracle above must actually produce shortened names, or the
+	// truncation rows prove nothing.
+	if got := installerUnitName("acme/widgets", strings.Repeat("r", 120), 4821); len(got) != runnerMaxUnitLen || !strings.HasSuffix(got, "-4821.service") {
+		t.Fatalf("truncated runner name: %q (%d)", got, len(got))
+	}
+	got := installerUnitName("acme/"+strings.Repeat("w", 140), "build-01", 1000)
+	if len(got) >= runnerMaxUnitLen || !strings.HasSuffix(got, ".build-01-1000.service") {
+		t.Fatalf("truncated scope: %q (%d)", got, len(got))
 	}
 }
 
@@ -228,6 +284,95 @@ func TestFindWorker(t *testing.T) {
 	}
 }
 
+// failingReads makes the recognizer's reads of the given paths fail with err,
+// as a read (not an open) would: the file exists and is opened, then the
+// read fails. Deleting a file can only reproduce ENOENT.
+func failingReads(err error, paths ...string) func(string, int64) ([]byte, error) {
+	return func(path string, limit int64) ([]byte, error) {
+		for _, p := range paths {
+			if path == p {
+				return nil, &fs.PathError{Op: "read", Path: path, Err: err}
+			}
+		}
+		return readBounded(path, limit)
+	}
+}
+
+func TestFindWorkerSkipsProcessesThatExitDuringTheScan(t *testing.T) {
+	f := newFakeProcTree(t, t0.Add(-time.Hour))
+	f.setCgroup(t, runnerCgroup, 100, 180, 250)
+	f.setProc(t, 100, "Runner.Listen", time.Time{})
+	f.setProc(t, 180, "sh", time.Time{})
+	f.setProc(t, 250, "Runner.Worker", time.Time{})
+	r := f.recognizer()
+	// 180 exits after cgroup.procs was read: its comm opens, the read
+	// returns ESRCH. The scan goes on and still finds the worker.
+	r.readFile = failingReads(syscall.ESRCH, filepath.Join(f.procRoot, "180", "comm"))
+	if got, err := r.findWorker(runnerCgroup, 0); err != nil || got != 250 {
+		t.Fatalf("findWorker = %d, %v; want 250", got, err)
+	}
+	// Without a worker, the same race leaves the runner idle, not unknown.
+	f.removeProc(t, 250)
+	f.setCgroup(t, runnerCgroup, 100, 180)
+	if got, err := r.findWorker(runnerCgroup, 0); err != nil || got != 0 {
+		t.Fatalf("findWorker = %d, %v; want idle", got, err)
+	}
+	// The worker seen last cycle exiting the same way is not an error either.
+	r.readFile = failingReads(syscall.ESRCH, filepath.Join(f.procRoot, "180", "comm"))
+	if got, err := r.findWorker(runnerCgroup, 180); err != nil || got != 0 {
+		t.Fatalf("findWorker(prefer gone) = %d, %v; want idle", got, err)
+	}
+}
+
+func TestFindWorkerUnreadableProcessIsUnknown(t *testing.T) {
+	for _, errno := range []syscall.Errno{syscall.EACCES, syscall.EIO} {
+		f := newFakeProcTree(t, t0.Add(-time.Hour))
+		f.setCgroup(t, runnerCgroup, 100, 250)
+		f.setProc(t, 100, "Runner.Listen", time.Time{})
+		f.setProc(t, 250, "Runner.Worker", time.Time{})
+		r := f.recognizer()
+		r.readFile = failingReads(errno, filepath.Join(f.procRoot, "100", "comm"))
+		if got, err := r.findWorker(runnerCgroup, 0); !errors.Is(err, errRunnerUnreadable) {
+			t.Fatalf("%v: findWorker = %d, %v; want unreadable", errno, got, err)
+		}
+	}
+}
+
+func TestFindWorkerChecksTheKnownWorkerBeforeThePIDLimit(t *testing.T) {
+	f := newFakeProcTree(t, t0.Add(-time.Hour))
+	pids := make([]int, 0, maxCgroupPIDs+10)
+	for pid := 1000; len(pids) < maxCgroupPIDs+10; pid++ {
+		pids = append(pids, pid)
+	}
+	f.setCgroup(t, runnerCgroup, pids...)
+	f.setProc(t, 1005, "Runner.Worker", time.Time{})
+	r := f.recognizer()
+	if got, err := r.findWorker(runnerCgroup, 1005); err != nil || got != 1005 {
+		t.Fatalf("findWorker(known worker) = %d, %v; want 1005", got, err)
+	}
+	// Without a known worker, a tree that large is not scanned.
+	if got, err := r.findWorker(runnerCgroup, 0); !errors.Is(err, errRunnerUnreadable) {
+		t.Fatalf("findWorker = %d, %v; want unreadable", got, err)
+	}
+}
+
+func TestRunnerWithAmbiguousNamePublishesOnlyItsID(t *testing.T) {
+	f := newFakeProcTree(t, t0.Add(-time.Hour))
+	cg := "/system.slice/actions.runner.acme-my.repo.build-01.service"
+	f.setCgroup(t, cg, 100)
+	f.setProc(t, 100, "Runner.Listen", time.Time{})
+	st := &unitState{row: Unit{ActiveState: "active"}, service: serviceProps{ControlGroup: cg}}
+	attrs, _ := f.recognizer().observe("actions.runner.acme-my.repo.build-01.service", st, nil, t0)
+	if attrs[AttrRunnerID] != "acme-my.repo.build-01" || attrs[AttrRunnerActivity] != RunnerIdle {
+		t.Fatalf("attrs = %v", attrs)
+	}
+	for _, k := range []string{AttrRunnerScope, AttrRunnerName} {
+		if v, ok := attrs[k]; ok {
+			t.Fatalf("%s = %q for an ambiguous unit name; want it absent (attrs %v)", k, v, attrs)
+		}
+	}
+}
+
 func TestProcessStart(t *testing.T) {
 	boot := t0.Add(-time.Hour)
 	f := newFakeProcTree(t, boot)
@@ -283,8 +428,8 @@ func TestCollectorReportsRunnerIdleBusyAndBusySince(t *testing.T) {
 	collect(t, c, sink)
 	it := runnerItem(t, sink)
 	want := map[string]string{
-		AttrRecognizer: RecognizerGitHubActionsRunner, AttrRunnerScope: "my-org-my-repo",
-		AttrRunnerName: "build-01", AttrRunnerActivity: RunnerIdle,
+		AttrRecognizer: RecognizerGitHubActionsRunner, AttrRunnerID: "my-org-my-repo.build-01",
+		AttrRunnerScope: "my-org-my-repo", AttrRunnerName: "build-01", AttrRunnerActivity: RunnerIdle,
 	}
 	for k, v := range want {
 		if it.Attrs[k] != v {

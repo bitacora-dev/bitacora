@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/bitacora-dev/bitacora/internal/schema"
@@ -58,6 +59,7 @@ func (c *Collector) recognize(services []Unit, states map[string]*unitState, now
 // besides every ordinary service attribute.
 const (
 	AttrRecognizer      = "recognizer"
+	AttrRunnerID        = "runner_id"
 	AttrRunnerScope     = "runner_scope"
 	AttrRunnerName      = "runner_name"
 	AttrRunnerActivity  = "runner_activity"
@@ -103,28 +105,79 @@ const (
 // established. The runner is then reported unknown, never guessed.
 var errRunnerUnreadable = errors.New("runner cgroup unreadable")
 
-// parseRunnerUnit splits actions.runner.<scope>.<name>.service.
+// runnerIdentity is what the name of a runner service tells about the runner.
+type runnerIdentity struct {
+	// id is the raw part of the unit name between "actions.runner." and
+	// ".service": the runner's stable identity, always known.
+	id string
+	// scope and name are only set when id splits unambiguously into
+	// "<scope>.<name>"; both are empty ("not determined") otherwise.
+	scope, name string
+}
+
+const (
+	// The installer's limits on Linux (actions/runner,
+	// src/Runner.Listener/Configuration/ServiceControlManager.cs): a
+	// service name longer than runnerMaxUnitLen is shortened, the scope to
+	// runnerMaxScopeLen characters and the runner name as needed, and a
+	// random "-NNNN" is appended to the name.
+	runnerMaxUnitLen  = 150
+	runnerMaxScopeLen = 70
+)
+
+// parseRunnerUnit parses actions.runner.<scope>.<name>.service.
 //
-// The runner's installer builds the scope from "<owner>/<repo>" (or just
-// "<org>" for an organisation runner) by turning every character that is not
-// a letter or a digit into "-", so the scope never contains a dot and the
-// first dot after the prefix is an unambiguous boundary; the runner name
-// keeps everything after it, dots included. The scope is kept raw: owners
-// and repositories may both contain dashes, so "<owner>-<repo>" cannot be
-// split back without guessing.
-func parseRunnerUnit(unit string) (scope, name string, ok bool) {
+// The installer (actions/runner,
+// src/Runner.Listener/Configuration/ServiceControlManager.cs,
+// CalculateServiceName) builds the scope from "<owner>/<repo>" (or "<org>")
+// by replacing every character outside [0-9a-zA-Z._-] with "-": dots,
+// underscores and dashes of the owner and the repository are kept. The runner
+// name is not sanitised at all (the service script only turns spaces into
+// "_"). So the boundary is only certain when the middle part holds exactly one
+// dot; with more, "acme-my.repo.build-01" may be scope "acme-my.repo" or
+// scope "acme-my" with name "repo.build-01", and neither the unit name nor its
+// Description ("GitHub Actions Runner (<scope>.<name>)", same file) can tell.
+// Scope and name are then left undetermined, never guessed. They are also left
+// undetermined when the installer may have shortened the name: both would be
+// truncated forms, not the real values. The scope is never split on "-":
+// owners and repositories may both contain dashes.
+func parseRunnerUnit(unit string) (runnerIdentity, bool) {
 	if !strings.HasPrefix(unit, runnerUnitPrefix) || !strings.HasSuffix(unit, runnerUnitSuffix) {
-		return "", "", false
+		return runnerIdentity{}, false
 	}
 	middle := unit[len(runnerUnitPrefix) : len(unit)-len(runnerUnitSuffix)]
 	if strings.Contains(middle, "@") {
-		return "", "", false // a template or template instance, not an installed runner
+		return runnerIdentity{}, false // a template or template instance, not an installed runner
 	}
-	scope, name, found := strings.Cut(middle, ".")
-	if !found || scope == "" || name == "" {
-		return "", "", false
+	// The installer always joins scope and name with a dot, around two
+	// non-empty parts.
+	if !strings.Contains(middle, ".") || strings.HasPrefix(middle, ".") || strings.HasSuffix(middle, ".") {
+		return runnerIdentity{}, false
 	}
-	return scope, name, true
+	r := runnerIdentity{id: middle}
+	if strings.Count(middle, ".") != 1 || runnerNameMayBeShortened(unit, middle) {
+		return r, true
+	}
+	r.scope, r.name, _ = strings.Cut(middle, ".")
+	return r, true
+}
+
+// runnerNameMayBeShortened reports whether the installer may have shortened
+// this unit name: it ends with the random "-NNNN" suffix and either has the
+// maximum length (the runner name was cut) or a dot right after
+// runnerMaxScopeLen characters (only the scope was cut). A genuine name that
+// happens to look like that only loses its split, never gets a wrong one.
+func runnerNameMayBeShortened(unit, middle string) bool {
+	n := len(middle)
+	if n < 5 || middle[n-5] != '-' {
+		return false
+	}
+	for _, c := range middle[n-4:] {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return len(unit) == runnerMaxUnitLen || (n > runnerMaxScopeLen && middle[runnerMaxScopeLen] == '.')
 }
 
 // runnerRecognizer recognizes self-hosted GitHub Actions runners installed
@@ -132,6 +185,9 @@ func parseRunnerUnit(unit string) (scope, name string, ok bool) {
 type runnerRecognizer struct {
 	cgroupRoot string
 	procRoot   string
+	// readFile reads a /proc or cgroup file of at most limit bytes; nil
+	// means readBounded. Tests inject errors no real file can reproduce.
+	readFile func(path string, limit int64) ([]byte, error)
 }
 
 // runnerState is what is remembered about one runner between cycles: the
@@ -142,19 +198,29 @@ type runnerState struct {
 }
 
 func (r runnerRecognizer) match(unit string) bool {
-	_, _, ok := parseRunnerUnit(unit)
+	_, ok := parseRunnerUnit(unit)
 	return ok
 }
 
+func (r runnerRecognizer) read(path string, limit int64) ([]byte, error) {
+	if r.readFile != nil {
+		return r.readFile(path, limit)
+	}
+	return readBounded(path, limit)
+}
+
 func (r runnerRecognizer) observe(unit string, st *unitState, prev any, now time.Time) (schema.Labels, any) {
-	scope, name, ok := parseRunnerUnit(unit)
+	ru, ok := parseRunnerUnit(unit)
 	if !ok {
 		return nil, nil
 	}
 	attrs := schema.Labels{
-		AttrRecognizer:  RecognizerGitHubActionsRunner,
-		AttrRunnerScope: truncate(scope, maxDescriptionLen),
-		AttrRunnerName:  truncate(name, maxDescriptionLen),
+		AttrRecognizer: RecognizerGitHubActionsRunner,
+		AttrRunnerID:   truncate(ru.id, maxDescriptionLen),
+	}
+	if ru.scope != "" {
+		attrs[AttrRunnerScope] = truncate(ru.scope, maxDescriptionLen)
+		attrs[AttrRunnerName] = truncate(ru.name, maxDescriptionLen)
 	}
 	if !UnitUp(st.row.ActiveState) {
 		return attrs, nil // down: no activity, and a later job starts a fresh busy period
@@ -195,17 +261,19 @@ func UnitUp(activeState string) bool {
 
 // findWorker returns the PID of a Runner.Worker in the unit's cgroup, or 0
 // when there is none. prefer, the worker seen last cycle, is checked first so
-// a busy runner costs one comm read per cycle; otherwise PIDs are scanned in
-// ascending order, which finds the worker before the job processes it
-// spawned. A PID that vanished between reading cgroup.procs and its comm is
-// skipped; a cgroup whose processes are all unreadable (procfs mounted with
-// hidepid, say) is an error, not an idle runner.
+// a busy runner costs one comm read per cycle, however many processes its job
+// spawned; otherwise PIDs are scanned in ascending order, which finds the
+// worker before the job processes it spawned. A PID that exited between
+// reading cgroup.procs and its comm (ENOENT, or ESRCH from a read of a
+// process that is being reaped) is skipped; a cgroup whose processes are all
+// unreadable (procfs mounted with hidepid, say) is an error, not an idle
+// runner.
 func (r runnerRecognizer) findWorker(controlGroup string, prefer int) (int, error) {
 	dir, err := cgroupDir(r.cgroupRoot, controlGroup)
 	if err != nil {
 		return 0, err
 	}
-	data, err := readBounded(filepath.Join(dir, "cgroup.procs"), maxCgroupProcsBytes)
+	data, err := r.read(filepath.Join(dir, "cgroup.procs"), maxCgroupProcsBytes)
 	if err != nil {
 		return 0, fmt.Errorf("%w: %v", errRunnerUnreadable, err)
 	}
@@ -224,11 +292,14 @@ func (r runnerRecognizer) findWorker(controlGroup string, prefer int) (int, erro
 			break
 		}
 	}
+	if len(pids) > maxCgroupPIDs {
+		return 0, fmt.Errorf("%w: more than %d processes", errRunnerUnreadable, maxCgroupPIDs)
+	}
 	sort.Ints(pids)
 	readable := 0
 	for _, pid := range pids {
 		comm, err := r.comm(pid)
-		if errors.Is(err, fs.ErrNotExist) {
+		if processGone(err) {
 			continue
 		}
 		if err != nil {
@@ -243,6 +314,14 @@ func (r runnerRecognizer) findWorker(controlGroup string, prefer int) (int, erro
 		return 0, fmt.Errorf("%w: no process of %s is readable", errRunnerUnreadable, controlGroup)
 	}
 	return 0, nil
+}
+
+// processGone reports whether reading a /proc/<pid> file failed because the
+// process no longer exists: its directory is gone (ENOENT), or the open
+// succeeded and the read raced with the exit (ESRCH). Any other error, EACCES
+// among them, means the process could not be read, not that it is absent.
+func processGone(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH)
 }
 
 // cgroupDir validates a unit's ControlGroup before joining it under root:
@@ -269,7 +348,9 @@ func cgroupDir(root, controlGroup string) (string, error) {
 	return filepath.Join(root, filepath.FromSlash(rel)), nil
 }
 
-// parsePIDs reads cgroup.procs: one positive decimal PID per line.
+// parsePIDs reads cgroup.procs: one positive decimal PID per line. The
+// number of PIDs is bounded by maxCgroupProcsBytes; findWorker applies
+// maxCgroupPIDs after it has checked the worker it already knows.
 func parsePIDs(data []byte) ([]int, error) {
 	var pids []int
 	sc := bufio.NewScanner(bytes.NewReader(data))
@@ -283,9 +364,6 @@ func parsePIDs(data []byte) ([]int, error) {
 			return nil, fmt.Errorf("%w: malformed cgroup.procs line %q", errRunnerUnreadable, line)
 		}
 		pids = append(pids, pid)
-		if len(pids) > maxCgroupPIDs {
-			return nil, fmt.Errorf("%w: more than %d processes", errRunnerUnreadable, maxCgroupPIDs)
-		}
 	}
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("%w: %v", errRunnerUnreadable, err)
@@ -294,7 +372,7 @@ func parsePIDs(data []byte) ([]int, error) {
 }
 
 func (r runnerRecognizer) comm(pid int) (string, error) {
-	data, err := readBounded(filepath.Join(r.procRoot, strconv.Itoa(pid), "comm"), maxProcFileBytes)
+	data, err := r.read(filepath.Join(r.procRoot, strconv.Itoa(pid), "comm"), maxProcFileBytes)
 	if err != nil {
 		return "", err
 	}

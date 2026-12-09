@@ -43,15 +43,26 @@ services, `actions.runner.<scope>.<name>.service`, and adds to their item:
 | Attribute           | Value |
 |---------------------|-------|
 | `recognizer`        | `github_actions_runner` |
-| `runner_scope`      | the raw `<owner>-<repo>` (or `<org>`) part of the unit name |
-| `runner_name`       | the runner name (everything after the first dot of the scope) |
+| `runner_id`         | the raw `<scope>.<name>` part of the unit name, always present |
+| `runner_scope`      | the raw `<owner>-<repo>` (or `<org>`) part, only when determined |
+| `runner_name`       | the runner name, only when determined |
 | `runner_activity`   | `busy`, `idle` or `unknown`; absent while the service is not up |
 | `runner_busy_since` | RFC 3339, only while `busy` |
 
-- **Name parsing.** The runner's installer turns every character of
-  `<owner>/<repo>` that is not a letter or a digit into `-`, so the scope
-  has no dot and the first dot is an unambiguous boundary. The scope is
-  never split on `-`: owners and repositories may both contain dashes.
+- **Name parsing.** The runner's installer (actions/runner,
+  `src/Runner.Listener/Configuration/ServiceControlManager.cs`,
+  `CalculateServiceName`) replaces every character of `<owner>/<repo>`
+  outside `[0-9a-zA-Z._-]` with `-`, so dots, underscores and dashes are
+  kept, and does not sanitise the runner name at all (its service script
+  only turns spaces into `_`). The scope/name boundary is therefore only
+  certain when the part between `actions.runner.` and `.service` holds
+  exactly one dot. With more (`acme-my.repo.build-01`), or when the name
+  may have been shortened by the installer (longer than 150 characters: the
+  scope is cut to 70 and a random `-NNNN` appended), only `runner_id` is
+  published and scope and name are not determined, never guessed. The unit's
+  `Description`, `GitHub Actions Runner (<scope>.<name>)`, has the same
+  ambiguity. The scope is never split on `-`: owners and repositories may
+  both contain dashes.
 - **Busy.** The service's own cgroup (`/sys/fs/cgroup<ControlGroup>/cgroup.procs`)
   holds a process whose `/proc/<pid>/comm` is `Runner.Worker`, the process
   the listener spawns for the duration of one job. Otherwise it is idle.
@@ -59,9 +70,12 @@ services, `actions.runner.<scope>.<name>.service`, and adds to their item:
   `/`, `.`/`..`/empty components, NUL — rejected, never cleaned), an
   unreadable or malformed `cgroup.procs`, or a cgroup whose processes are all
   unreadable (procfs mounted with `hidepid`) is reported `unknown`. A PID that
-  vanished between the two reads is skipped. Only the unit's own cgroup is
-  read, not its children (runner services do not delegate), and cgroup v1
-  hierarchies are not supported (they report `unknown`).
+  exited between the two reads (`ENOENT`, or `ESRCH` from a read that raced
+  with its exit) is skipped; any other error (`EACCES`…) is `unknown`. Only
+  the unit's own cgroup is read, not its children (runner services do not
+  delegate).
+- **cgroup v2 only.** Busy detection needs the unified cgroup v2 hierarchy;
+  on cgroup v1 or hybrid hosts every running runner reports `unknown`.
 - **Busy since.** The worker's start time from `/proc/<pid>/stat` (starttime,
   in `USER_HZ` = 100 ticks after `/proc/stat`'s `btime`), or the first cycle
   the worker was seen when that cannot be read. It is kept while the same
@@ -69,7 +83,7 @@ services, `actions.runner.<scope>.<name>.service`, and adds to their item:
   the worker goes away or the service stops.
 - **Cost.** Only for services that are up and recognized: one `cgroup.procs`
   read and, while busy, one `comm` read per cycle (the worker seen last cycle
-  is checked first). Reads are bounded (256 KiB, 8192 PIDs, 4 KiB per proc
+  is checked first, before the PID limit applies). Reads are bounded (256 KiB, 8192 PIDs, 4 KiB per proc
   file). Files only: no command is run (ADR-0012).
 
 Which workflow, branch or pull request a runner is executing is not known to

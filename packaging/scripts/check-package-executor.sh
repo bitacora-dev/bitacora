@@ -156,7 +156,8 @@ prepare() {
 
 stage() { # id operation — exactly what packageexecutor.Enqueue writes
   local id=$1 operation=$2
-  runuser -u bitacora -- sh -c "umask 027; printf '%s' '{\"id\":\"$id\",\"operation\":\"$operation\",\"host_id\":\"$HOST_ID\"}' >'$ACTIONS/requests/.tmp-check-$id' && mv '$ACTIONS/requests/.tmp-check-$id' '$ACTIONS/requests/$id.json'"
+  local expires_at_ms=$(( $(date +%s) * 1000 + 120000 ))
+  runuser -u bitacora -- sh -c "umask 027; printf '%s' '{\"id\":\"$id\",\"operation\":\"$operation\",\"host_id\":\"$HOST_ID\",\"expires_at_ms\":$expires_at_ms}' >'$ACTIONS/requests/.tmp-check-$id' && mv '$ACTIONS/requests/.tmp-check-$id' '$ACTIONS/requests/$id.json'"
 }
 
 acknowledge() { # id — exactly what packageexecutor.Acknowledge writes
@@ -321,6 +322,7 @@ if [ -n "${install_root:-}" ]; then
   install_executor "$install_root" "$install_binary"
 fi
 systemctl is-active --quiet bitacora-package-executor.path || fail "bitacora-package-executor.path is not active"
+[ "$(systemctl show --property=TimeoutStartUSec --value bitacora-package-executor.service)" = "30min" ] || fail "executor unit must enforce the 30-minute start timeout"
 prepare
 if [ "${scenarios[*]}" = prepare ]; then
   publish bitacora-check-conffile_2_all.deb

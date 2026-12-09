@@ -14,7 +14,7 @@ func TestProcessRejectsUnlistedOperationWithoutRunningCommand(t *testing.T) {
 	dir := t.TempDir()
 	requestDir := filepath.Join(dir, "requests")
 	resultDir := filepath.Join(dir, "results")
-	if err := Enqueue(requestDir, Request{ID: "request-1", Operation: RefreshPackageCache, HostID: "host-a"}); err != nil {
+	if err := Enqueue(requestDir, Request{ID: "request-1", Operation: RefreshPackageCache, HostID: "host-a", ExpiresAtMs: time.Now().Add(time.Hour).UnixMilli()}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -54,7 +54,7 @@ func TestProcessApplyRejectsStaleCacheWithoutRunningCommand(t *testing.T) {
 	if err := os.Chtimes(stamp, old, old); err != nil {
 		t.Fatal(err)
 	}
-	if err := Enqueue(requestDir, Request{ID: "request-2", Operation: ApplyPendingPackageUpdates, HostID: "host-a"}); err != nil {
+	if err := Enqueue(requestDir, Request{ID: "request-2", Operation: ApplyPendingPackageUpdates, HostID: "host-a", ExpiresAtMs: time.Now().Add(time.Hour).UnixMilli()}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -86,7 +86,7 @@ func TestProcessRunsOnlyFixedOperationAndRecordsFailureOutput(t *testing.T) {
 	dir := t.TempDir()
 	requestDir := filepath.Join(dir, "requests")
 	resultDir := filepath.Join(dir, "results")
-	if err := Enqueue(requestDir, Request{ID: "request-3", Operation: RefreshPackageCache, HostID: "host-a"}); err != nil {
+	if err := Enqueue(requestDir, Request{ID: "request-3", Operation: RefreshPackageCache, HostID: "host-a", ExpiresAtMs: time.Now().Add(time.Hour).UnixMilli()}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -125,12 +125,12 @@ func TestEnqueueAcceptsHubRequestIDsAndRejectsPathLikeIDs(t *testing.T) {
 	// The hub issues base64url identifiers (actionconfirm uses RawURLEncoding),
 	// so "_" and "-" are both part of the alphabet a real order carries.
 	for _, id := range []string{"3M0zmbxLO6l_iNNksVcVRxmB", "-UMnE6RXLfXXnxuFD-jZd6dj"} {
-		if err := Enqueue(dir, Request{ID: id, Operation: RefreshPackageCache, HostID: "host-a"}); err != nil {
+		if err := Enqueue(dir, Request{ID: id, Operation: RefreshPackageCache, HostID: "host-a", ExpiresAtMs: time.Now().Add(time.Hour).UnixMilli()}); err != nil {
 			t.Fatalf("Enqueue(%q) = %v, want nil", id, err)
 		}
 	}
 	for _, id := range []string{"../escape", "a.b", "a/b", ""} {
-		if err := Enqueue(dir, Request{ID: id, Operation: RefreshPackageCache, HostID: "host-a"}); err == nil {
+		if err := Enqueue(dir, Request{ID: id, Operation: RefreshPackageCache, HostID: "host-a", ExpiresAtMs: time.Now().Add(time.Hour).UnixMilli()}); err == nil {
 			t.Fatalf("Enqueue(%q) = nil, want error", id)
 		}
 	}
@@ -140,10 +140,10 @@ func TestProcessRemovesAcknowledgedResultsWithoutRunningCommands(t *testing.T) {
 	dir := t.TempDir()
 	requestDir := filepath.Join(dir, "requests")
 	resultDir := filepath.Join(dir, "results")
-	if err := writeResult(resultDir, Result{Request: Request{ID: "done_1", Operation: RefreshPackageCache, HostID: "host-a"}, Status: StatusSuccess}); err != nil {
+	if err := writeResult(resultDir, Result{Request: Request{ID: "done_1", Operation: RefreshPackageCache, HostID: "host-a", ExpiresAtMs: time.Now().Add(time.Hour).UnixMilli()}, Status: StatusSuccess}); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeResult(resultDir, Result{Request: Request{ID: "pending-1", Operation: RefreshPackageCache, HostID: "host-a"}, Status: StatusSuccess}); err != nil {
+	if err := writeResult(resultDir, Result{Request: Request{ID: "pending-1", Operation: RefreshPackageCache, HostID: "host-a", ExpiresAtMs: time.Now().Add(time.Hour).UnixMilli()}, Status: StatusSuccess}); err != nil {
 		t.Fatal(err)
 	}
 	if err := Acknowledge(requestDir, "done_1"); err != nil {
@@ -196,7 +196,7 @@ func TestApplyTimeoutIsReportedAsFailedWithObservedPackageState(t *testing.T) {
 	requestDir := filepath.Join(dir, "requests")
 	resultDir := filepath.Join(dir, "results")
 	stamp := freshStamp(t, dir)
-	if err := Enqueue(requestDir, Request{ID: "apply-timeout", Operation: ApplyPendingPackageUpdates, HostID: "host-a"}); err != nil {
+	if err := Enqueue(requestDir, Request{ID: "apply-timeout", Operation: ApplyPendingPackageUpdates, HostID: "host-a", ExpiresAtMs: time.Now().Add(time.Hour).UnixMilli()}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -243,7 +243,7 @@ func TestFailedApplyReportsPackageStateButSuccessAndRefreshDoNot(t *testing.T) {
 			dir := t.TempDir()
 			requestDir := filepath.Join(dir, "requests")
 			resultDir := filepath.Join(dir, "results")
-			if err := Enqueue(requestDir, Request{ID: "op-1", Operation: tt.operation, HostID: "host-a"}); err != nil {
+			if err := Enqueue(requestDir, Request{ID: "op-1", Operation: tt.operation, HostID: "host-a", ExpiresAtMs: time.Now().Add(time.Hour).UnixMilli()}); err != nil {
 				t.Fatal(err)
 			}
 			inspected := false
@@ -280,7 +280,7 @@ func TestRequestIsNotStartedWhenHelperBudgetIsExhausted(t *testing.T) {
 	dir := t.TempDir()
 	requestDir := filepath.Join(dir, "requests")
 	resultDir := filepath.Join(dir, "results")
-	if err := Enqueue(requestDir, Request{ID: "late-1", Operation: RefreshPackageCache, HostID: "host-a"}); err != nil {
+	if err := Enqueue(requestDir, Request{ID: "late-1", Operation: RefreshPackageCache, HostID: "host-a", ExpiresAtMs: time.Now().Add(time.Hour).UnixMilli()}); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()
@@ -307,7 +307,7 @@ func TestProcessPicksUpRequestsStagedWhileItRuns(t *testing.T) {
 	dir := t.TempDir()
 	requestDir := filepath.Join(dir, "requests")
 	resultDir := filepath.Join(dir, "results")
-	if err := Enqueue(requestDir, Request{ID: "first", Operation: RefreshPackageCache, HostID: "host-a"}); err != nil {
+	if err := Enqueue(requestDir, Request{ID: "first", Operation: RefreshPackageCache, HostID: "host-a", ExpiresAtMs: time.Now().Add(time.Hour).UnixMilli()}); err != nil {
 		t.Fatal(err)
 	}
 	// systemd does not start an already-running oneshot again, so whatever
@@ -320,7 +320,7 @@ func TestProcessPicksUpRequestsStagedWhileItRuns(t *testing.T) {
 	}, func(context.Context, Operation) ([]byte, int, error) {
 		if !staged {
 			staged = true
-			if err := Enqueue(requestDir, Request{ID: "second", Operation: RefreshPackageCache, HostID: "host-a"}); err != nil {
+			if err := Enqueue(requestDir, Request{ID: "second", Operation: RefreshPackageCache, HostID: "host-a", ExpiresAtMs: time.Now().Add(time.Hour).UnixMilli()}); err != nil {
 				t.Fatal(err)
 			}
 			if err := Acknowledge(requestDir, "first"); err != nil {
@@ -355,7 +355,7 @@ func TestResultIsReadableByTheResultDirectoryGroup(t *testing.T) {
 			}
 		}
 	}
-	if err := writeResult(resultDir, Result{Request: Request{ID: "group-1", Operation: RefreshPackageCache, HostID: "host-a"}, Status: StatusSuccess}); err != nil {
+	if err := writeResult(resultDir, Result{Request: Request{ID: "group-1", Operation: RefreshPackageCache, HostID: "host-a", ExpiresAtMs: time.Now().Add(time.Hour).UnixMilli()}, Status: StatusSuccess}); err != nil {
 		t.Fatal(err)
 	}
 	dirInfo, err := os.Stat(resultDir)
@@ -381,4 +381,115 @@ func freshStamp(t *testing.T, dir string) string {
 		t.Fatal(err)
 	}
 	return stamp
+}
+
+func TestProcessPublishesRunningBeforeExecuting(t *testing.T) {
+	dir := t.TempDir()
+	requests, results := filepath.Join(dir, "requests"), filepath.Join(dir, "results")
+	if err := Enqueue(requests, Request{ID: "run-1", HostID: "host-a", Operation: RefreshPackageCache, ExpiresAtMs: time.Now().Add(time.Hour).UnixMilli()}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ProcessAll(context.Background(), Config{RequestDir: requests, ResultDir: results, Allowlist: Allowlist{RefreshPackageCache: true}}, func(_ context.Context, _ Operation) ([]byte, int, error) {
+		running, err := ReadResult(filepath.Join(results, "run-1.running"))
+		if err != nil || running.Status != StatusRunning || running.StartedAt.IsZero() {
+			t.Fatalf("missing running evidence: %+v %v", running, err)
+		}
+		return nil, 0, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProcessAcknowledgementRemovesOnlyResultFiles(t *testing.T) {
+	dir := t.TempDir()
+	requests, results := filepath.Join(dir, "requests"), filepath.Join(dir, "results")
+	if err := os.MkdirAll(requests, 0750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(results, 0750); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{"one.json", "one.running", "two.json"} {
+		if err := os.WriteFile(filepath.Join(results, file), nil, 0640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(requests, "one.ack"), nil, 0640); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ProcessAll(context.Background(), Config{RequestDir: requests, ResultDir: results}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{"one.json", "one.running"} {
+		if _, err := os.Stat(filepath.Join(results, file)); !os.IsNotExist(err) {
+			t.Fatalf("%s retained: %v", file, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(results, "two.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestExpiredRequestNeverRuns(t *testing.T) {
+	dir := t.TempDir()
+	requests, results := filepath.Join(dir, "requests"), filepath.Join(dir, "results")
+	now := time.Now().UTC()
+	req := Request{ID: "expired", HostID: "host-a", Operation: RefreshPackageCache, ExpiresAtMs: now.Add(-time.Second).UnixMilli()}
+	if err := Enqueue(requests, req); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	if _, err := ProcessAll(context.Background(), Config{RequestDir: requests, ResultDir: results, Now: func() time.Time { return now }, Allowlist: Allowlist{RefreshPackageCache: true}}, func(context.Context, Operation) ([]byte, int, error) { called = true; return nil, 0, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if called {
+		t.Fatal("expired request executed")
+	}
+	result := readResult(t, results, "expired")
+	if result.Status != StatusFailed {
+		t.Fatalf("result %+v", result)
+	}
+}
+
+func TestIntentIsNotExecutableUntilClaimed(t *testing.T) {
+	dir := t.TempDir()
+	req := Request{ID: "intent-1", HostID: "host-a", Operation: RefreshPackageCache, ExpiresAtMs: time.Now().Add(time.Hour).UnixMilli()}
+	if err := StageIntent(dir, req); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "intent-1.json")); !os.IsNotExist(err) {
+		t.Fatal("intent exposed before claim")
+	}
+	got, err := ReadIntent(filepath.Join(dir, "intent-1.intent"))
+	if err != nil || got.ID != req.ID {
+		t.Fatalf("intent: %+v %v", got, err)
+	}
+	if err := PromoteIntent(dir, req.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "intent-1.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestURLSafeRequestIdentifierIsAccepted(t *testing.T) {
+	req := Request{ID: "abc_def-123", HostID: "host-a", Operation: RefreshPackageCache, ExpiresAtMs: time.Now().Add(time.Hour).UnixMilli()}
+	if err := StageIntent(t.TempDir(), req); err != nil {
+		t.Fatalf("valid hub identifier rejected: %v", err)
+	}
+}
+
+func TestPromotedIntentCannotBeRestagedByDelayedDelivery(t *testing.T) {
+	dir := t.TempDir()
+	req := Request{ID: "dedup-1", HostID: "host-a", Operation: RefreshPackageCache, ExpiresAtMs: time.Now().Add(time.Hour).UnixMilli()}
+	if err := StageIntent(dir, req); err != nil {
+		t.Fatal(err)
+	}
+	if err := PromoteIntent(dir, req.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := StageIntent(dir, req); err == nil {
+		t.Fatal("delayed delivery staged a second execution")
+	}
 }

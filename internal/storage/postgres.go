@@ -23,6 +23,13 @@ import (
 // which ADR-0003 mentions but doesn't require for this task. Flagged as
 // a followup.
 var postgresMigrations = []string{
+	`CREATE TABLE IF NOT EXISTS action_tokens (id TEXT PRIMARY KEY,request_id TEXT NOT NULL UNIQUE,token_hash TEXT NOT NULL,subject TEXT NOT NULL,host_id TEXT NOT NULL,operation INTEGER NOT NULL,expires_at BIGINT NOT NULL,used_at BIGINT,created_at BIGINT NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS action_audit_events (id TEXT PRIMARY KEY,request_id TEXT NOT NULL,subject TEXT NOT NULL,host_id TEXT NOT NULL,operation INTEGER NOT NULL,network_origin TEXT NOT NULL,result TEXT NOT NULL,occurred_at BIGINT NOT NULL)`,
+	`CREATE OR REPLACE FUNCTION reject_action_audit_mutation() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'action audit is append-only'; END $$`,
+	`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname='action_audit_immutable' AND tgrelid='action_audit_events'::regclass) THEN CREATE TRIGGER action_audit_immutable BEFORE UPDATE OR DELETE ON action_audit_events FOR EACH ROW EXECUTE FUNCTION reject_action_audit_mutation(); END IF; END $$`,
+	`CREATE TABLE IF NOT EXISTS pending_package_operations (request_id TEXT PRIMARY KEY,host_id TEXT NOT NULL,operation INTEGER NOT NULL,expires_at BIGINT NOT NULL,created_at BIGINT NOT NULL)`,
+	`CREATE INDEX IF NOT EXISTS idx_pending_package_operations_host_expiry ON pending_package_operations(host_id,expires_at,created_at)`,
+	`CREATE TABLE IF NOT EXISTS package_operation_claims (request_id TEXT PRIMARY KEY,host_id TEXT NOT NULL,claimed_at BIGINT NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS unit_visibility (host_id TEXT NOT NULL, unit TEXT NOT NULL, visible BOOLEAN NOT NULL, PRIMARY KEY (host_id, unit))`,
 	`CREATE TABLE IF NOT EXISTS events (
 		id            TEXT PRIMARY KEY,

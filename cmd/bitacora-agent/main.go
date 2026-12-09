@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -127,6 +128,7 @@ func main() {
 	// whatever the operator had deployed.
 	regs, disabled := reg.Resolve(ctx, collector.Config{
 		"docker_socket_proxy_url":    cfg.dockerProxyURL,
+		"action_config_unknown":      actionConfigErr != nil,
 		scheduledjobs.ConfigKey:      cfg.scheduledJobsFile,
 		jobspool.ConfigKey:           cfg.jobSpoolDir,
 		systemdunits.CursorConfigKey: cfg.systemdCursorFile,
@@ -143,21 +145,66 @@ func main() {
 	consumePstoreAtStartup(sink, pstore.DefaultRoot, hostID, time.Now(), pstore.Consume, logger.Printf)
 	if cfg.hubURL != "" {
 		client := &transport.Client{BaseURL: cfg.hubURL, Token: cfg.token}
+		var intentMu sync.Mutex
+		intents := packageIntentProcessor{
+			requestDir: packageexecutor.DefaultRequestDir,
+			hostID:     hostID,
+			allowlist:  allowlist,
+			detect:     agentactions.DetectExecutor,
+			claim:      client.ClaimPackageOrder,
+			sink:       sink,
+			mu:         &intentMu,
+			now:        time.Now,
+			logf:       logger.Printf,
+		}
+		// The ingest response handler only stages the intent and wakes the
+		// worker below; claiming (an HTTP call) never runs on the flush path.
+		wakeIntents := make(chan struct{}, 1)
 		client.OnResponse = func(response *bitacorapb.IngestResponse) {
-			if order := response.GetPendingPackageOperation(); order != nil {
-				if actions.Handle(order) != agentactions.DecisionAccepted {
-					return
-				}
-				request, ok := packageActionRequest(order, hostID)
-				if !ok {
-					logger.Printf("rejected unsupported package operation after validation")
-					return
-				}
-				if err := queuePackageAction(packageexecutor.DefaultRequestDir, request, sink, time.Now().UTC()); err != nil {
-					logger.Printf("queueing package operation %s: %v", request.Operation, err)
-				}
+			order := response.GetPendingPackageOperation()
+			if order == nil || actions.Handle(order) != agentactions.DecisionAccepted {
+				return
+			}
+			request, ok := packageActionRequest(order, hostID)
+			if !ok {
+				return
+			}
+			intentMu.Lock()
+			err := packageexecutor.StageIntent(packageexecutor.DefaultRequestDir, request)
+			intentMu.Unlock()
+			if err != nil {
+				logger.Printf("staging package intent: %v", err)
+				return
+			}
+			select {
+			case wakeIntents <- struct{}{}:
+			default:
 			}
 		}
+		go func() {
+			ticker := time.NewTicker(agentactions.MaxPendingPollInterval)
+			defer ticker.Stop()
+			tick := func() {
+				// Expiry only touches claimed orders, which the hub never
+				// offers again and StageIntent refuses, so it needs no lock.
+				if err := expireUnstartedPackageOrders(packageexecutor.DefaultRequestDir, packageexecutor.DefaultResultDir, hostID, time.Now(), sink); err != nil {
+					logger.Printf("expiring unstarted package operations: %v", err)
+				}
+				intents.processStaged(ctx)
+			}
+			tick()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					tick()
+				case <-wakeIntents:
+					intents.processStaged(ctx)
+				}
+			}
+		}()
+
 		flushOptions := agentbuffer.FlushOptions{
 			PollInterval: actions.PollInterval,
 		}
@@ -382,7 +429,7 @@ func packageActionRequest(order *bitacorapb.PendingPackageOperation, hostID stri
 	default:
 		return packageexecutor.Request{}, false
 	}
-	return packageexecutor.Request{ID: order.GetRequestId(), Operation: operation, HostID: hostID}, true
+	return packageexecutor.Request{ID: order.GetRequestId(), Operation: operation, HostID: hostID, ExpiresAtMs: order.GetExpiresAtMs()}, true
 }
 
 type config struct {

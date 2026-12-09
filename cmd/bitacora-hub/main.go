@@ -272,6 +272,7 @@ func newHubWithLocalAuth(dataDir string, localAuth *hubauth.LocalStore, pipeline
 	// the agent-facing ingest never passes through the human boundary:
 	// requiring a browser session here would silence every agent at once.
 	mux.Handle("/v1/ingest", ingestSrv.Handler())
+	mux.Handle("/v1/package-claim", ingestSrv.Handler())
 	// These exact routes win over /auth/: they are the unguarded, embedded
 	// login and setup shells. API endpoints remain owned by the
 	// authenticator below.

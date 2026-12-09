@@ -142,7 +142,7 @@ func (r *jobRecorder) Job(job schema.Job) { r.jobs = append(r.jobs, job) }
 
 func TestQueuePackageActionReportsRunningThenFailedWhenStagingFails(t *testing.T) {
 	now := time.Date(2026, 12, 6, 19, 0, 0, 0, time.UTC)
-	request := packageexecutor.Request{ID: "3M0zmbxLO6l_iNNksVcVRxmB", Operation: packageexecutor.RefreshPackageCache, HostID: "host-a"}
+	request := packageexecutor.Request{ID: "3M0zmbxLO6l_iNNksVcVRxmB", Operation: packageexecutor.RefreshPackageCache, HostID: "host-a", ExpiresAtMs: now.Add(time.Hour).UnixMilli()}
 
 	queued := &jobRecorder{}
 	if err := queuePackageAction(t.TempDir(), request, queued, now); err != nil {

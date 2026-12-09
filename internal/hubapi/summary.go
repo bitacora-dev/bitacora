@@ -202,6 +202,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/devices/claim", s.handleDeviceClaim)
 	mux.HandleFunc("/v1/actions/package-operations", s.handleActionToken)
 	mux.HandleFunc("/v1/actions/package-operations/token", s.handleActionToken)
+	mux.HandleFunc("/v1/actions/package-operations/status", s.handlePackageOrderStatus)
 	mux.HandleFunc("/v1/actions/package-operations/confirm", s.handleActionConfirmation)
 	if s.WebUI != nil {
 		// The UI is the surface ADR-0019 calls out: reaching the origin

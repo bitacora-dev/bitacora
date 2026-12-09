@@ -300,3 +300,19 @@ persist its own telemetry without gaining write access to helper output.
   systemd.
 
 Check the result with `bita doctor`.
+
+## Enable package operations
+
+1. Install the `bitacora-package-executor` binary at
+   `/usr/libexec/bitacora/bitacora-package-executor` and install
+   `systemd/bitacora-package-executor.service` and
+   `systemd/bitacora-package-executor.path` under `/etc/systemd/system/`.
+2. Create `/etc/bitacora/actions.json` with the operations this host permits,
+   for example `{"refresh_package_cache":true,"apply_pending_package_updates":true}`.
+   Make the file readable by the `bitacora` user. The helper always reads this
+   file; set `BITACORA_ACTIONS_FILE=/etc/bitacora/actions.json` for the agent
+   (or pass `-actions-file` with that path) so its independent allowlist agrees.
+3. Run `systemctl daemon-reload` and
+   `systemctl enable --now bitacora-package-executor.path`. Restart the agent
+   after changing its configuration. The service is started by the path unit;
+   operators confirm each operation separately in the UI.

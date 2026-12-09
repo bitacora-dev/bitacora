@@ -460,6 +460,10 @@ export function confirmAction(hostID: string, operation: PackageOperation, issue
   });
 }
 
+export function fetchPackageOrderStatus(hostID: string, requestID: string): Promise<{ state: "queued" | "picked" | "expired"; created_at: string; expires_at: string; picked_at?: string }> {
+  return actionRequest(`/v1/actions/package-operations/status?host_id=${encodeURIComponent(hostID)}&request_id=${encodeURIComponent(requestID)}`);
+}
+
 export function fetchJob(hostID: string, jobID: string, after: number): Promise<JobPoll> {
   return actionRequest(`/v1/jobs/${encodeURIComponent(jobID)}?host_id=${encodeURIComponent(hostID)}&after=${after}`);
 }

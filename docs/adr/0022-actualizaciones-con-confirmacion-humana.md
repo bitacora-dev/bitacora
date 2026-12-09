@@ -262,3 +262,36 @@ que esta decisión no autoriza.
 - `apt-get upgrade` no instala paquetes nuevos: las actualizaciones que los
   requieren, incluidos los cambios de ABI del núcleo en Ubuntu, quedan
   retenidas y aparecen como tales en la salida.
+- Antes de reclamar una orden, el agente comprueba de nuevo que el ejecutor y
+  sus unidades están disponibles. Si no puede verificarlo, registra un fallo
+  terminal sin reclamarla. Una orden reclamada que no muestra inicio ni
+  resultado falla al cumplirse su vencimiento más dos minutos de gracia.
+- Para un marcador `.running` o `.processing` sin resultado, el agente consulta
+  por D-Bus el estado de la unidad (`ActiveState` y `Result`), sin ejecutar
+  nada ni requerir privilegios. Si está activa (o `activating`, que es el
+  estado de una unidad oneshot mientras corre) conserva la orden en curso y no
+  ofrece reintento; si está inactiva o fallida registra un fallo terminal que
+  dice que el ejecutor terminó sin producir resultado, con el `Result` de
+  systemd cuando lo hay. Durante los primeros diez segundos desde el marcador
+  no toca la orden, para evitar una carrera con el arranque. Si no puede
+  determinar el estado (D-Bus no disponible, unidad desconocida, error), la
+  orden se muestra como estancada, sin reintento, hasta el límite de
+  `TimeoutStartSec=30min` de la unidad más dos minutos de gracia, medidos
+  desde el marcador o el vencimiento, el que sea posterior; pasado ese plazo
+  falla con un motivo que dice que el estado no pudo confirmarse. El límite lo
+  impone systemd sobre la propia unidad oneshot (`RuntimeMaxSec=` no aplica a
+  `Type=oneshot`), que termina su grupo de control al cumplirse; el ejecutor
+  se limita a 25 minutos por operación y deja margen para registrar el
+  resultado, suficiente para una transacción real de paquetes.
+- El hub impide aceptar otra orden de la misma operación para el mismo host
+  mientras la anterior está pendiente o reclamada sin resultado terminal, y
+  responde con un conflicto (409) en vez de un error genérico.
+- El agente no obtiene permisos de escritura en el directorio de resultados:
+  limpia lo que es suyo en el directorio de solicitudes y pide al helper, con
+  el acuse, que borre el marcador `.running` en su siguiente arranque.
+- Los resultados se publican mediante un fichero temporal y un renombrado
+  atómico. Si un resultado publicado no se puede leer o validar, el colector
+  usa la solicitud reclamada para identificar el job, registra un fallo con un
+  motivo acotado sin contenido del fichero y deja el acuse para que el helper
+  retire el resultado. La solicitud pendiente se elimina antes del acuse para
+  impedir que esa operación vuelva a ejecutarse.

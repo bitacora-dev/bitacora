@@ -5,8 +5,11 @@
 In [CI run 48291977236](https://github.com/bitacora-dev/bitacora/actions/runs/48291977236),
 the `ca-certificates-java` upgrade ran under the real executor unit with
 `MemoryDenyWriteExecute=yes`. Its maintainer script reported `Failed to mark
-memory page as executable` and `Unable to execute Java`. The setting was
-removed; a repeat run is needed to verify the upgrade and JIT compilation.
+memory page as executable` and `Unable to execute Java`. After removing the
+setting, [CI run 48292457111](https://github.com/bitacora-dev/bitacora/actions/runs/48292457111)
+successfully upgraded `ca-certificates-java` version `20240118ubuntu0.24.04.2`
+with OpenJDK 17 through the executor unit. `-XX:+PrintCompilation` output in
+the job log includes compiled `java.lang` methods, confirming JIT compilation.
 
 ## Namespace-using maintainer scripts: untested
 

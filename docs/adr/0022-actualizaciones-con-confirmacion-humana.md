@@ -239,7 +239,9 @@ que esta decisión no autoriza.
    SIGSYS herramientas que usan los scripts de mantenimiento, como `dmesg` o
    `ldconfig`). También se retira `MemoryDenyWriteExecute=yes`: en CI, el
    script de mantenimiento de `ca-certificates-java` informó de un fallo al
-   marcar memoria como ejecutable y no pudo ejecutar Java. El detalle está en
+   marcar memoria como ejecutable y no pudo ejecutar Java. Al retirar esa
+   directiva, una nueva ejecución de CI actualizó `ca-certificates-java` con
+   OpenJDK 17 y registró compilación JIT. El detalle está en
    `packaging/evidence/package-executor-sandbox-compatibility.md`.
 
    `RestrictNamespaces=yes` permanece sin validar frente a un script de

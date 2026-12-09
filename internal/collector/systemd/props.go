@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -41,6 +42,15 @@ const (
 	maxSpecLen        = 512
 	maxStateLen       = 64
 )
+
+func cleanDescription(s string) string {
+	return truncate(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s), maxDescriptionLen)
+}
 
 func truncate(s string, limit int) string {
 	if utf8.RuneCountInString(s) <= limit {

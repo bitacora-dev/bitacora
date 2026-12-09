@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ScheduledJobEvaluation } from "../api";
 import { LocaleProvider } from "../i18n";
+import { en } from "../i18n/locales/en";
 import ScheduledJobsPanel from "./ScheduledJobsPanel";
 
 const NOW = Date.parse("2026-12-01T12:00:00Z");
@@ -31,7 +32,7 @@ describe("ScheduledJobsPanel", () => {
 
   it("renders an on-time job with its expected run labelled as expected", () => {
     const html = render([evaluation({})]);
-    expect(html).toContain("Próximas copias");
+    expect(html).toContain("Trabajos programados");
     expect(html).toContain("1 programada · 0 atrasadas");
     expect(html).toContain("cada 1 día");
     expect(html).toMatch(/esperada dentro de 14 horas/);
@@ -73,6 +74,54 @@ describe("ScheduledJobsPanel", () => {
     ]);
     expect(html).toContain("sin programación declarada");
     expect(html).toContain("1 programada · 0 atrasadas");
+  });
+
+  it("labels a running systemd job as running, never as undeclared", () => {
+    const html = render([evaluation({ source: "systemd", state: "running", every_seconds: undefined, schedule: "daily", running_since: "2026-12-01T11:50:00Z", last_status: undefined, last_started_at: "2026-12-01T11:50:00Z" })]);
+    expect(html).toContain("en ejecución, inicio hace 10 minutos");
+    expect(html).toContain("daily");
+    expect(html).toContain("inicio hace 10 minutos");
+    expect(html).not.toContain("sin programación declarada");
+    expect(html).not.toContain("sin ejecuciones conocidas");
+  });
+
+  it("labels an inactive systemd timer as such, never as undeclared", () => {
+    const html = render([evaluation({ source: "systemd", state: "timer_inactive", every_seconds: undefined, schedule: "weekly", next_expected_at: undefined, last_status: undefined, last_started_at: undefined })]);
+    expect(html).toContain("temporizador inactivo");
+    expect(html).toContain("weekly");
+    expect(html).not.toContain("sin programación declarada");
+  });
+
+  it("has English labels for the systemd states", () => {
+    expect(en.scheduleRunning).toBe("running");
+    expect(en.scheduleRunningSince("10 minutes ago")).toBe("running, started 10 minutes ago");
+    expect(en.scheduleTimerInactive).toBe("timer inactive");
+  });
+
+  it("counts and describes a failed discovered run", () => {
+    const html = render([evaluation({source: "systemd", last_status: "failed", last_result: "exit-code", last_started_at: "2026-12-01T09:00:00Z"})]);
+    expect(html).toContain("1 fallida");
+    expect(html).toContain("hace 3 horas");
+    expect(html).toContain("exit-code");
+    expect(html).toContain("schedule-summary--attention");
+  });
+
+  it("says a run failed before it started, with the raw result and no invented start", () => {
+    const html = render([evaluation({ source: "systemd", last_status: "failed", last_result: "start-limit-hit", last_started_at: undefined })]);
+    expect(html).toContain("falló la última");
+    expect(html).toContain("start-limit-hit");
+    expect(html).toContain("1 fallida");
+    expect(html).toContain("schedule-summary--attention");
+    expect(html).not.toContain("hace");
+    expect(html).not.toContain("schedule-last-age");
+    expect(html).not.toContain("sin ejecuciones conocidas");
+  });
+
+  it("counts a job that is both overdue and failed once, as overdue", () => {
+    const html = render([evaluation({ state: "overdue", overdue_seconds: 2 * 24 * HOUR, last_status: "failed", last_started_at: "2026-11-28T02:00:00Z", next_expected_at: "2026-11-29T02:00:00Z" })]);
+    expect(html).toContain("1 programada · 1 atrasada");
+    expect(html).not.toContain("fallida");
+    expect(html).toContain("falló la última");
   });
 
   it("keeps the cadence in a column the phone layout can hide", () => {

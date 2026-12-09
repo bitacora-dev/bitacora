@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -85,6 +86,12 @@ func main() {
 	}
 	actions := agentactions.NewManager(allowlist, logger.Printf)
 
+	prof, err := startProfiling(cfg.profileDir)
+	if err != nil {
+		logger.Printf("profiling: %v", err)
+		os.Exit(2)
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -121,9 +128,11 @@ func main() {
 	// whatever the operator had deployed.
 	regs, disabled := reg.Resolve(ctx, collector.Config{
 		"docker_socket_proxy_url":    cfg.dockerProxyURL,
+		"action_config_unknown":      actionConfigErr != nil,
 		scheduledjobs.ConfigKey:      cfg.scheduledJobsFile,
 		jobspool.ConfigKey:           cfg.jobSpoolDir,
 		systemdunits.CursorConfigKey: cfg.systemdCursorFile,
+		journald.CursorConfigKey:     cfg.journaldCursorFile,
 	}, host, manifest.Available())
 	if cfg.hubURL == "" {
 		logger.Printf("sending to no configured hub as %s, %d collectors enabled; telemetry will remain buffered locally", hostID, len(regs))
@@ -136,23 +145,66 @@ func main() {
 	consumePstoreAtStartup(sink, pstore.DefaultRoot, hostID, time.Now(), pstore.Consume, logger.Printf)
 	if cfg.hubURL != "" {
 		client := &transport.Client{BaseURL: cfg.hubURL, Token: cfg.token}
+		var intentMu sync.Mutex
+		intents := packageIntentProcessor{
+			requestDir: packageexecutor.DefaultRequestDir,
+			hostID:     hostID,
+			allowlist:  allowlist,
+			detect:     agentactions.DetectExecutor,
+			claim:      client.ClaimPackageOrder,
+			sink:       sink,
+			mu:         &intentMu,
+			now:        time.Now,
+			logf:       logger.Printf,
+		}
+		// The ingest response handler only stages the intent and wakes the
+		// worker below; claiming (an HTTP call) never runs on the flush path.
+		wakeIntents := make(chan struct{}, 1)
 		client.OnResponse = func(response *bitacorapb.IngestResponse) {
-			if order := response.GetPendingPackageOperation(); order != nil {
-				if actions.Handle(order) != agentactions.DecisionAccepted {
-					return
-				}
-				request, ok := packageActionRequest(order, hostID)
-				if !ok {
-					logger.Printf("rejected unsupported package operation after validation")
-					return
-				}
-				if err := packageexecutor.Enqueue(packageexecutor.DefaultRequestDir, request); err != nil {
-					logger.Printf("queueing package operation %s: %v", request.Operation, err)
-					return
-				}
-				sink.Job(schema.Job{ID: request.ID, JobName: string(request.Operation), HostID: hostID, StartedAt: time.Now().UTC(), Status: schema.JobRunning, Trigger: "systemd-path", Schema: schema.CurrentSchemaVersion})
+			order := response.GetPendingPackageOperation()
+			if order == nil || actions.Handle(order) != agentactions.DecisionAccepted {
+				return
+			}
+			request, ok := packageActionRequest(order, hostID)
+			if !ok {
+				return
+			}
+			intentMu.Lock()
+			err := packageexecutor.StageIntent(packageexecutor.DefaultRequestDir, request)
+			intentMu.Unlock()
+			if err != nil {
+				logger.Printf("staging package intent: %v", err)
+				return
+			}
+			select {
+			case wakeIntents <- struct{}{}:
+			default:
 			}
 		}
+		go func() {
+			ticker := time.NewTicker(agentactions.MaxPendingPollInterval)
+			defer ticker.Stop()
+			tick := func() {
+				// Expiry only touches claimed orders, which the hub never
+				// offers again and StageIntent refuses, so it needs no lock.
+				if err := expireUnstartedPackageOrders(packageexecutor.DefaultRequestDir, packageexecutor.DefaultResultDir, hostID, time.Now(), sink); err != nil {
+					logger.Printf("expiring unstarted package operations: %v", err)
+				}
+				intents.processStaged(ctx)
+			}
+			tick()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					tick()
+				case <-wakeIntents:
+					intents.processStaged(ctx)
+				}
+			}
+		}()
+
 		flushOptions := agentbuffer.FlushOptions{
 			PollInterval: actions.PollInterval,
 		}
@@ -195,6 +247,9 @@ func main() {
 	}()
 
 	<-ctx.Done()
+	if err := prof.Stop(); err != nil {
+		logger.Printf("writing profiles: %v", err)
+	}
 }
 
 type pstoreConsumer func(root, hostID string, now time.Time) ([]schema.Event, []error)
@@ -328,7 +383,9 @@ func buildRegistry(requestCollection func(string), actionLists ...agentactions.A
 	reg.Register(pkgupdates.New(pkgupdates.ActionAvailability{RefreshPackageCache: actions.RefreshPackageCache, ApplyPendingPackageUpdates: actions.ApplyPendingPackageUpdates, PackageCacheMaxAgeSeconds: actions.PackageCacheMaxAgeSeconds}), 6*time.Hour, 2*time.Minute)
 	// The privileged helper writes terminal results here; this collector only
 	// reads them and turns them into the job update and output log lines.
-	reg.Register(packageactions.New(requestCollection), 5*time.Second, time.Second)
+	// Importing a result fsyncs every output line into the buffer, so allow
+	// the most the runtime permits for a 5s interval (80%).
+	reg.Register(packageactions.New(requestCollection), 5*time.Second, 4*time.Second)
 	// bitacora-run spools finished jobs here while the agent socket is not
 	// served (ADR-0010). Listing an empty directory is the whole cost.
 	reg.Register(jobspool.New(), 5*time.Second, 2*time.Second)
@@ -344,6 +401,21 @@ func buildRegistry(requestCollection func(string), actionLists ...agentactions.A
 	return reg
 }
 
+// queuePackageAction stages a validated request for the systemd path helper
+// and reports the job as running. If staging fails, the order has already
+// been consumed and will not be delivered again, so the job is reported as
+// failed at once instead of leaving the hub waiting on it.
+func queuePackageAction(dir string, request packageexecutor.Request, jobs interface{ Job(schema.Job) }, now time.Time) error {
+	job := schema.Job{ID: request.ID, JobName: string(request.Operation), HostID: request.HostID, StartedAt: now, Status: schema.JobRunning, Trigger: "systemd-path", Schema: schema.CurrentSchemaVersion}
+	if err := packageexecutor.Enqueue(dir, request); err != nil {
+		job.Status, job.ExitCode, job.FinishedAt = schema.JobFailed, 1, now
+		jobs.Job(job)
+		return err
+	}
+	jobs.Job(job)
+	return nil
+}
+
 func packageActionRequest(order *bitacorapb.PendingPackageOperation, hostID string) (packageexecutor.Request, bool) {
 	if order == nil || order.GetRequestId() == "" || hostID == "" {
 		return packageexecutor.Request{}, false
@@ -357,7 +429,7 @@ func packageActionRequest(order *bitacorapb.PendingPackageOperation, hostID stri
 	default:
 		return packageexecutor.Request{}, false
 	}
-	return packageexecutor.Request{ID: order.GetRequestId(), Operation: operation, HostID: hostID}, true
+	return packageexecutor.Request{ID: order.GetRequestId(), Operation: operation, HostID: hostID, ExpiresAtMs: order.GetExpiresAtMs()}, true
 }
 
 type config struct {
@@ -383,6 +455,12 @@ type config struct {
 	// systemdCursorFile is where the systemd collector remembers which
 	// timer-triggered invocations it already reported as jobs (ADR-0031).
 	systemdCursorFile string
+	// journaldCursorFile is where the journald collector persists its read
+	// position.
+	journaldCursorFile string
+	// profileDir enables the opt-in, file-only profiling hook (see
+	// profile.go). Empty, the default, means no profiling at all.
+	profileDir string
 }
 
 func parseConfig() (config, error) {
@@ -397,6 +475,8 @@ func parseConfig() (config, error) {
 	flag.StringVar(&cfg.scheduledJobsFile, "scheduled-jobs-file", scheduledJobsDefault(), "path to the scheduled job declaration (YAML)")
 	flag.StringVar(&cfg.jobSpoolDir, "job-spool-dir", jobSpoolDefault(), "directory where bitacora-run spools finished jobs")
 	flag.StringVar(&cfg.systemdCursorFile, "systemd-cursor-file", systemdunits.DefaultCursorPath, "file where the systemd collector records the timer invocations already reported as jobs")
+	flag.StringVar(&cfg.journaldCursorFile, "journald-cursor-file", journald.DefaultCursorPath, "file where the journald collector persists its read position")
+	flag.StringVar(&cfg.profileDir, "profile-dir", os.Getenv("BITACORA_PROFILE_DIR"), "existing directory to write CPU/heap profiles and a memory report into at shutdown; empty (default) disables profiling")
 	flag.Parse()
 
 	token, err := readToken(cfg.tokenFile, os.Getenv("BITACORA_TOKEN"))

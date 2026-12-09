@@ -56,7 +56,7 @@ func (s *Sampler) Sample(now time.Time) Sample {
 	s.sampleCPUFreqAndThrottle(&out)
 	s.sampleSensors(&out)
 	s.sampleMemory(&out)
-	s.sampleLoadAndProcs(&out)
+	s.sampleLoad(&out)
 	s.sampleInterrupts(&out)
 	s.samplePSI(&out)
 	s.sampleBlockDevices(&out)

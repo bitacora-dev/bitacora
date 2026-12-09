@@ -58,6 +58,11 @@ var hostMigrations = []string{
 		expires_at INTEGER NOT NULL,
 		created_at INTEGER NOT NULL
 	)`,
+	`CREATE TABLE IF NOT EXISTS package_operation_claims (
+        request_id TEXT PRIMARY KEY,
+        host_id TEXT NOT NULL,
+        claimed_at INTEGER NOT NULL
+    )`,
 	`CREATE INDEX IF NOT EXISTS idx_pending_package_operations_host_expiry ON pending_package_operations(host_id, expires_at, created_at)`,
 }
 
@@ -185,6 +190,42 @@ func (s *SQLiteStore) QueuePendingOrder(ctx context.Context, order actionconfirm
 		if err != nil {
 			return err
 		}
+		rows, err := db.QueryContext(ctx, `SELECT p.request_id, c.request_id IS NOT NULL FROM pending_package_operations p LEFT JOIN package_operation_claims c ON c.request_id=p.request_id WHERE p.host_id=? AND p.operation=? AND (p.expires_at>? OR c.request_id IS NOT NULL)`, order.HostID, int32(order.Operation), order.CreatedAt.UnixMilli())
+		if err != nil {
+			return err
+		}
+		type prior struct {
+			id      string
+			claimed bool
+		}
+		var existing []prior
+		for rows.Next() {
+			var p prior
+			if err := rows.Scan(&p.id, &p.claimed); err != nil {
+				rows.Close()
+				return err
+			}
+			existing = append(existing, p)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		jobs, err := s.jobsDatabase()
+		if err != nil {
+			return err
+		}
+		for _, p := range existing {
+			var status string
+			err := jobs.QueryRowContext(ctx, `SELECT status FROM jobs WHERE id=? AND host_id=?`, p.id, order.HostID).Scan(&status)
+			if err != nil && err != sql.ErrNoRows {
+				return err
+			}
+			if err == sql.ErrNoRows || status == "running" {
+				return actionconfirm.ErrOrderInProgress
+			}
+		}
 		_, err = db.ExecContext(ctx, `
 			INSERT INTO pending_package_operations (request_id, host_id, operation, expires_at, created_at)
 			VALUES (?, ?, ?, ?, ?)
@@ -210,7 +251,7 @@ func (s *SQLiteStore) NextPendingOrder(ctx context.Context, hostID string, now t
 	err = db.QueryRowContext(ctx, `
 		SELECT request_id, operation, expires_at
 		FROM pending_package_operations
-		WHERE host_id = ? AND expires_at > ?
+		WHERE host_id = ? AND expires_at > ? AND NOT EXISTS (SELECT 1 FROM package_operation_claims c WHERE c.request_id = pending_package_operations.request_id)
 		ORDER BY created_at ASC LIMIT 1
 	`, hostID, now.UnixMilli()).Scan(&requestID, &operation, &expiresAt)
 	if err != nil {
@@ -219,4 +260,59 @@ func (s *SQLiteStore) NextPendingOrder(ctx context.Context, hostID string, now t
 	return &bitacorapb.PendingPackageOperation{
 		RequestId: requestID, Operation: bitacorapb.PackageOperation(operation), ExpiresAtMs: expiresAt,
 	}
+}
+
+func (s *SQLiteStore) ClaimPendingOrder(ctx context.Context, hostID, requestID string, now time.Time) (bool, error) {
+	var claimed bool
+	err := s.enqueueWrite(ctx, func(ctx context.Context) error {
+		db, err := s.hostDatabase()
+		if err != nil {
+			return err
+		}
+		result, err := db.ExecContext(ctx, `INSERT INTO package_operation_claims(request_id,host_id,claimed_at) SELECT request_id,host_id,? FROM pending_package_operations WHERE host_id=? AND request_id=? AND expires_at>? ON CONFLICT(request_id) DO NOTHING`, now.UnixMilli(), hostID, requestID, now.UnixMilli())
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		claimed = count == 1
+		if !claimed {
+			var existing string
+			err := db.QueryRowContext(ctx, `SELECT host_id FROM package_operation_claims WHERE request_id=?`, requestID).Scan(&existing)
+			if err == nil {
+				claimed = existing == hostID
+			} else if err != sql.ErrNoRows {
+				return err
+			}
+		}
+		return nil
+	})
+	return claimed, err
+}
+
+func (s *SQLiteStore) PackageOrderStatus(ctx context.Context, hostID, requestID string, now time.Time) (actionconfirm.OrderStatus, error) {
+	db, err := s.hostDatabase()
+	if err != nil {
+		return actionconfirm.OrderStatus{}, err
+	}
+	var created, expires int64
+	var picked sql.NullInt64
+	err = db.QueryRowContext(ctx, `SELECT p.created_at,p.expires_at,c.claimed_at FROM pending_package_operations p LEFT JOIN package_operation_claims c ON c.request_id=p.request_id WHERE p.host_id=? AND p.request_id=?`, hostID, requestID).Scan(&created, &expires, &picked)
+	if err == sql.ErrNoRows {
+		return actionconfirm.OrderStatus{}, actionconfirm.ErrOrderNotFound
+	}
+	if err != nil {
+		return actionconfirm.OrderStatus{}, err
+	}
+	result := actionconfirm.OrderStatus{State: "queued", CreatedAt: time.UnixMilli(created).UTC(), ExpiresAt: time.UnixMilli(expires).UTC()}
+	if picked.Valid {
+		at := time.UnixMilli(picked.Int64).UTC()
+		result.PickedAt = &at
+		result.State = "picked"
+	} else if !now.Before(result.ExpiresAt) {
+		result.State = "expired"
+	}
+	return result, nil
 }

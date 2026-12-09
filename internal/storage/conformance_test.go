@@ -121,6 +121,115 @@ func runConformanceTests(t *testing.T, newStore func(t *testing.T) Relational) {
 			t.Fatalf("historical job was not persisted: job=%+v ok=%t err=%v", got, ok, err)
 		}
 	})
+	t.Run("InsertJobFinishesTheRunningJobOfTheSameHost", func(t *testing.T) {
+		// The ingest path stores every job through InsertJob. A job reported
+		// running and later reported terminal (ADR-0022 package operations)
+		// must end terminal, not stay running because the id already exists.
+		s := newStore(t)
+		ctx := context.Background()
+		startedAt := time.Date(2026, 12, 6, 19, 0, 0, 0, time.UTC)
+		running := sampleRunningJob("package-op", startedAt, "host-a")
+		if err := s.InsertJob(ctx, running); err != nil {
+			t.Fatalf("inserting running job: %v", err)
+		}
+		finished := running
+		finished.Status, finished.ExitCode = schema.JobFailed, 100
+		finished.FinishedAt = startedAt.Add(time.Minute)
+		finished.DurationSecond = 60
+		if err := s.InsertJob(ctx, finished); err != nil {
+			t.Fatalf("inserting terminal job: %v", err)
+		}
+		got, ok, err := s.GetJob(ctx, "host-a", running.ID)
+		if err != nil || !ok || got.Status != schema.JobFailed || got.ExitCode != 100 || !got.FinishedAt.Equal(finished.FinishedAt) {
+			t.Fatalf("terminal update was not applied: job=%+v ok=%t err=%v", got, ok, err)
+		}
+
+		// Replays, a different later terminal state and a job from another
+		// host reusing the id are all ignored, as before: terminal is final.
+		other := finished
+		other.Status, other.ExitCode = schema.JobSuccess, 0
+		foreign := finished
+		foreign.HostID = "host-b"
+		for _, job := range []schema.Job{finished, other, foreign} {
+			if err := s.InsertJob(ctx, job); err != nil {
+				t.Fatalf("re-inserting job %+v: %v", job, err)
+			}
+		}
+		got, ok, err = s.GetJob(ctx, "host-a", running.ID)
+		if err != nil || !ok || got.Status != schema.JobFailed || got.ExitCode != 100 {
+			t.Fatalf("terminal job changed after being final: job=%+v ok=%t err=%v", got, ok, err)
+		}
+	})
+
+	t.Run("PackagePickupTransitionsToRunning", func(t *testing.T) {
+		s := newStore(t)
+		ctx := context.Background()
+		now := time.Now().UTC().Truncate(time.Millisecond)
+		picked := sampleRunningJob("package-picked", now, "host-a")
+		picked.JobName = "refresh-package-cache"
+		picked.Trigger = "package-order-picked"
+		if err := s.InsertJob(ctx, picked); err != nil {
+			t.Fatal(err)
+		}
+		got, ok, err := s.GetJob(ctx, "host-a", picked.ID)
+		if err != nil || !ok || got.Trigger != "package-order-picked" {
+			t.Fatalf("picked=%+v %v %v", got, ok, err)
+		}
+		running := picked
+		running.Trigger = "systemd-path"
+		running.StartedAt = now.Add(time.Second)
+		if err := s.InsertJob(ctx, running); err != nil {
+			t.Fatal(err)
+		}
+		got, ok, err = s.GetJob(ctx, "host-a", picked.ID)
+		if err != nil || !ok || got.Trigger != "systemd-path" || !got.StartedAt.Equal(running.StartedAt) {
+			t.Fatalf("running=%+v %v %v", got, ok, err)
+		}
+		stalled := running
+		stalled.Trigger = "package-order-stalled"
+		if err := s.InsertJob(ctx, stalled); err != nil {
+			t.Fatal(err)
+		}
+		// An old marker report cannot hide an unknown systemd state.
+		if err := s.InsertJob(ctx, running); err != nil {
+			t.Fatal(err)
+		}
+		got, ok, err = s.GetJob(ctx, "host-a", picked.ID)
+		if err != nil || !ok || got.Trigger != "package-order-stalled" {
+			t.Fatalf("stalled=%+v %v %v", got, ok, err)
+		}
+		active := running
+		active.Trigger = "package-order-active"
+		if err := s.InsertJob(ctx, active); err != nil {
+			t.Fatal(err)
+		}
+		got, ok, err = s.GetJob(ctx, "host-a", picked.ID)
+		if err != nil || !ok || got.Trigger != "package-order-active" {
+			t.Fatalf("active=%+v %v %v", got, ok, err)
+		}
+	})
+	t.Run("PackageResultFinishesRunningJob", func(t *testing.T) {
+		s := newStore(t)
+		ctx := context.Background()
+		started := time.Date(2026, 9, 19, 3, 0, 0, 0, time.UTC)
+		running := sampleRunningJob("package-live", started, "host-a")
+		running.JobName = "refresh-package-cache"
+		running.Trigger = "systemd-path"
+		if err := s.InsertJob(ctx, running); err != nil {
+			t.Fatal(err)
+		}
+		finished := running
+		finished.Status = schema.JobSuccess
+		finished.FinishedAt = started.Add(time.Minute)
+		finished.DurationSecond = 60
+		if err := s.InsertJob(ctx, finished); err != nil {
+			t.Fatal(err)
+		}
+		got, ok, err := s.GetJob(ctx, "host-a", running.ID)
+		if err != nil || !ok || got.Status != schema.JobSuccess {
+			t.Fatalf("job=%+v ok=%v err=%v", got, ok, err)
+		}
+	})
 	t.Run("InsertAndListEvents", func(t *testing.T) {
 		s := newStore(t)
 		ctx := context.Background()

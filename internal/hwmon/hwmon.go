@@ -54,6 +54,23 @@ func ReadTemperatures(root string) ([]Temperature, error) {
 	return temperatures, nil
 }
 
+// ReadTemperatureValues returns the same values as ReadTemperatures, in the
+// same order, without the identity: no name, label or device link is read.
+// The black box samples temperatures every second and keeps only the values,
+// so reading the identity there tripled the sysfs reads per sensor for
+// nothing (ADR-0024 investigation).
+func ReadTemperatureValues(root string) ([]int64, error) {
+	readings, err := walkInputs(root, "temp", false)
+	if err != nil {
+		return nil, err
+	}
+	values := make([]int64, 0, len(readings))
+	for _, r := range readings {
+		values = append(values, r.value)
+	}
+	return values, nil
+}
+
 // ReadFans reads every readable hwmon fanN_input beneath root, in the same
 // directory-then-filename order as ReadTemperatures.
 func ReadFans(root string) ([]Fan, error) {
@@ -72,6 +89,12 @@ func ReadFans(root string) ([]Fan, error) {
 // cannot be read is skipped instead of failing the whole walk: one broken
 // driver must not hide every other sensor.
 func readInputs(root, kind string) ([]reading, error) {
+	return walkInputs(root, kind, true)
+}
+
+// walkInputs is readInputs with the identity optional: withIdentity=false
+// reads only the input values, leaving chip, label, input and device empty.
+func walkInputs(root, kind string, withIdentity bool) ([]reading, error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return nil, err
@@ -102,11 +125,18 @@ func readInputs(root, kind string) ([]reading, error) {
 		}
 		sort.Strings(inputs)
 
-		chip := readTrimmed(filepath.Join(devicePath, "name"))
-		device := deviceName(devicePath)
+		var chip, device string
+		if withIdentity {
+			chip = readTrimmed(filepath.Join(devicePath, "name"))
+			device = deviceName(devicePath)
+		}
 		for _, input := range inputs {
 			value, err := readInt(filepath.Join(devicePath, input))
 			if err != nil {
+				continue
+			}
+			if !withIdentity {
+				readings = append(readings, reading{value: value})
 				continue
 			}
 			base := strings.TrimSuffix(input, "_input")

@@ -78,6 +78,147 @@ Do not put `BITACORA_TOKEN` directly in the environment file. Keep the token
 in the configured root-owned file so the service reads it without exposing it
 in process environment inspection.
 
+## Install the package executor (ADR-0022)
+
+Only on hosts where an operator has decided to allow package operations from
+the dashboard. Without this helper, and with both operations disabled in
+`/etc/bitacora/actions.json` (the default), the agent stays read-only. Run as
+root, after the agent itself is installed:
+
+1. Run `packaging/scripts/provision-user.sh` (idempotent). It creates
+   `/var/lib/bitacora/package-actions/requests` (`root:bitacora 0770`, the
+   agent stages requests and acknowledgements there) and
+   `/var/lib/bitacora/package-actions/results` (`root:bitacora 0750`, the
+   helper publishes results there; the agent can only read them).
+2. Build the helper with `CGO_ENABLED=0 go build ./cmd/bitacora-package-executor`
+   and install it where the unit expects it:
+   `install -d -m 0755 /usr/libexec/bitacora` and
+   `install -o root -g root -m 0755 bitacora-package-executor /usr/libexec/bitacora/`.
+3. Copy `packaging/systemd/bitacora-package-executor.service` and
+   `packaging/systemd/bitacora-package-executor.path` to `/etc/systemd/system/`.
+4. Enable each operation explicitly in `/etc/bitacora/actions.json`
+   (`root:bitacora 0640`), for example
+   `{"refresh_package_cache":true,"apply_pending_package_updates":true}`. The
+   agent and the helper read this file independently; the hub cannot change it.
+5. Run `systemctl daemon-reload`,
+   `systemctl enable --now bitacora-package-executor.path`, and restart the
+   agent so it reads the new action configuration.
+6. Check it on a disposable host first (see "Checking the executor" below), and
+   on the real host with a cache refresh from the dashboard: the job must end
+   `success`, and `/var/lib/bitacora/package-actions/results` must be empty a
+   few seconds later.
+
+### What the helper runs
+
+Exactly these commands, with `DEBIAN_FRONTEND=noninteractive`,
+`NEEDRESTART_MODE=l` and `APT_LISTCHANGES_FRONTEND=none` added to the
+environment and stdin on `/dev/null`:
+
+| Operation | Command |
+| --- | --- |
+| `refresh-package-cache` | `apt-get update` |
+| `apply-pending-package-updates` | `apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade` |
+| after a failed or timed-out apply | `dpkg --audit` and `apt-get check` (read-only) |
+
+- **Conffiles: the installed version is kept.** `--force-confdef` takes the
+  maintainer's default when the operator never touched the file;
+  `--force-confold` keeps a locally modified file and leaves the new version
+  next to it as `*.dpkg-dist`. dpkg never asks, so the upgrade cannot hang on a
+  prompt, and an unattended remote upgrade never overwrites local
+  configuration. Review `*.dpkg-dist` files afterwards.
+- **needrestart only lists.** Ubuntu's needrestart switches to restarting
+  services automatically when it has no terminal; `NEEDRESTART_MODE=l` keeps it
+  to a list in the job output. The helper never restarts services or reboots.
+  Package maintainer scripts still restart their own daemon when that package
+  is upgraded, exactly as a manual `apt-get upgrade` does.
+- **`upgrade`, not `full-upgrade`.** Updates that need new packages or removals
+  are kept back; on Ubuntu that includes every kernel ABI bump
+  (`linux-image-virtual` and friends appear as "kept back" in the output).
+- **Failures are reported, never repaired.** A failed or timed-out upgrade is
+  reported as failed with apt's output followed by the `dpkg --audit` and
+  `apt-get check` output. The helper does not run `dpkg --configure -a` or
+  anything else: if the state shows half-configured packages, an operator has
+  to repair them by hand.
+
+### Timeouts
+
+The helper bounds each operation with `-operation-timeout` (25 minutes by
+default, and at most). When it expires, apt-get's process group gets SIGTERM
+and, 30 seconds later, SIGKILL. apt-get starts dpkg in a process group of its
+own, so the helper then does the same to every other process left in its unit's
+cgroup (dpkg and the maintainer script it was running) and waits for them to
+exit. Only then does it run the two read-only checks, so they see the package
+system at rest instead of a dpkg lock about to be released, and it reports the
+operation as failed and timed out. The helper also never lets an operation run
+past 28 minutes after it started, so it always finishes before the unit's
+`TimeoutStartSec=30min`. That limit is only a backstop: if systemd has to kill
+the helper, no result is written and the job stays running in the dashboard.
+To shorten the limit, override `ExecStart=` in a drop-in with
+`-operation-timeout=10m`, for example.
+
+### Result lifecycle
+
+1. The agent writes `requests/<id>.json` (a closed operation name, never
+   arguments); systemd-path starts the helper.
+2. The helper writes `results/<id>.json` as `root:bitacora 0640`, readable by
+   the agent and not writable by it.
+3. The agent imports the result once (job + output lines) and writes
+   `requests/<id>.ack`. It never imports a result that has an acknowledgement.
+4. The acknowledgement starts the helper again, which deletes the result and
+   then the acknowledgement. Requests or acknowledgements staged while the
+   helper is running are handled by that same run.
+
+Every one of those files, and the helper's own cleanup, starts the unit, so it
+sets `StartLimitIntervalSec=0`: with systemd's default limit (5 starts in 10
+seconds) a single refresh and its acknowledgement failed the path unit with
+`unit-start-limit-hit`, after which nothing was processed until an operator ran
+`systemctl reset-failed`. A start with nothing to do exits immediately. One gap
+remains: a file staged in the last moments of a run, after the helper's final
+scan, starts no new run, because systemd folds that start into the one
+finishing. It is picked up by the next request or acknowledgement.
+
+The agent cannot write or delete results, so it cannot forge or erase one; the
+only effect of an acknowledgement is that the helper removes that result.
+
+### Package executor sandbox
+
+The unit keeps every hardening setting that a package upgrade does not need and
+drops the ones that broke apt or dpkg on Ubuntu 24.04 (systemd 255), each with
+the failure it caused:
+
+| Setting | Why it is not set |
+| --- | --- |
+| `NoNewPrivileges=yes` | `apt-get update` fails with exit 100: `seteuid 42 failed - seteuid (1: Operation not permitted)` when apt drops to its `_apt` download user. Removing it alone fixes this; removing any other setting alone does not. |
+| `ProtectSystem=strict` | dpkg cannot unpack: `error creating directory './usr/share/…': Read-only file system`, and cannot write `/var/log/dpkg.log`. `=full` and `=yes` keep `/usr` read-only as well. Its `ReadWritePaths=` listed `/var/log/dpkg`, which does not exist (dpkg logs to the file `/var/log/dpkg.log`), and that alone made the unit fail with `226/NAMESPACE` before running anything. |
+| `ProtectKernelModules=yes` | kernel packages cannot unpack into `/lib/modules` (read-only). |
+| `PrivateDevices=yes` | the kernel postinst runs update-grub, whose `grub-probe` fails: `failed to get canonical path of /dev/vda1`. |
+| `SystemCallFilter=@system-service` | maintainer scripts run tools outside that set and they are killed with SIGSYS: `dmesg` (`syslog`) during a kernel install, `ldconfig` (`chroot`). An upgrade that happens to tolerate it today breaks on the next package that does not. |
+| `MemoryDenyWriteExecute=yes` | The Java maintainer script failed with `Failed to mark memory page as executable` in CI run [48291977236](https://github.com/bitacora-dev/bitacora/actions/runs/48291977236); see the [sandbox compatibility evidence](evidence/package-executor-sandbox-compatibility.md). |
+
+Kept: `ProtectHome`, `PrivateTmp`, `ProtectKernelTunables`,
+`ProtectControlGroups`, `RestrictNamespaces`, `LockPersonality`, and
+`SystemCallArchitectures=native`. A real upgrade of 110 packages (systemd,
+libc6, apt and python3.12 among them) and a kernel install succeeded with them.
+`RestrictNamespaces` remains enabled but has not been exercised by a maintainer
+script that creates namespaces. If a future package's maintainer script needs
+one of these settings removed, the upgrade is reported as failed with the dpkg
+state, like any other failure.
+
+### Checking the executor
+
+`scripts/check-package-executor.sh` installs the helper as above
+(`--install <repo> <binary>`) and drives it through the real units with local
+test packages: a refresh, an upgrade with a locally modified conffile, an
+upgrade whose postinst fails and one whose postinst hangs (with a 20 second
+timeout). It plays the agent's part as the `bitacora` user. It is
+**destructive** — it installs, upgrades and purges packages and, with
+`--isolate-sources`, disables every other apt source — so run it only on a
+disposable VM. CI runs it on a GitHub-hosted runner in the
+`package-executor-systemd` job.
+
+`evidence/package-executor-ubuntu-24.04.md` records what the executor did on a
+real Ubuntu 24.04 host before and after the fixes that shaped this unit.
+
 ## Outbound registry checks
 
 Setting `BITACORA_DOCKER_SOCKET_PROXY_URL` is the only switch for two
@@ -113,8 +254,8 @@ persist its own telemetry without gaining write access to helper output.
 | `/var/lib/bitacora/spool` | Inbound: privileged helpers → agent | `root:bitacora 0750` | Root helpers atomically publish data; the agent can read it. |
 | `/var/lib/bitacora/spool/outbound` | Outbound: agent → hub | `bitacora:bitacora 0750` | The agent creates and appends its durable WAL segments. |
 | `/var/lib/bitacora/spool/jobs` | `bitacora-run` → agent | `root:bitacora 2770` (setgid) | Root wrappers spool finished jobs (one `0640` file each) while the agent socket is not served; the agent imports, deletes and, if malformed, moves them to `jobs/rejected/` (at most 100 kept). |
-| `/var/lib/bitacora/package-actions/requests` | Agent → systemd path helper | `root:bitacora 0770` | The agent atomically stages a validated, closed operation request. |
-| `/var/lib/bitacora/package-actions/results` | Privileged helper → agent | `root:bitacora 0750` | Root publishes terminal job state and output; the agent cannot forge it. |
+| `/var/lib/bitacora/package-actions/requests` | Agent → systemd path helper | `root:bitacora 0770` | The agent atomically stages a validated, closed operation request, and an empty `<id>.ack` once it has imported that result. |
+| `/var/lib/bitacora/package-actions/results` | Privileged helper → agent | `root:bitacora 0750` | Root publishes terminal job state and output as `root:bitacora 0640`; the agent can read it but not forge or delete it. The helper deletes acknowledged results. |
 
 - `scripts/provision-user.sh` — creates the non-root `bitacora` system user,
   grants it `systemd-journal` membership, and provisions its persistent state,
@@ -125,14 +266,53 @@ persist its own telemetry without gaining write access to helper output.
   without a matching ADR.
 - `systemd/bitacora-smart.service` + `systemd/bitacora-smart.timer` — the
   first privileged helper: root, no network, dies within
-  `RuntimeMaxSec=60`, runs every 15 minutes.
+  `TimeoutStartSec=60`, runs every 15 minutes.
 - `systemd/bitacora-vpn.service` + `systemd/bitacora-vpn.timer` — the
   second privileged helper (ADR-0016): root, `CAP_NET_ADMIN` for `wg`'s
   netlink queries, runs every 5 minutes. Unlike `bitacora-smart`, it does
   **not** set `PrivateNetwork=yes` — WireGuard interfaces are
   network-namespace scoped, so an isolated netns would see none of them.
+- `systemd/bitacora-dnf.service` + `systemd/bitacora-dnf.timer` — the
+  ADR-0017 update check for dnf hosts: root, network egress to the configured
+  mirrors, runs every 6 hours.
+
+  The three spool helpers run as `User=root` with `Group=bitacora`. Their
+  capability sets do not include `CAP_DAC_OVERRIDE`, so root reaches
+  `/var/lib/bitacora` (`bitacora:bitacora 0750`) only through that group, and
+  the group also makes every entry they publish `root:bitacora 0640`, readable
+  by the agent. They are `Type=oneshot`, so `TimeoutStartSec=` bounds them
+  (systemd ignores `RuntimeMaxSec=` for oneshot units). Hosts that worked
+  around a failing helper with a `SupplementaryGroups=bitacora` drop-in can
+  remove it once these units are installed.
+- `systemd/bitacora-package-executor.service` + `.path` — the ADR-0022
+  package helper: root, started by systemd-path when the agent stages a
+  request or an acknowledgement, runs one fixed apt operation and exits. See
+  "Install the package executor" for why its sandbox is looser than the
+  other helpers'.
+- `scripts/check-package-executor.sh` — destructive end-to-end check of that
+  helper through its real units; disposable hosts and CI only.
+- `scripts/check-helper-units.sh` — end-to-end check of the three spool
+  helpers through their real units on a tree created by `provision-user.sh`:
+  each exits 0 and publishes an entry the `bitacora` user can read but not
+  forge; disposable hosts and CI only.
 - `rpm/` — AlmaLinux/RPM notes and the SELinux policy module source.
 - `unraid/` — UnRaid plugin skeleton and rc.d service wrapper for hosts without
   systemd.
 
 Check the result with `bita doctor`.
+
+## Enable package operations
+
+1. Install the `bitacora-package-executor` binary at
+   `/usr/libexec/bitacora/bitacora-package-executor` and install
+   `systemd/bitacora-package-executor.service` and
+   `systemd/bitacora-package-executor.path` under `/etc/systemd/system/`.
+2. Create `/etc/bitacora/actions.json` with the operations this host permits,
+   for example `{"refresh_package_cache":true,"apply_pending_package_updates":true}`.
+   Make the file readable by the `bitacora` user. The helper always reads this
+   file; set `BITACORA_ACTIONS_FILE=/etc/bitacora/actions.json` for the agent
+   (or pass `-actions-file` with that path) so its independent allowlist agrees.
+3. Run `systemctl daemon-reload` and
+   `systemctl enable --now bitacora-package-executor.path`. Restart the agent
+   after changing its configuration. The service is started by the path unit;
+   operators confirm each operation separately in the UI.

@@ -490,7 +490,7 @@ func boundCursor(m map[string]string) map[string]string {
 
 func commonAttrs(st *unitState) schema.Labels {
 	attrs := schema.Labels{
-		"description":  truncate(st.row.Description, maxDescriptionLen),
+		"description":  cleanDescription(st.row.Description),
 		"load_state":   truncate(st.row.LoadState, maxStateLen),
 		"active_state": truncate(st.row.ActiveState, maxStateLen),
 		"sub_state":    truncate(st.row.SubState, maxStateLen),
@@ -500,6 +500,8 @@ func commonAttrs(st *unitState) schema.Labels {
 	// rather than a guessed "other".
 	if st.unitLoaded {
 		attrs["fragment_path"] = st.unit.FragmentPath
+		attrs["unit_file_state"] = st.unit.UnitFileState
+		attrs["active_since"] = formatUsec(st.unit.InactiveExit)
 		attrs["origin"] = unitOrigin(st.unit.FragmentPath)
 	}
 	return attrs

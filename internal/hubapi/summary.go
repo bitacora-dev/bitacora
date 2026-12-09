@@ -177,6 +177,8 @@ type Server struct {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/summary", s.requireDeviceToken(s.handleSummary))
+	mux.HandleFunc("/v1/unit-visibility", s.handleUnitVisibility)
+	mux.HandleFunc("/v1/fleet", s.requireDeviceToken(s.handleFleet))
 	mux.HandleFunc("/v1/events", s.requireDeviceToken(s.handleEvents))
 	mux.HandleFunc("/v1/logs", s.requireDeviceToken(s.handleLogs))
 	mux.HandleFunc("/v1/jobs/", s.requireDeviceToken(s.handleJobPoll))
@@ -200,6 +202,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/devices/claim", s.handleDeviceClaim)
 	mux.HandleFunc("/v1/actions/package-operations", s.handleActionToken)
 	mux.HandleFunc("/v1/actions/package-operations/token", s.handleActionToken)
+	mux.HandleFunc("/v1/actions/package-operations/status", s.handlePackageOrderStatus)
 	mux.HandleFunc("/v1/actions/package-operations/confirm", s.handleActionConfirmation)
 	if s.WebUI != nil {
 		// The UI is the surface ADR-0019 calls out: reaching the origin
@@ -603,6 +606,7 @@ type Summary struct {
 	// no scheduled job (not that everything is fine): the dashboard hides
 	// the panel on an empty list. The UI renders it and never recomputes it.
 	ScheduledJobs []schedule.Evaluation `json:"scheduled_jobs"`
+	Services      []ServiceSummary      `json:"services"`
 }
 
 // EventHistory is a bounded page of historical events. Events are not pruned
@@ -1026,7 +1030,7 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	scheduled, err := s.evaluateScheduledJobs(r.Context(), hostID, jobs, now)
+	scheduled, services, err := s.evaluateSystemdAndScheduledJobs(r.Context(), hostID, jobs, now, r.URL.Query().Get("all_units") == "true")
 	if err != nil {
 		http.Error(w, "evaluating scheduled jobs", http.StatusInternalServerError)
 		return
@@ -1073,6 +1077,7 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		Jobs:       jobs,
 
 		ScheduledJobs: scheduled,
+		Services:      services,
 	}
 	if summary.Events == nil {
 		summary.Events = []schema.Event{}
@@ -1089,40 +1094,25 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// evaluateScheduledJobs applies ADR-0030 for one host. It returns an empty
-// list when the host has no declaration, so the caller never has to tell
-// "no inventory" from "empty inventory". Nothing is persisted: the clock is
-// the request's, the declaration is the agent's last valid inventory, and the
-// runs are whatever the job store knows right now.
-func (s *Server) evaluateScheduledJobs(ctx context.Context, hostID string, recent []schema.Job, now time.Time) ([]schedule.Evaluation, error) {
+// evaluateSystemdAndScheduledJobs applies ADR-0030 and ADR-0031 for one
+// host: declared jobs, jobs derived from discovered systemd timers, and the
+// discovered services. Nothing is persisted: the clock is the request's, the
+// declaration and the systemd inventory are the agent's last valid ones, and
+// the runs are whatever the job store knows right now. all=true also returns
+// units hidden by default (for the settings UI), each flagged with visible.
+func (s *Server) evaluateSystemdAndScheduledJobs(ctx context.Context, hostID string, recent []schema.Job, now time.Time, all bool) ([]schedule.Evaluation, []ServiceSummary, error) {
 	if s.Inventories == nil {
-		return []schedule.Evaluation{}, nil
+		return []schedule.Evaluation{}, []ServiceSummary{}, nil
 	}
 	inv, ok, err := s.Inventories.GetInventory(ctx, hostID, schema.InventoryScheduledJob)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var declared []schedule.Declaration
 	if ok {
 		declared = schedule.FromInventory(inv)
 	}
-	if len(declared) == 0 {
-		return []schedule.Evaluation{}, nil
-	}
-
-	runs := recent
-	if lister, ok := s.Jobs.(LatestJobsByNameLister); ok {
-		names := make([]string, 0, len(declared))
-		for _, d := range declared {
-			names = append(names, d.Job)
-		}
-		latest, err := lister.LatestJobsByName(ctx, hostID, names)
-		if err != nil {
-			return nil, err
-		}
-		runs = append(append([]schema.Job{}, recent...), latest...)
-	}
-	return schedule.Evaluate(declared, runs, now), nil
+	return s.systemdSummary(ctx, hostID, declared, recent, now, all)
 }
 
 // handleInventory implements GET /v1/inventory?host_id=...&kind=...

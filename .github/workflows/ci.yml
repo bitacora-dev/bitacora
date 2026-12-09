@@ -118,3 +118,71 @@ jobs:
 
       - name: gitleaks
         run: gitleaks detect --source . --config .gitleaks.toml --no-git
+
+  package-executor-systemd:
+    # ADR-0022: the package executor only works if its systemd sandbox lets
+    # apt and dpkg do their job, which unit tests cannot show. GitHub's
+    # Ubuntu runners boot a real systemd and allow passwordless sudo, so this
+    # job installs the real units as packaging/README.md describes and drives
+    # refresh, a conffile upgrade, a failing upgrade and a timed-out upgrade
+    # through them. --isolate-sources keeps only the script's local test
+    # repository, so the runner's own pending updates are never applied.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build the package executor
+        run: CGO_ENABLED=0 go build -o dist/bitacora-package-executor ./cmd/bitacora-package-executor
+
+      - name: Install the test repository tooling and Java runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y apt-utils openjdk-17-jre-headless ca-certificates-java
+          apt-get download ca-certificates-java
+          mv ca-certificates-java_*.deb ca-certificates-java-test.deb
+
+      - name: Run the executor through its real systemd units
+        run: >-
+          sudo packaging/scripts/check-package-executor.sh
+          --install "$PWD" "$PWD/dist/bitacora-package-executor"
+          --isolate-sources
+          --jit-deb "$PWD/ca-certificates-java-test.deb"
+
+      - name: Executor journal
+        if: always()
+        run: sudo journalctl -u bitacora-package-executor.service -u bitacora-package-executor.path --no-pager | tail -100
+
+  helper-units-systemd:
+    # ADR-0005: the spool helpers only work if their systemd sandbox can reach
+    # the directory tree provision-user.sh creates and the agent can read what
+    # they publish, which unit tests cannot show. GitHub's Ubuntu runners boot
+    # a real systemd and allow passwordless sudo, so this job provisions the
+    # host, installs the real units, starts each helper once and checks the
+    # entry it leaves. The runner has no SMART-capable disk, no VPN and no dnf:
+    # each helper must still exit 0 and publish its entry.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build the spool helpers
+        run: |
+          for h in bitacora-smart bitacora-vpn bitacora-dnf; do
+            CGO_ENABLED=0 go build -o "dist/$h" "./cmd/$h"
+          done
+
+      - name: Run the helpers through their real systemd units
+        run: sudo packaging/scripts/check-helper-units.sh --install "$PWD" "$PWD/dist"
+
+      - name: Helper journal
+        if: always()
+        run: sudo journalctl -u bitacora-smart.service -u bitacora-vpn.service -u bitacora-dnf.service --no-pager | tail -100

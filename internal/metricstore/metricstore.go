@@ -133,3 +133,57 @@ func toLabels(m schema.Metric) labels.Labels {
 	}
 	return labels.FromStrings(pairs...)
 }
+
+// QueryLatest reads at most two points per series. It seeks directly to the
+// recent window for reporting series and only scans older chunks when that
+// window contains fewer than two observations.
+func (s *Store) QueryLatest(ctx context.Context, name string, from, to time.Time, extra ...*labels.Matcher) ([]Sample, error) {
+	q, err := s.db.Querier(from.UnixMilli(), to.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	defer q.Close()
+	matchers := append([]*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, labels.MetricName, name)}, extra...)
+	series := q.Select(ctx, false, nil, matchers...)
+	var result []Sample
+	for series.Next() {
+		current := series.At()
+		lbls := current.Labels().Map()
+		read := func(recent bool) ([]Sample, error) {
+			it := current.Iterator(nil)
+			points := make([]Sample, 0, 2)
+			typ := chunkenc.ValNone
+			if recent {
+				typ = it.Seek(to.Add(-10 * time.Minute).UnixMilli())
+			} else {
+				typ = it.Next()
+			}
+			for ; typ == chunkenc.ValFloat; typ = it.Next() {
+				ts, value := it.At()
+				point := Sample{Labels: lbls, Timestamp: time.UnixMilli(ts), Value: value}
+				if len(points) == 2 {
+					points[0] = points[1]
+					points[1] = point
+				} else {
+					points = append(points, point)
+				}
+			}
+			return points, it.Err()
+		}
+		points, err := read(true)
+		if err != nil {
+			return nil, err
+		}
+		if len(points) < 2 {
+			points, err = read(false)
+			if err != nil {
+				return nil, err
+			}
+		}
+		result = append(result, points...)
+	}
+	if err := series.Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
+}

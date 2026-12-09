@@ -6,6 +6,9 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"reflect"
+
+	"github.com/godbus/dbus/v5"
 	"strconv"
 	"strings"
 	"testing"
@@ -202,3 +205,88 @@ func exprString(e ast.Expr) string {
 }
 
 func writeFile(path, content string) error { return os.WriteFile(path, []byte(content), 0o600) }
+
+// The godbus API surface is deliberately closed. Adding a client primitive
+// requires review even when its method name is assembled at runtime.
+func godbusSurfaceViolations(f *ast.File) []string {
+	allowed := map[string]bool{"NewConn": true, "Conn": true, "ObjectPath": true, "Variant": true}
+	permitted := map[string]bool{"Auth": true, "Hello": true, "Close": true, "Object": true, "CallWithContext": true, "Context": true, "Path": true}
+	restricted := map[string]bool{}
+	for _, typ := range []reflect.Type{reflect.TypeOf((*dbus.Conn)(nil)), reflect.TypeOf((*dbus.BusObject)(nil)).Elem()} {
+		for i := 0; i < typ.NumMethod(); i++ {
+			name := typ.Method(i).Name
+			if !permitted[name] {
+				restricted[name] = true
+			}
+		}
+	}
+	var violations []string
+	var stack []ast.Node
+	ast.Inspect(f, func(n ast.Node) bool {
+		if n == nil {
+			stack = stack[:len(stack)-1]
+			return true
+		}
+		var parent ast.Node
+		if len(stack) > 0 {
+			parent = stack[len(stack)-1]
+		}
+		stack = append(stack, n)
+		sel, ok := n.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		id, isID := sel.X.(*ast.Ident)
+		if isID && id.Name == "dbus" && !allowed[sel.Sel.Name] {
+			violations = append(violations, "godbus identifier "+sel.Sel.Name+" is not allowlisted")
+		}
+		if sel.Sel.Name == "CallWithContext" {
+			call, direct := parent.(*ast.CallExpr)
+			if !direct || call.Fun != sel {
+				violations = append(violations, "bus call method must be invoked directly")
+			}
+		}
+		if restricted[sel.Sel.Name] || sel.Sel.Name == "Emit" {
+			// These selectors refer to the package's hash/file writers and job field.
+			if isID && ((sel.Sel.Name == "Write" && (id.Name == "h" || id.Name == "tmp")) || (sel.Sel.Name == "Signal" && (id.Name == "syscall" || id.Name == "job"))) {
+				return true
+			}
+			violations = append(violations, "godbus method "+sel.Sel.Name+" is not allowlisted")
+		}
+		return true
+	})
+	return violations
+}
+
+func TestReadOnly_GodbusSurface(t *testing.T) {
+	for name, f := range productionFiles(t) {
+		for _, imp := range f.Imports {
+			path, _ := strconv.Unquote(imp.Path.Value)
+			if path == "github.com/godbus/dbus/v5" && (name != "bus.go" || imp.Name != nil) {
+				t.Errorf("%s: godbus must be imported without alias only in bus.go", name)
+			}
+		}
+		for _, violation := range godbusSurfaceViolations(f) {
+			t.Errorf("%s: %s", name, violation)
+		}
+	}
+}
+
+func TestReadOnly_GodbusSurfaceRejectsMethodValues(t *testing.T) {
+	cases := []struct{ name, src string }{
+		{"raw send", `package systemd; func f(b *dbusBus) { send := b.conn.Send; send(nil, nil) }`},
+		{"raw emit", `package systemd; func f(b *dbusBus) { emit := b.conn.Emit; _ = emit }`},
+		{"indirect call", `package systemd; func f(obj any) { call := obj.CallWithContext; call(nil, string([]byte{1}), 0) }`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, err := parser.ParseFile(token.NewFileSet(), "probe.go", tc.src, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := godbusSurfaceViolations(f); len(got) == 0 {
+				t.Fatal("guard accepted a bus method value")
+			}
+		})
+	}
+}

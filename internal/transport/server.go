@@ -49,6 +49,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/ingest", s.handleIngest)
 	mux.HandleFunc("/v1/manifest", s.handleManifest)
+	mux.HandleFunc("/v1/package-claim", s.handlePackageClaim)
 	return mux
 }
 

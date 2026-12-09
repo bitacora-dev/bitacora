@@ -4,6 +4,8 @@
 - **Fecha:** 2026-09-19
 - **Sustituye a:** parcialmente, ADR-0012 (solo para las acciones de refrescar la caché de paquetes y aplicar actualizaciones de paquetes)
 
+> **Enmienda (2026-12-06):** la sección «Enmienda 2026-12-06: implementación fija del ejecutor» fija los argumentos exactos de las dos operaciones, autoriza dos comprobaciones de solo lectura tras un fallo y establece que el ejecutor nunca repara el sistema de paquetes. No amplía las operaciones autorizadas.
+
 ## Contexto
 
 El usuario ha pedido aplicar las actualizaciones pendientes desde Bitácora y
@@ -166,3 +168,130 @@ finalización de una operación administrativa poco frecuente.
   privilegiada es efímera y de implementación fija.
 - El README y `SECURITY.md` se actualizan en una tarea posterior al aprobar este
   ADR; este cambio de decisión no implementa ni habilita la funcionalidad.
+
+## Enmienda 2026-12-06: implementación fija del ejecutor
+
+### Contexto
+
+La primera ejecución en un host real con systemd (Ubuntu 24.04, máquina
+virtual) mostró que el ayudante no llegaba a funcionar: la unidad fallaba antes
+de arrancar (`226/NAMESPACE`), apt no podía descargar, el agente no podía leer
+el resultado ni retirarlo y el hub nunca mostraba un estado terminal. Además se
+había exigido que una actualización fallida o interrumpida dejara dpkg en un
+estado consistente. Con solo las dos operaciones de esta decisión eso no se
+puede garantizar: dpkg puede quedar a medio configurar si un script de
+mantenimiento falla o se interrumpe, y repararlo exigiría órdenes adicionales
+que esta decisión no autoriza.
+
+### Decisión
+
+1. **Argumentos fijos.** Las dos operaciones se implementan exactamente así,
+   sin ningún dato de la solicitud:
+   - `refresh-package-cache`: `apt-get update`.
+   - `apply-pending-package-updates`:
+     `apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade`.
+
+   Ambas se ejecutan con `DEBIAN_FRONTEND=noninteractive`,
+   `NEEDRESTART_MODE=l` y `APT_LISTCHANGES_FRONTEND=none`, y con la entrada
+   estándar en `/dev/null`, para que ninguna pregunta pueda bloquear la
+   ejecución.
+2. **Ficheros de configuración: se conserva la versión instalada.** Si el
+   operador no tocó el fichero se instala el valor por defecto del paquete; si
+   lo modificó, se conserva el suyo y la versión nueva queda como
+   `*.dpkg-dist`. Una actualización remota y desatendida no debe sobrescribir
+   configuración local.
+3. **Sin reinicios.** `NEEDRESTART_MODE=l` hace que needrestart solo liste los
+   servicios afectados; sin él, needrestart reinicia servicios automáticamente
+   cuando no hay terminal. El ejecutor nunca reinicia servicios ni el equipo.
+   Los scripts de mantenimiento de cada paquete siguen reiniciando su propio
+   servicio al actualizarse, igual que un `apt-get upgrade` manual.
+4. **Nunca se repara; se informa.** Se retira el requisito de dejar dpkg en un
+   estado consistente. Cuando la aplicación falla o vence su plazo, el ejecutor
+   la informa como fallida con su salida y, a continuación, con el resultado de
+   dos comprobaciones de solo lectura y argumentos fijos: `dpkg --audit` y
+   `apt-get check`. No ejecuta `dpkg --configure -a` ni ninguna otra
+   reparación: el operador decide y repara a mano. Estas dos comprobaciones son
+   la única orden adicional autorizada y no modifican el estado de los
+   paquetes.
+5. **Plazo propio.** Cada operación tiene un plazo de 25 minutos como máximo.
+   Al vencer, el ejecutor envía SIGTERM y, 30 segundos después, SIGKILL al
+   grupo de procesos de apt-get y a todos los demás procesos del cgroup de su
+   unidad (dpkg corre en un grupo propio, junto con el script en curso);
+   espera a que terminen, ejecuta las dos comprobaciones y escribe el
+   resultado. Termina siempre antes del
+   `TimeoutStartSec=30min` de la unidad, que queda solo como red de seguridad:
+   si systemd tuviera que matarlo, no habría resultado.
+6. **Retirada de resultados sin escritura del agente.** El agente no puede
+   escribir en el directorio de resultados, así que no puede falsificarlos ni
+   borrarlos. Tras importar un resultado deja un acuse vacío `<id>.ack` en el
+   directorio de solicitudes, donde ya podía escribir; el ejecutor borra los
+   resultados con acuse. El agente nunca importa un resultado que ya tiene
+   acuse, de modo que cada resultado se importa una sola vez. El único efecto
+   posible de un acuse es que el ejecutor borre ese resultado.
+7. **Aislamiento de la unidad.** Una actualización escribe donde los paquetes
+   instalan ficheros y ejecuta sus scripts de mantenimiento, así que la unidad
+   solo conserva las restricciones que una actualización no necesita. Se
+   retiran, cada una por un fallo observado: `NoNewPrivileges` (apt no puede
+   cambiar a su usuario `_apt` para descargar), `ProtectSystem=strict` (dpkg no
+   puede desempaquetar en `/usr`), `ProtectKernelModules` (los paquetes del
+   núcleo escriben en `/lib/modules`), `PrivateDevices` (update-grub necesita
+   los dispositivos reales) y `SystemCallFilter=@system-service` (mata con
+   SIGSYS herramientas que usan los scripts de mantenimiento, como `dmesg` o
+   `ldconfig`). También se retira `MemoryDenyWriteExecute=yes`: en CI, el
+   script de mantenimiento de `ca-certificates-java` informó de un fallo al
+   marcar memoria como ejecutable y no pudo ejecutar Java. Al retirar esa
+   directiva, una nueva ejecución de CI actualizó `ca-certificates-java` con
+   OpenJDK 17 y registró compilación JIT. El detalle está en
+   `packaging/evidence/package-executor-sandbox-compatibility.md`.
+
+   `RestrictNamespaces=yes` permanece sin validar frente a un script de
+   mantenimiento que cree espacios de nombres. Se inspeccionaron los scripts
+   de los paquetes Ubuntu 24.04 `bubblewrap`, `systemd-container` y `snapd`,
+   pero no se identificó un caso que demostrara esa operación dentro de la
+   unidad; véase `packaging/evidence/package-executor-sandbox-compatibility.md`.
+   Esta ausencia de evidencia no demuestra compatibilidad.
+
+### Consecuencias
+
+- Una actualización fallida o interrumpida puede dejar paquetes a medio
+  configurar. El panel lo muestra como fallo con el estado observado, sin
+  prometer un estado limpio; repararlo es tarea del operador.
+- El ejecutor corre como root con muy pocas restricciones de systemd: su
+  frontera real es que solo ejecuta las órdenes fijas de esta sección y que
+  ninguna proviene de datos recibidos.
+- `apt-get upgrade` no instala paquetes nuevos: las actualizaciones que los
+  requieren, incluidos los cambios de ABI del núcleo en Ubuntu, quedan
+  retenidas y aparecen como tales en la salida.
+- Antes de reclamar una orden, el agente comprueba de nuevo que el ejecutor y
+  sus unidades están disponibles. Si no puede verificarlo, registra un fallo
+  terminal sin reclamarla. Una orden reclamada que no muestra inicio ni
+  resultado falla al cumplirse su vencimiento más dos minutos de gracia.
+- Para un marcador `.running` o `.processing` sin resultado, el agente consulta
+  por D-Bus el estado de la unidad (`ActiveState` y `Result`), sin ejecutar
+  nada ni requerir privilegios. Si está activa (o `activating`, que es el
+  estado de una unidad oneshot mientras corre) conserva la orden en curso y no
+  ofrece reintento; si está inactiva o fallida registra un fallo terminal que
+  dice que el ejecutor terminó sin producir resultado, con el `Result` de
+  systemd cuando lo hay. Durante los primeros diez segundos desde el marcador
+  no toca la orden, para evitar una carrera con el arranque. Si no puede
+  determinar el estado (D-Bus no disponible, unidad desconocida, error), la
+  orden se muestra como estancada, sin reintento, hasta el límite de
+  `TimeoutStartSec=30min` de la unidad más dos minutos de gracia, medidos
+  desde el marcador o el vencimiento, el que sea posterior; pasado ese plazo
+  falla con un motivo que dice que el estado no pudo confirmarse. El límite lo
+  impone systemd sobre la propia unidad oneshot (`RuntimeMaxSec=` no aplica a
+  `Type=oneshot`), que termina su grupo de control al cumplirse; el ejecutor
+  se limita a 25 minutos por operación y deja margen para registrar el
+  resultado, suficiente para una transacción real de paquetes.
+- El hub impide aceptar otra orden de la misma operación para el mismo host
+  mientras la anterior está pendiente o reclamada sin resultado terminal, y
+  responde con un conflicto (409) en vez de un error genérico.
+- El agente no obtiene permisos de escritura en el directorio de resultados:
+  limpia lo que es suyo en el directorio de solicitudes y pide al helper, con
+  el acuse, que borre el marcador `.running` en su siguiente arranque.
+- Los resultados se publican mediante un fichero temporal y un renombrado
+  atómico. Si un resultado publicado no se puede leer o validar, el colector
+  usa la solicitud reclamada para identificar el job, registra un fallo con un
+  motivo acotado sin contenido del fichero y deja el acuse para que el helper
+  retire el resultado. La solicitud pendiente se elimina antes del acuse para
+  impedir que esa operación vuelva a ejecutarse.

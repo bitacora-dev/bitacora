@@ -191,9 +191,12 @@ export interface Summary {
   // scheduled job: the panel is then not drawn at all. The UI renders this
   // verdict and never recomputes lateness itself.
   scheduled_jobs?: ScheduledJobEvaluation[];
+  // Discovered systemd services visible by default (ADR-0031). Not rendered
+  // yet; typed so the contract is explicit.
+  services?: ServiceSummary[];
 }
 
-export type ScheduledJobState = "on_time" | "overdue" | "never_run" | "undeclared";
+export type ScheduledJobState = "on_time" | "overdue" | "never_run" | "undeclared" | "running" | "timer_inactive";
 
 export interface ScheduledJobEvaluation {
   job: string;
@@ -210,6 +213,36 @@ export interface ScheduledJobEvaluation {
   next_expected_at?: string;
   // Age of the absence measured from next_expected_at; only on overdue.
   overdue_seconds?: number;
+  // ADR-0031: "systemd" when a discovered timer triggers the job (even if it
+  // is also declared), "declared" otherwise. Absent from an older hub.
+  source?: "systemd" | "declared";
+  // The timer's calendar/monotonic expression, as text.
+  schedule?: string;
+  // Only on running: when the service started its current run.
+  running_since?: string;
+  last_finished_at?: string;
+  // The systemd Result of the service (e.g. "success", "exit-code").
+  last_result?: string;
+  last_exit_status?: number;
+  // Whether the hub shows the job by default; always true for declared jobs.
+  visible?: boolean;
+  origin?: string;
+  // The systemd inventory is older than the hub accepts as current.
+  stale?: boolean;
+}
+
+// A discovered systemd service (ADR-0031), as the summary lists it.
+export interface ServiceSummary {
+  unit: string;
+  description?: string;
+  active_state: string;
+  sub_state: string;
+  active_since?: string;
+  // Only when active_state is "failed".
+  last_result?: string;
+  origin: string;
+  visible: boolean;
+  stale: boolean;
 }
 
 export interface Job {
@@ -427,6 +460,10 @@ export function confirmAction(hostID: string, operation: PackageOperation, issue
   });
 }
 
+export function fetchPackageOrderStatus(hostID: string, requestID: string): Promise<{ state: "queued" | "picked" | "expired"; created_at: string; expires_at: string; picked_at?: string }> {
+  return actionRequest(`/v1/actions/package-operations/status?host_id=${encodeURIComponent(hostID)}&request_id=${encodeURIComponent(requestID)}`);
+}
+
 export function fetchJob(hostID: string, jobID: string, after: number): Promise<JobPoll> {
   return actionRequest(`/v1/jobs/${encodeURIComponent(jobID)}?host_id=${encodeURIComponent(hostID)}&after=${after}`);
 }
@@ -440,11 +477,38 @@ export interface CreateHostResponse {
 }
 
 export interface Host {
+  revoked?: boolean;
+  status?: string;
   id: string;
   name?: string;
   hostname?: string;
   agent_version?: string;
   last_seen_at?: string;
+}
+
+export interface FleetHost extends Host {
+  reporting: "reporting" | "stale" | "unknown";
+  sample_at?: string;
+  cpu_percent?: number;
+  memory_percent?: number;
+  storage_percent?: number;
+  network_in?: number;
+  network_out?: number;
+  uptime_seconds?: number;
+  os?: string;
+  updates?: number;
+  jobs_attention?: number;
+  failed_services?: number;
+  disks_attention?: number;
+  events_attention?: number;
+}
+
+export async function fetchFleet(): Promise<FleetHost[]> {
+  const token = getDeviceToken();
+  const res = await fetch("/v1/fleet", { headers: token ? { Authorization: `Bearer ${token}` } : undefined });
+  if (!res.ok) throw new Error(`GET /v1/fleet -> ${res.status}`);
+  const hosts: unknown = await res.json();
+  return Array.isArray(hosts) ? hosts : [];
 }
 
 export async function fetchHosts(): Promise<Host[]> {

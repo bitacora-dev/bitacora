@@ -59,6 +59,22 @@ export interface Dictionary {
   pairButtonPending: string;
 	serverNameLabel: string;
 	serverNamePlaceholder: string;
+  fleetHeading: string;
+  fleetNotUpdatingSince: string;
+  serverRevoked: string;
+  fleetAttention: string;
+  fleetBack: string;
+  fleetSample: string;
+  fleetCPU: string;
+  fleetMemory: string;
+  fleetStorage: string;
+  fleetNetwork: string;
+  fleetUptime: string;
+  fleetUpdates: string;
+  fleetJobs: string;
+  fleetServices: string;
+  fleetDisks: string;
+  fleetEvents: string;
   serverListError: string;
   serverListLoading: string;
   noServers: string;
@@ -258,10 +274,20 @@ export interface Dictionary {
   actionConfirm: string;
   actionPending: string;
   actionPendingBody: string;
+  actionPicked: string;
+  actionPickedBody: string;
+  actionStalled: string;
+  actionStalledBody: string;
+  packageTimeline: Record<"queued" | "picked" | "running" | "finished", string>;
   actionRunning: string;
   actionRunningBody: string;
   refreshCompletedReviewPlan: string;
   refreshCompletedStillStale: string;
+  packageOrderExpired: string;
+  packageWaitingInventory: string;
+  packageRefreshFirst: string;
+  packageSetupDocs: string;
+  packageCapability: Record<"unknown" | "executor" | "unit" | "service" | "allowlist", string>;
   packageActionComplete: string;
   packageActionFailed: string;
   packageOperation: (operation: "REFRESH_PACKAGE_CACHE" | "APPLY_PENDING_PACKAGE_UPDATES") => string;
@@ -385,7 +411,7 @@ export interface Dictionary {
   scheduleHeading: string;
   // "3 scheduled · 1 overdue", with never-run jobs counted in words so a job
   // that has never run is never read as fine.
-  scheduleSummary: (scheduled: number, overdue: number, neverRun: number) => string;
+  scheduleSummary: (scheduled: number, overdue: number, neverRun: number, failed: number) => string;
   scheduleTableLabel: string;
   scheduleColumn: Record<"job" | "cadence" | "next" | "last", string>;
   scheduleCadence: (span: string) => string;
@@ -395,6 +421,11 @@ export interface Dictionary {
   scheduleNeverRun: string;
   scheduleNeverRunDetail: string;
   scheduleUndeclared: string;
+  // ADR-0031 states of a job derived from a discovered systemd timer.
+  scheduleRunning: string;
+  scheduleRunningSince: (relative: string) => string;
+  scheduleTimerInactive: string;
+  scheduleTimerInactiveDetail: string;
   scheduleLastRun: (relative: string) => string;
   scheduleLastResult: Record<"success" | "warning" | "failed" | "timeout" | "killed" | "running", string>;
   scheduleNoRunKnown: string;

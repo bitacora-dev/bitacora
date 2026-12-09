@@ -201,3 +201,62 @@ propiedades por unidad visible. Debe caber en el presupuesto del agente
   como visibles.
 - El porcentaje de avance depende de que cada trabajo lo imprima donde el
   agente puede leerlo; no es universal.
+
+## Notas de implementación
+
+Lado hub (`internal/schedule`, `internal/hubapi`):
+
+- **`scheduled_jobs[]` en `GET /v1/summary`.** Cada entrada lleva `source`
+  (`systemd` si la dispara un temporizador descubierto, `declared` si solo
+  existe la declaración de ADR-0030), `schedule` (expresión del temporizador
+  como texto), `running_since` (solo en `running`), `last_finished_at`,
+  `last_result` (el `Result` de systemd), `last_exit_status` (estado de
+  salida del proceso, cuando está disponible), `origin`, `visible` y `stale`.
+  Los campos anteriores no cambian. `last_status` normaliza el `Result` de
+  systemd así: cualquier resultado no vacío distinto de `success` es `failed`
+  aunque no haya inicio conocido, porque una activación puede fallar antes de
+  arrancar un proceso (`start-limit-hit`, `resources`) y systemd reinicia
+  `Result` en cada arranque, de modo que siempre describe la última
+  activación; en ese caso no se adjunta hora de inicio ni un Job anterior
+  sustituye el fallo, aunque su inicio sigue anclando la cadencia declarada.
+  `Result=success` solo cuenta como `success` si hay un inicio conocido
+  (systemd lo informa también para una unidad que nunca se ejecutó, que sigue
+  sin ser un fallo). Si el Job declarado es igual o más reciente que el inicio
+  del servicio, conserva su propio estado. Un fallo cuenta como atención en el
+  panel, y cada trabajo se cuenta una sola vez en la cabecera: `overdue` gana
+  a `never_run`, que gana a un fallo. Estados nuevos: `running` y
+  `timer_inactive`. El orden es: `overdue` (el más antiguo primero), fallos de
+  la última ejecución, `never_run`, `timer_inactive`, `running`, `on_time` (el
+  más próximo primero) y `undeclared`; se ordena una sola vez tras fusionar.
+- **Margen de atraso de un temporizador:** `schedule.TimerLateMargin` = 2
+  minutos sobre el `next_elapse`, para absorber el intervalo de recogida
+  (30 s por defecto) y el transporte sin retrasar mucho el aviso.
+- **Declarado y descubierto a la vez.** La entrada sale una vez, con
+  `source: systemd`, pero "gana lo descubierto" se interpreta como
+  enriquecimiento, nunca como pérdida de la declaración: conserva
+  `every_seconds` y `grace_seconds`, siempre es visible (aunque el
+  temporizador sea de origen `vendor` u oculto por preferencia) y sigue
+  marcándose `overdue` si el último inicio conocido (de un Job o del
+  `ExecMainStartTimestamp` del servicio) supera `every + grace`. Un servicio en
+  curso (`running`) prevalece. Sin esto, un temporizador oculto con el mismo
+  nombre hacía desaparecer el trabajo declarado y su alerta.
+- **`services[]` en `GET /v1/summary`:** `unit`, `description`,
+  `active_state`, `sub_state`, `active_since` (si está activo), `last_result`
+  (solo si `failed`), `origin`, `visible` y `stale`.
+- **Visibilidad.** Por defecto se ven las unidades de origen `operator`.
+  `GET /v1/summary?all_units=true` devuelve también las ocultas, cada una con
+  `visible` y `origin`, para la pantalla de ajustes.
+- **`PUT /v1/unit-visibility?host_id=<host>&unit=<unidad>`** con
+  `{"visible": true|false}` guarda la preferencia; **`DELETE`** con la misma
+  query la borra y vuelve al valor por defecto. Ambos responden 204. Exigen la
+  autenticación y el alcance de mutación del host (ADR-0019, ADR-0023: un host
+  fuera de alcance responde 404). Solo aceptan unidades `.timer` o `.service`
+  de hasta 256 caracteres (400 en otro caso) y presentes en el inventario
+  systemd actual del host (404 en otro caso). Se persiste en SQLite y
+  PostgreSQL.
+- **Datos caducados:** si el inventario de temporizadores o de servicios tiene
+  más de 15 minutos (tres republicaciones de 5 minutos), las entradas
+  derivadas de systemd salen con `stale: true`.
+- **Pendiente, fuera de esta implementación:** limpiar preferencias de
+  unidades que ya no existen y calcular la caducidad con el reloj del agente
+  frente al del hub.

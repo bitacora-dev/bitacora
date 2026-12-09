@@ -114,3 +114,65 @@ func TestIsInput_RequiresNumericIndex(t *testing.T) {
 		}
 	}
 }
+
+// The black box reads temperatures every second and keeps only the values;
+// ReadTemperatureValues must return exactly ReadTemperatures' MilliC, in the
+// same order, without reading names, labels or device links.
+func TestReadTemperatureValues_MatchesReadTemperaturesOrderAndValues(t *testing.T) {
+	root := t.TempDir()
+	board := filepath.Join(root, "hwmon3")
+	writeFile(t, filepath.Join(board, "name"), "nct6798\n")
+	linkDevice(t, board, "../../../nct6775.656")
+	writeFile(t, filepath.Join(board, "temp10_input"), "52000\n")
+	writeFile(t, filepath.Join(board, "temp2_input"), "41000\n")
+	writeFile(t, filepath.Join(board, "temp2_label"), "SYSTIN\n")
+	writeFile(t, filepath.Join(board, "temp3_input"), "garbage\n")
+	writeFile(t, filepath.Join(board, "fan1_input"), "1180\n")
+	nvme := filepath.Join(root, "hwmon1")
+	writeFile(t, filepath.Join(nvme, "name"), "nvme\n")
+	writeFile(t, filepath.Join(nvme, "temp1_input"), "-5000\n")
+	writeFile(t, filepath.Join(root, "hwmon9", "name"), "fanonly\n")
+
+	temperatures, err := ReadTemperatures(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := make([]int64, 0, len(temperatures))
+	for _, temperature := range temperatures {
+		want = append(want, temperature.MilliC)
+	}
+	got, err := ReadTemperatureValues(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) || len(got) != 3 {
+		t.Fatalf("ReadTemperatureValues = %v, want %v (3 readable inputs)", got, want)
+	}
+}
+
+func TestReadTemperatureValues_MissingRootIsAnError(t *testing.T) {
+	if _, err := ReadTemperatureValues(filepath.Join(t.TempDir(), "missing")); err == nil {
+		t.Fatal("expected an error for a missing root")
+	}
+}
+
+// BenchmarkHostTemperatures compares both readers on the real /sys of the
+// machine running the benchmark; it is skipped where there is no hwmon.
+func BenchmarkHostTemperatures(b *testing.B) {
+	const root = "/sys/class/hwmon"
+	if _, err := os.Stat(root); err != nil {
+		b.Skip("no /sys/class/hwmon")
+	}
+	b.Run("ReadTemperatures", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			_, _ = ReadTemperatures(root)
+		}
+	})
+	b.Run("ReadTemperatureValues", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			_, _ = ReadTemperatureValues(root)
+		}
+	})
+}

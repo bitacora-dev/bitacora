@@ -193,13 +193,16 @@ the failure it caused:
 | `ProtectKernelModules=yes` | kernel packages cannot unpack into `/lib/modules` (read-only). |
 | `PrivateDevices=yes` | the kernel postinst runs update-grub, whose `grub-probe` fails: `failed to get canonical path of /dev/vda1`. |
 | `SystemCallFilter=@system-service` | maintainer scripts run tools outside that set and they are killed with SIGSYS: `dmesg` (`syslog`) during a kernel install, `ldconfig` (`chroot`). An upgrade that happens to tolerate it today breaks on the next package that does not. |
+| `MemoryDenyWriteExecute=yes` | The Java maintainer script failed with `Failed to mark memory page as executable` in CI run [48291977236](https://github.com/bitacora-dev/bitacora/actions/runs/48291977236); see the [sandbox compatibility evidence](evidence/package-executor-sandbox-compatibility.md). |
 
 Kept: `ProtectHome`, `PrivateTmp`, `ProtectKernelTunables`,
-`ProtectControlGroups`, `RestrictNamespaces`, `LockPersonality`,
-`MemoryDenyWriteExecute`, `SystemCallArchitectures=native`. A real upgrade of
-110 packages (systemd, libc6, apt and python3.12 among them) and a kernel
-install succeeded with them. If a future package's maintainer script needs one of them,
-the upgrade is reported as failed with the dpkg state, like any other failure.
+`ProtectControlGroups`, `RestrictNamespaces`, `LockPersonality`, and
+`SystemCallArchitectures=native`. A real upgrade of 110 packages (systemd,
+libc6, apt and python3.12 among them) and a kernel install succeeded with them.
+`RestrictNamespaces` remains enabled but has not been exercised by a maintainer
+script that creates namespaces. If a future package's maintainer script needs
+one of these settings removed, the upgrade is reported as failed with the dpkg
+state, like any other failure.
 
 ### Checking the executor
 

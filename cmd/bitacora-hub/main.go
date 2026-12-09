@@ -281,6 +281,26 @@ func newHubWithLocalAuth(dataDir string, localAuth *hubauth.LocalStore, pipeline
 	// exists. They are embedded files, never third-party URLs.
 	mux.Handle("/assets/", http.FileServer(http.FS(webui.FS())))
 	mux.Handle("/bitacora-logo.png", http.FileServer(http.FS(webui.FS())))
+	// Browsers fetch tab icons and the web app manifest without credentials
+	// (and the sign-in page needs them before any session exists), so these
+	// exact, non-sensitive files are served without a session. This is an
+	// explicit list of exact paths, never a prefix or extension rule: every
+	// other route keeps requiring a session (ADR-0019, ADR-0023, ADR-0025).
+	publicFiles := http.FileServer(http.FS(webui.FS()))
+	for path, contentType := range map[string]string{
+		"/favicon.ico":          "image/x-icon",
+		"/favicon-32.png":       "image/png",
+		"/icon-180.png":         "image/png",
+		"/icon-192.png":         "image/png",
+		"/icon-512.png":         "image/png",
+		"/manifest.webmanifest": "application/manifest+json",
+	} {
+		mux.Handle("GET "+path, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", contentType)
+			w.Header().Set("Cache-Control", "public, max-age=86400")
+			publicFiles.ServeHTTP(w, r)
+		}))
+	}
 	mux.Handle("/auth/", auth.Handler())
 	mux.Handle("/", readSrv.Handler())
 

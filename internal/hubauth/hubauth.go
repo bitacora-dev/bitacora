@@ -461,7 +461,7 @@ func localLoginInput(r *http.Request) (username, password, factor, returnTo stri
 }
 
 func localLoginPage(returnTo string) string {
-	return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Bitácora sign in</title></head><body><form method="post" action="/auth/local/login"><input type="hidden" name="return_to" value="` + html.EscapeString(returnTo) + `"><label>Username <input name="username" autocomplete="username"></label><label>Password <input name="password" type="password" autocomplete="current-password" required></label><label>Authentication code <input name="totp" inputmode="numeric" autocomplete="one-time-code" required></label><button type="submit">Sign in</button></form></body></html>`
+	return `<!doctype html><html lang="en"><head><meta charset="utf-8"><link rel="icon" href="/favicon.ico" sizes="any"><link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png"><link rel="apple-touch-icon" href="/icon-180.png"><title>Bitácora sign in</title></head><body><form method="post" action="/auth/local/login"><input type="hidden" name="return_to" value="` + html.EscapeString(returnTo) + `"><label>Username <input name="username" autocomplete="username"></label><label>Password <input name="password" type="password" autocomplete="current-password" required></label><label>Authentication code <input name="totp" inputmode="numeric" autocomplete="one-time-code" required></label><button type="submit">Sign in</button></form></body></html>`
 }
 
 func (a *Authenticator) startLogin(w http.ResponseWriter, r *http.Request, returnTo string) {

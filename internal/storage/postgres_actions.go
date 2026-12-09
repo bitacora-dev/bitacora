@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"time"
 
 	"github.com/bitacora-dev/bitacora/internal/actionconfirm"
@@ -54,8 +55,27 @@ func (s *PostgresStore) AppendActionAudit(ctx context.Context, e actionconfirm.A
 	return err
 }
 func (s *PostgresStore) QueuePendingOrder(ctx context.Context, o actionconfirm.PendingOrder) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO pending_package_operations(request_id,host_id,operation,expires_at,created_at) VALUES($1,$2,$3,$4,$5)`, o.RequestID, o.HostID, int32(o.Operation), o.ExpiresAt.UnixMilli(), o.CreatedAt.UnixMilli())
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, fmt.Sprintf("package-order:%s:%d", o.HostID, o.Operation)); err != nil {
+		return err
+	}
+	var exists bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pending_package_operations p LEFT JOIN package_operation_claims c ON c.request_id=p.request_id LEFT JOIN jobs j ON j.id=p.request_id AND j.host_id=p.host_id WHERE p.host_id=$1 AND p.operation=$2 AND (p.expires_at>$3 OR c.request_id IS NOT NULL) AND (j.id IS NULL OR j.status='running'))`, o.HostID, int32(o.Operation), o.CreatedAt.UnixMilli()).Scan(&exists)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return actionconfirm.ErrOrderInProgress
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO pending_package_operations(request_id,host_id,operation,expires_at,created_at) VALUES($1,$2,$3,$4,$5)`, o.RequestID, o.HostID, int32(o.Operation), o.ExpiresAt.UnixMilli(), o.CreatedAt.UnixMilli())
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 func (s *PostgresStore) NextPendingOrder(ctx context.Context, host string, now time.Time) *bitacorapb.PendingPackageOperation {
 	var id string
@@ -87,6 +107,9 @@ func (s *PostgresStore) PackageOrderStatus(ctx context.Context, host, id string,
 	var created, expires int64
 	var picked sql.NullInt64
 	err := s.db.QueryRowContext(ctx, `SELECT p.created_at,p.expires_at,c.claimed_at FROM pending_package_operations p LEFT JOIN package_operation_claims c ON c.request_id=p.request_id WHERE p.host_id=$1 AND p.request_id=$2`, host, id).Scan(&created, &expires, &picked)
+	if err == sql.ErrNoRows {
+		return actionconfirm.OrderStatus{}, actionconfirm.ErrOrderNotFound
+	}
 	if err != nil {
 		return actionconfirm.OrderStatus{}, err
 	}

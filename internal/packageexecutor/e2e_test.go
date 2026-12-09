@@ -77,7 +77,7 @@ func TestHumanConfirmedRefreshFlowsThroughClaimExecutorAndInventoryRefresh(t *te
 		}
 	})
 	c.ResultDir = results
-	c.AckDir = requests
+	c.RequestDir = requests
 	if err = c.Init(ctx, nil, &collector.HostInfo{ID: "host-a"}); err != nil {
 		t.Fatal(err)
 	}

@@ -185,6 +185,28 @@ func runConformanceTests(t *testing.T, newStore func(t *testing.T) Relational) {
 		if err != nil || !ok || got.Trigger != "systemd-path" || !got.StartedAt.Equal(running.StartedAt) {
 			t.Fatalf("running=%+v %v %v", got, ok, err)
 		}
+		stalled := running
+		stalled.Trigger = "package-order-stalled"
+		if err := s.InsertJob(ctx, stalled); err != nil {
+			t.Fatal(err)
+		}
+		// An old marker report cannot hide an unknown systemd state.
+		if err := s.InsertJob(ctx, running); err != nil {
+			t.Fatal(err)
+		}
+		got, ok, err = s.GetJob(ctx, "host-a", picked.ID)
+		if err != nil || !ok || got.Trigger != "package-order-stalled" {
+			t.Fatalf("stalled=%+v %v %v", got, ok, err)
+		}
+		active := running
+		active.Trigger = "package-order-active"
+		if err := s.InsertJob(ctx, active); err != nil {
+			t.Fatal(err)
+		}
+		got, ok, err = s.GetJob(ctx, "host-a", picked.ID)
+		if err != nil || !ok || got.Trigger != "package-order-active" {
+			t.Fatalf("active=%+v %v %v", got, ok, err)
+		}
 	})
 	t.Run("PackageResultFinishesRunningJob", func(t *testing.T) {
 		s := newStore(t)

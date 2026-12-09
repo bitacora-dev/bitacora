@@ -34,6 +34,12 @@ var (
 	ErrInvalidToken = errors.New("invalid action token")
 	ErrTokenUsed    = errors.New("action token already used")
 	ErrTokenExpired = errors.New("action token expired")
+	// ErrOrderNotFound is returned by PackageOrderStatus when no order with
+	// that ID exists for the host. Any other error is a storage failure.
+	ErrOrderNotFound = errors.New("package order not found")
+	// ErrOrderInProgress is returned when the host still has an order of the
+	// same operation that has not reached a terminal state (ADR-0022).
+	ErrOrderInProgress = errors.New("package operation already pending or running on this host")
 )
 
 type AuditResult string

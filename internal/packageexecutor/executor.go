@@ -280,7 +280,10 @@ func processOne(ctx context.Context, path string, cfg Config, run Runner) Result
 	data, err := json.Marshal(running)
 	if err == nil {
 		var info os.FileInfo
-		info, err = os.Stat(cfg.ResultDir)
+		err = os.MkdirAll(cfg.ResultDir, 0750)
+		if err == nil {
+			info, err = os.Stat(cfg.ResultDir)
+		}
 		if err == nil {
 			err = writeAtomic(filepath.Join(cfg.ResultDir, request.ID+".running"), data, 0640, fileGID(info))
 		}

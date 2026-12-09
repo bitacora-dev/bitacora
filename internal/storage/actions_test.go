@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bitacora-dev/bitacora/internal/actionconfirm"
+	"github.com/bitacora-dev/bitacora/internal/schema"
 	"github.com/bitacora-dev/bitacora/proto/bitacorapb"
 	_ "modernc.org/sqlite"
 )
@@ -165,5 +166,63 @@ func TestPostgresOrderClaimExpiresAndIsHostBound(t *testing.T) {
 	}
 	if got := store.NextPendingOrder(ctx, "host-a", now); got != nil {
 		t.Fatalf("redelivery: %+v", got)
+	}
+}
+
+func TestSQLiteBlocksDuplicatePackageOrderUntilTerminal(t *testing.T) {
+	s, err := NewSQLiteStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	testPackageOrderExclusion(t, s)
+}
+func TestPostgresBlocksDuplicatePackageOrderUntilTerminal(t *testing.T) {
+	s, err := NewPostgresStore(postgresDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	defer s.db.Exec(`DELETE FROM package_operation_claims WHERE host_id='exclusion-test'; DELETE FROM pending_package_operations WHERE host_id='exclusion-test'; DELETE FROM jobs WHERE host_id='exclusion-test'`)
+	testPackageOrderExclusion(t, s)
+}
+
+type exclusionBackend interface {
+	QueuePendingOrder(context.Context, actionconfirm.PendingOrder) error
+	ClaimPendingOrder(context.Context, string, string, time.Time) (bool, error)
+	InsertJob(context.Context, schema.Job) error
+	PackageOrderStatus(context.Context, string, string, time.Time) (actionconfirm.OrderStatus, error)
+}
+
+func testPackageOrderExclusion(t *testing.T, s exclusionBackend) {
+	t.Helper()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	o := actionconfirm.PendingOrder{RequestID: "exclude-1", HostID: "exclusion-test", Operation: bitacorapb.PackageOperation_REFRESH_PACKAGE_CACHE, CreatedAt: now, ExpiresAt: now.Add(time.Minute)}
+	if err := s.QueuePendingOrder(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	duplicate := o
+	duplicate.RequestID = "exclude-2"
+	if err := s.QueuePendingOrder(ctx, duplicate); !errors.Is(err, actionconfirm.ErrOrderInProgress) {
+		t.Fatalf("duplicate pending order: %v, want ErrOrderInProgress", err)
+	}
+	if ok, err := s.ClaimPendingOrder(ctx, o.HostID, o.RequestID, now); err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	duplicate.CreatedAt = now.Add(2 * time.Minute)
+	duplicate.ExpiresAt = now.Add(3 * time.Minute)
+	if err := s.QueuePendingOrder(ctx, duplicate); !errors.Is(err, actionconfirm.ErrOrderInProgress) {
+		t.Fatalf("duplicate claimed order after expiry: %v, want ErrOrderInProgress", err)
+	}
+	job := schema.Job{ID: o.RequestID, JobName: "refresh-package-cache", HostID: o.HostID, StartedAt: now, FinishedAt: now.Add(time.Second), Status: schema.JobFailed, ExitCode: 1, Trigger: "package-action-rejected", Schema: schema.CurrentSchemaVersion}
+	if err := s.InsertJob(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.QueuePendingOrder(ctx, duplicate); err != nil {
+		t.Fatalf("terminal order blocked new request: %v", err)
+	}
+	if _, err := s.PackageOrderStatus(ctx, o.HostID, "missing-order", now); !errors.Is(err, actionconfirm.ErrOrderNotFound) {
+		t.Fatalf("missing order status: %v, want ErrOrderNotFound", err)
 	}
 }

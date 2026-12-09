@@ -6,13 +6,11 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"log"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -141,33 +139,20 @@ func main() {
 	if cfg.hubURL != "" {
 		client := &transport.Client{BaseURL: cfg.hubURL, Token: cfg.token}
 		var intentMu sync.Mutex
-		processIntent := func(request packageexecutor.Request) {
-			claimCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			err := client.ClaimPackageOrder(claimCtx, request.ID)
-			cancel()
-			if err != nil {
-				if errors.Is(err, transport.ErrPackageClaimRejected) {
-					_ = os.Remove(filepath.Join(packageexecutor.DefaultRequestDir, request.ID+".intent"))
-				}
-				logger.Printf("claiming package operation: %v", err)
-				return
-			}
-			allowed := (request.Operation == packageexecutor.RefreshPackageCache && allowlist.RefreshPackageCache) || (request.Operation == packageexecutor.ApplyPendingPackageUpdates && allowlist.ApplyPendingPackageUpdates)
-			if !allowed || request.ExpiresAtMs <= time.Now().UnixMilli() {
-				now := time.Now().UTC()
-				if err := sink.AppendJob(schema.Job{ID: request.ID, JobName: string(request.Operation), HostID: hostID, StartedAt: now, FinishedAt: now, Status: schema.JobFailed, ExitCode: 1, Trigger: "systemd-path", Schema: schema.CurrentSchemaVersion}); err != nil {
-					logger.Printf("recording rejected package operation: %v", err)
-					return
-				}
-				_ = os.Remove(filepath.Join(packageexecutor.DefaultRequestDir, request.ID+".intent"))
-				return
-			}
-			if err := packageexecutor.PromoteIntent(packageexecutor.DefaultRequestDir, request.ID); err != nil {
-				logger.Printf("queueing package operation: %v", err)
-				return
-			}
-			sink.Job(schema.Job{ID: request.ID, JobName: string(request.Operation), HostID: hostID, StartedAt: time.Now().UTC(), Status: schema.JobRunning, Trigger: "package-order-picked", Schema: schema.CurrentSchemaVersion})
+		intents := packageIntentProcessor{
+			requestDir: packageexecutor.DefaultRequestDir,
+			hostID:     hostID,
+			allowlist:  allowlist,
+			detect:     agentactions.DetectExecutor,
+			claim:      client.ClaimPackageOrder,
+			sink:       sink,
+			mu:         &intentMu,
+			now:        time.Now,
+			logf:       logger.Printf,
 		}
+		// The ingest response handler only stages the intent and wakes the
+		// worker below; claiming (an HTTP call) never runs on the flush path.
+		wakeIntents := make(chan struct{}, 1)
 		client.OnResponse = func(response *bitacorapb.IngestResponse) {
 			order := response.GetPendingPackageOperation()
 			if order == nil || actions.Handle(order) != agentactions.DecisionAccepted {
@@ -178,51 +163,37 @@ func main() {
 				return
 			}
 			intentMu.Lock()
-			defer intentMu.Unlock()
-			if err := packageexecutor.StageIntent(packageexecutor.DefaultRequestDir, request); err != nil {
+			err := packageexecutor.StageIntent(packageexecutor.DefaultRequestDir, request)
+			intentMu.Unlock()
+			if err != nil {
 				logger.Printf("staging package intent: %v", err)
 				return
 			}
-			processIntent(request)
+			select {
+			case wakeIntents <- struct{}{}:
+			default:
+			}
 		}
 		go func() {
 			ticker := time.NewTicker(agentactions.MaxPendingPollInterval)
 			defer ticker.Stop()
-			recoverIntents := func() {
-				intentMu.Lock()
-				defer intentMu.Unlock()
-				entries, err := os.ReadDir(packageexecutor.DefaultRequestDir)
-				if err != nil {
-					return
+			tick := func() {
+				// Expiry only touches claimed orders, which the hub never
+				// offers again and StageIntent refuses, so it needs no lock.
+				if err := expireUnstartedPackageOrders(packageexecutor.DefaultRequestDir, packageexecutor.DefaultResultDir, hostID, time.Now(), sink); err != nil {
+					logger.Printf("expiring unstarted package operations: %v", err)
 				}
-				for _, entry := range entries {
-					if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".claimed") {
-						continue
-					}
-					marker := filepath.Join(packageexecutor.DefaultRequestDir, entry.Name())
-					request, err := packageexecutor.ReadIntent(marker)
-					if err == nil && entry.Name() == request.ID+".claimed" && request.ExpiresAtMs <= time.Now().UnixMilli() {
-						_ = os.Remove(marker)
-					}
-				}
-				for _, entry := range entries {
-					if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".intent") {
-						continue
-					}
-					request, err := packageexecutor.ReadIntent(filepath.Join(packageexecutor.DefaultRequestDir, entry.Name()))
-					if err != nil || request.HostID != hostID || entry.Name() != request.ID+".intent" {
-						continue
-					}
-					processIntent(request)
-				}
+				intents.processStaged(ctx)
 			}
-			recoverIntents()
+			tick()
 			for {
 				select {
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
-					recoverIntents()
+					tick()
+				case <-wakeIntents:
+					intents.processStaged(ctx)
 				}
 			}
 		}()

@@ -82,12 +82,12 @@ func TestCollectorRequestsPackageInventoryOnlyAfterSuccessfulApply(t *testing.T)
 			wantCalls: 0,
 		},
 		{
-			name: "cache refresh does not request inventory collection",
+			name: "successful cache refresh requests inventory collection",
 			results: []packageexecutor.Result{{
 				Request:   packageexecutor.Request{ID: "cache-refresh", HostID: "host-a", Operation: packageexecutor.RefreshPackageCache},
 				StartedAt: time.Unix(100, 0), FinishedAt: time.Unix(101, 0), Status: packageexecutor.StatusSuccess,
 			}},
-			wantCalls: 0,
+			wantCalls: 1,
 		},
 		{
 			name: "two successful applies request one collection",

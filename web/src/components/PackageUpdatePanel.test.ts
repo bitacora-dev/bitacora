@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { JobOutputLine } from "../api";
-import { INVENTORY_STALE_AFTER_SECONDS, inventoryIsStale, linesForJob, packageCapability, packageActionVisibility, packageAttributeValue, phaseAfterSuccessfulCacheRefresh, pickedPhase, splitPackageItems } from "./PackageUpdatePanel";
+import { INVENTORY_STALE_AFTER_SECONDS, inProgressPhase, inventoryIsStale, linesForJob, packageCapability, packageActionVisibility, packageAttributeValue, phaseAfterSuccessfulCacheRefresh, pickedPhase, splitPackageItems } from "./PackageUpdatePanel";
 import { en } from "../i18n/locales/en";
 import { es } from "../i18n/locales/es";
 
 describe("picked order awaiting execution evidence", () => {
+  it("keeps an unknown executor state stalled until activity is confirmed", () => {
+    expect(inProgressPhase("package-order-stalled", "")).toBe("stalled");
+    expect(inProgressPhase("package-order-active", "")).toBe("running");
+  });
   it("reports an uncertain delay without allowing a duplicate order", () => {
     expect(pickedPhase("2026-09-19T10:02:00Z", Date.parse("2026-09-19T10:01:00Z"))).toBe("picked");
     const phase = pickedPhase("2026-09-19T10:02:00Z", Date.parse("2026-09-19T10:03:00Z"));

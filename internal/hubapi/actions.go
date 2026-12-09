@@ -109,6 +109,8 @@ func (s *Server) handleActionConfirmation(w http.ResponseWriter, r *http.Request
 			status, message = http.StatusConflict, "action token already used"
 		case errors.Is(err, actionconfirm.ErrTokenExpired):
 			status, message = http.StatusGone, "action token expired"
+		case errors.Is(err, actionconfirm.ErrOrderInProgress):
+			status, message = http.StatusConflict, "an operation of this kind is already pending or running on this host"
 		}
 		writeJSONError(w, status, message)
 		return
@@ -181,8 +183,14 @@ func (s *Server) handlePackageOrderStatus(w http.ResponseWriter, r *http.Request
 		return
 	}
 	status, err := source.PackageOrderStatus(r.Context(), hostID, requestID)
-	if err != nil {
+	if errors.Is(err, actionconfirm.ErrOrderNotFound) {
 		writeJSONError(w, http.StatusNotFound, "order not found")
+		return
+	}
+	if err != nil {
+		// A storage failure is not "not found": the dashboard would otherwise
+		// conclude the order vanished while it may still run.
+		writeJSONError(w, http.StatusInternalServerError, "order status unavailable")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

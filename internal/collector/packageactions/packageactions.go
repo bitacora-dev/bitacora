@@ -125,6 +125,9 @@ func (c *Collector) Collect(_ context.Context, sink collector.Sink) error {
 		if result.Output != "" {
 			sink.LogLines("package-action", outputLines(result, c.hostID))
 		}
+		if err := os.Remove(filepath.Join(c.RequestDir, result.ID+".claimed")); err != nil && !os.IsNotExist(err) {
+			return err
+		}
 		if err := packageexecutor.Acknowledge(c.RequestDir, result.ID); err != nil {
 			return err
 		}

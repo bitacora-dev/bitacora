@@ -190,6 +190,42 @@ func (s *SQLiteStore) QueuePendingOrder(ctx context.Context, order actionconfirm
 		if err != nil {
 			return err
 		}
+		rows, err := db.QueryContext(ctx, `SELECT p.request_id, c.request_id IS NOT NULL FROM pending_package_operations p LEFT JOIN package_operation_claims c ON c.request_id=p.request_id WHERE p.host_id=? AND p.operation=? AND (p.expires_at>? OR c.request_id IS NOT NULL)`, order.HostID, int32(order.Operation), order.CreatedAt.UnixMilli())
+		if err != nil {
+			return err
+		}
+		type prior struct {
+			id      string
+			claimed bool
+		}
+		var existing []prior
+		for rows.Next() {
+			var p prior
+			if err := rows.Scan(&p.id, &p.claimed); err != nil {
+				rows.Close()
+				return err
+			}
+			existing = append(existing, p)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		jobs, err := s.jobsDatabase()
+		if err != nil {
+			return err
+		}
+		for _, p := range existing {
+			var status string
+			err := jobs.QueryRowContext(ctx, `SELECT status FROM jobs WHERE id=? AND host_id=?`, p.id, order.HostID).Scan(&status)
+			if err != nil && err != sql.ErrNoRows {
+				return err
+			}
+			if err == sql.ErrNoRows || status == "running" {
+				return actionconfirm.ErrOrderInProgress
+			}
+		}
 		_, err = db.ExecContext(ctx, `
 			INSERT INTO pending_package_operations (request_id, host_id, operation, expires_at, created_at)
 			VALUES (?, ?, ?, ?, ?)
@@ -264,6 +300,9 @@ func (s *SQLiteStore) PackageOrderStatus(ctx context.Context, hostID, requestID 
 	var created, expires int64
 	var picked sql.NullInt64
 	err = db.QueryRowContext(ctx, `SELECT p.created_at,p.expires_at,c.claimed_at FROM pending_package_operations p LEFT JOIN package_operation_claims c ON c.request_id=p.request_id WHERE p.host_id=? AND p.request_id=?`, hostID, requestID).Scan(&created, &expires, &picked)
+	if err == sql.ErrNoRows {
+		return actionconfirm.OrderStatus{}, actionconfirm.ErrOrderNotFound
+	}
 	if err != nil {
 		return actionconfirm.OrderStatus{}, err
 	}

@@ -17,6 +17,10 @@ export const INVENTORY_STALE_AFTER_SECONDS = PACKAGE_INVENTORY_INTERVAL_SECONDS 
 
 type Phase = "idle" | "confirming" | "pending" | "expired" | "picked" | "stalled" | "running" | "awaiting_inventory" | "failed" | "refreshed" | "refresh_still_stale" | "complete";
 
+export function inProgressPhase(trigger: string | undefined, expiresAt: string): "picked" | "stalled" | "running" {
+  return trigger === "package-order-stalled" ? "stalled" : trigger === "package-order-picked" ? pickedPhase(expiresAt) : "running";
+}
+
 export function pickedPhase(expiresAt: string, now = Date.now()): "picked" | "stalled" {
   const deadline = Date.parse(expiresAt);
   return Number.isFinite(deadline) && now >= deadline ? "stalled" : "picked";
@@ -187,7 +191,7 @@ export default function PackageUpdatePanel({ hostID, inventory, secondFactorAvai
           finished: result.complete ? job.finished_at : previous.finished,
         }));
         if (!result.complete) {
-          setPhase(job.trigger === "package-order-picked" ? pickedPhase(status.expires_at) : "running");
+          setPhase(inProgressPhase(job.trigger, status.expires_at));
           return;
         }
         if (result.job.status === "success") {

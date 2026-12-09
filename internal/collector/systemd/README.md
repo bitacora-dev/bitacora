@@ -34,6 +34,47 @@ instant that never happened (a timer that never fired), is absent rather than
 empty; `exec_main_status` is only present once the main process has exited. `fragment_path` and `origin` are absent until the unit's properties
 have been read at least once.
 
+## Recognizers: GitHub Actions runners
+
+A recognizer adds meaning to a known family of services (`recognizer.go`).
+The first one recognizes self-hosted GitHub Actions runners installed as
+services, `actions.runner.<scope>.<name>.service`, and adds to their item:
+
+| Attribute           | Value |
+|---------------------|-------|
+| `recognizer`        | `github_actions_runner` |
+| `runner_scope`      | the raw `<owner>-<repo>` (or `<org>`) part of the unit name |
+| `runner_name`       | the runner name (everything after the first dot of the scope) |
+| `runner_activity`   | `busy`, `idle` or `unknown`; absent while the service is not up |
+| `runner_busy_since` | RFC 3339, only while `busy` |
+
+- **Name parsing.** The runner's installer turns every character of
+  `<owner>/<repo>` that is not a letter or a digit into `-`, so the scope
+  has no dot and the first dot is an unambiguous boundary. The scope is
+  never split on `-`: owners and repositories may both contain dashes.
+- **Busy.** The service's own cgroup (`/sys/fs/cgroup<ControlGroup>/cgroup.procs`)
+  holds a process whose `/proc/<pid>/comm` is `Runner.Worker`, the process
+  the listener spawns for the duration of one job. Otherwise it is idle.
+- **Unknown, never guessed.** An empty or malformed `ControlGroup` (relative,
+  `/`, `.`/`..`/empty components, NUL — rejected, never cleaned), an
+  unreadable or malformed `cgroup.procs`, or a cgroup whose processes are all
+  unreadable (procfs mounted with `hidepid`) is reported `unknown`. A PID that
+  vanished between the two reads is skipped. Only the unit's own cgroup is
+  read, not its children (runner services do not delegate), and cgroup v1
+  hierarchies are not supported (they report `unknown`).
+- **Busy since.** The worker's start time from `/proc/<pid>/stat` (starttime,
+  in `USER_HZ` = 100 ticks after `/proc/stat`'s `btime`), or the first cycle
+  the worker was seen when that cannot be read. It is kept while the same
+  worker PID is there (including across an `unknown` cycle) and reset when
+  the worker goes away or the service stops.
+- **Cost.** Only for services that are up and recognized: one `cgroup.procs`
+  read and, while busy, one `comm` read per cycle (the worker seen last cycle
+  is checked first). Reads are bounded (256 KiB, 8192 PIDs, 4 KiB per proc
+  file). Files only: no command is run (ADR-0012).
+
+Which workflow, branch or pull request a runner is executing is not known to
+the host and is out of scope (ADR-0031).
+
 ## Jobs
 
 For every service triggered by a timer, when the collector sees that its

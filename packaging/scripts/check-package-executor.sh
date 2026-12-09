@@ -18,6 +18,8 @@
 #                      upgrade` upgrades nothing but the test packages (CI).
 #                      Without it the upgrade also applies the host's real
 #                      pending updates.
+#   --jit-deb         test an upgrade of the supplied real ca-certificates-java
+#                      deb with an already installed JRE (disposable CI only).
 #   scenario           any of: success failure timeout (default: all three),
 #                      or `prepare` alone: build the test packages, publish the
 #                      conffile upgrade and leave the repository configured, to
@@ -55,6 +57,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --install) install_root=$2; install_binary=$3; shift 3 ;;
     --isolate-sources) isolate=1; shift ;;
+    --jit-deb) jit_deb=$2; shift 2 ;;
     success|failure|timeout|prepare) scenarios+=("$1"); shift ;;
     *) fail "unknown argument $1" ;;
   esac
@@ -171,7 +174,7 @@ wait_result() { # id timeout-seconds — prints the result as the agent reads it
 }
 
 field() { # json-file-content field
-  python3 -I -c 'import json,sys; print(json.loads(sys.argv[1])[sys.argv[2]])' "$1" "$2"
+  printf '%s' "$1" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' "$2"
 }
 
 expect_contains() { # haystack needle what
@@ -275,6 +278,45 @@ scenario_timeout() {
   publish bitacora-check-conffile_2_all.deb
 }
 
+scenario_jit() {
+  step "upgrade ca-certificates-java with a real JRE under the service sandbox"
+  local version result output cert
+  version=$(dpkg-deb -f "$jit_deb" Version)
+  [ "$(dpkg-deb -f "$jit_deb" Package)" = ca-certificates-java ] || fail "not ca-certificates-java"
+  command -v java >/dev/null || fail "a JRE must be installed before the JIT scenario"
+  # Repack the same real package with an older version so apt upgrade exercises
+  # its unmodified maintainer script without depending on an archived release.
+  dpkg-deb -R "$jit_deb" "$WORK/java-old"
+  sed -i "s/^Version: .*/Version: ${version}~bitacora1/" "$WORK/java-old/DEBIAN/control"
+  dpkg-deb --root-owner-group --build "$WORK/java-old" "$WORK/debs/java-old.deb" >/dev/null
+  dpkg --force-downgrade -i "$WORK/debs/java-old.deb" >/dev/null
+  cp "$jit_deb" "$WORK/debs/ca-certificates-java.deb"
+  # Ensure the real postinst has certificate work to perform and thus starts
+  # the JRE, even if the runner's certificate triggers are already up to date.
+  cert=$(find /etc/ssl/certs -maxdepth 1 -name '*.pem' -print -quit)
+  [ -n "$cert" ] || fail "no certificate available for the Java postinst"
+  mkdir -p /var/lib/ca-certificates-java
+  printf '+%s\n' "$cert" >/var/lib/ca-certificates-java/pending
+  mkdir -p "$DROPIN_DIR"
+  printf '[Service]\nEnvironment="JAVA_TOOL_OPTIONS=-XX:+PrintCompilation"\n' >"$DROPIN"
+  systemctl daemon-reload
+  publish bitacora-check-conffile_2_all.deb ca-certificates-java.deb
+  refresh "check_refresh-jit"
+  result=$(run_operation "check_apply-jit" apply-pending-package-updates 1500)
+  output=$(field "$result" output)
+  echo "$output"
+  check_metadata "$result" "check_apply-jit" apply-pending-package-updates success
+  [ "$(dpkg-query -W -f='${Version}' ca-certificates-java)" = "$version" ] || fail "Java package was not upgraded"
+  expect_contains "$output" "Picked up JAVA_TOOL_OPTIONS" "Java postinst execution"
+  # PrintCompilation emits timestamp, compilation ID, flags and method name.
+  # A bare java.lang substring could instead be an exception or a class name.
+  printf '%s\n' "$output" | grep -E '^[[:space:]]*[0-9]+[[:space:]]+[0-9]+.*java[./]lang[./]' >/dev/null || \
+    fail "Java postinst did not report a compiled method"
+  expect_removed_after_ack "check_apply-jit"
+  rm -f "$DROPIN"
+  systemctl daemon-reload
+}
+
 if [ -n "${install_root:-}" ]; then
   install_executor "$install_root" "$install_binary"
 fi
@@ -289,4 +331,7 @@ fi
 for scenario in "${scenarios[@]}"; do
   "scenario_$scenario"
 done
+if [ -n "${jit_deb:-}" ]; then
+  scenario_jit
+fi
 step "all package executor checks passed: ${scenarios[*]}"

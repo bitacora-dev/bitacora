@@ -852,3 +852,37 @@ func TestItemsDigest_IgnoresAttrOrderButNotValues(t *testing.T) {
 		t.Fatal("a value moving between attributes must change the digest")
 	}
 }
+
+func TestCollect_EscapedUnitNamesPassThroughUntouched(t *testing.T) {
+	// systemd escapes "-" in path-derived names as \x2d, and instance and
+	// device units carry "@" and ":". The name is an identifier the hub joins
+	// on, so it must be published byte for byte, never unescaped or cleaned.
+	names := []string{
+		`systemd-fsck@dev-disk-by\x2duuid-0a1b.service`,
+		`getty@tty1.service`,
+		`systemd-backlight@backlight:intel_backlight.service`,
+	}
+	bus := newFakeBus()
+	for i, name := range names {
+		path := "/org/freedesktop/systemd1/unit/escaped_" + string(rune('a'+i))
+		bus.units = append(bus.units, Unit{Name: name, Description: "d", LoadState: "loaded", ActiveState: "active", SubState: "running", Path: path})
+		bus.set(path, ifaceUnit, map[string]any{"FragmentPath": "/usr/lib/systemd/system/x.service"})
+		bus.set(path, ifaceService, map[string]any{"Type": "simple", "Result": "success"})
+	}
+	c := newCollector(t, bus, filepath.Join(t.TempDir(), "cursor.json"), &clock{now: t0})
+	sink := &recordingSink{}
+	collect(t, c, sink)
+
+	services, ok := sink.last(schema.InventorySystemdService)
+	if !ok || len(services.Items) != len(names) {
+		t.Fatalf("service inventory = %+v", services)
+	}
+	if err := services.Validate(); err != nil {
+		t.Fatalf("service inventory invalid: %v", err)
+	}
+	for _, name := range names {
+		if it := item(t, services, name); it.Name != name {
+			t.Errorf("item %q published with name %q", name, it.Name)
+		}
+	}
+}

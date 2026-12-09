@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -38,5 +39,30 @@ func TestUnitProcessesRequiresTheUnifiedHierarchy(t *testing.T) {
 	}
 	if _, err := unitProcesses(selfCgroup, t.TempDir(), 1); err == nil {
 		t.Fatal("unitProcesses on a legacy hierarchy = nil error, want an error")
+	}
+}
+
+func TestUnitProcessesRejectsSharedCgroups(t *testing.T) {
+	for _, tc := range []struct {
+		name, cgroup string
+	}{
+		{"root", "0::/\n"},
+		{"user session", "0::/user.slice/user-1000.slice/session-4.scope\n"},
+		{"container", "0::/system.slice/docker-abc.scope\n"},
+		{"service prefix", "0::/system.slice/not-bitacora-package-executor.service\n"},
+		{"nested scope", "0::/system.slice/bitacora-package-executor.service/other.scope\n"},
+		{"relative path", "0::system.slice/bitacora-package-executor.service\n"},
+		{"unclean path", "0::/system.slice/other/../bitacora-package-executor.service\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			selfCgroup := filepath.Join(root, "self-cgroup")
+			if err := os.WriteFile(selfCgroup, []byte(tc.cgroup), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := unitProcesses(selfCgroup, root, 1); !errors.Is(err, errSharedCgroup) {
+				t.Fatalf("unitProcesses = %v, want shared cgroup error", err)
+			}
+		})
 	}
 }

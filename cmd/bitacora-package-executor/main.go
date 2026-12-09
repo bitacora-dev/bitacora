@@ -45,6 +45,8 @@ const (
 	cgroupRoot     = "/sys/fs/cgroup"
 )
 
+var errSharedCgroup = errors.New("not in the dedicated package executor service cgroup")
+
 func main() {
 	operationTimeout := flag.Duration("operation-timeout", maxOperationTimeout, "maximum duration of one package operation (at most 25m)")
 	flag.Parse()
@@ -156,9 +158,9 @@ func inspectState(ctx context.Context) string {
 }
 
 // execute runs one fixed command in its own process group with stdin on
-// /dev/null. When ctx ends, the whole group (apt-get, dpkg and any
-// maintainer script) gets SIGTERM, then SIGKILL after terminateGrace, so a
-// timed-out upgrade stops at a definite point that dpkg --audit can describe.
+// /dev/null. When ctx ends, the child process group gets SIGTERM, then
+// SIGKILL after terminateGrace. Processes in other groups are stopped only
+// when the helper runs in its dedicated service cgroup.
 func execute(ctx context.Context, path string, args ...string) ([]byte, int, error) {
 	command := exec.CommandContext(ctx, path, args...)
 	command.Env = append(os.Environ(), nonInteractiveEnv...)
@@ -199,7 +201,7 @@ func execute(ctx context.Context, path string, args ...string) ([]byte, int, err
 func stopUnitProcesses() string {
 	pids, err := unitProcesses(selfCgroupFile, cgroupRoot, os.Getpid())
 	if err != nil {
-		return fmt.Sprintf("bitacora-package-executor: could not list the operation's remaining processes: %v\n", err)
+		return fmt.Sprintf("bitacora-package-executor: only the child process group was signaled; cgroup-wide termination skipped, other operation processes may remain: %v\n", err)
 	}
 	if len(pids) == 0 {
 		return ""
@@ -241,6 +243,9 @@ func unitProcesses(selfCgroup, root string, self int) ([]int, error) {
 	}
 	if !found {
 		return nil, errors.New("not on the unified cgroup v2 hierarchy")
+	}
+	if !filepath.IsAbs(group) || filepath.Clean(group) != group || filepath.Base(group) != "bitacora-package-executor.service" {
+		return nil, errSharedCgroup
 	}
 	procs, err := os.ReadFile(filepath.Join(root, filepath.Clean("/"+group), "cgroup.procs"))
 	if err != nil {

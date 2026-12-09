@@ -13,6 +13,9 @@ package main
 //     buffer only grows (BITACORA_LOAD_HUB=down);
 //   - a read-only Docker metadata proxy to /var/run/docker.sock, standing in
 //     for docker-socket-proxy (GET only);
+//   - a journald cursor seeded at the current end of the journal, so the
+//     collector follows new lines from a saved position (see
+//     seedJournaldCursor for why it is not left empty);
 //   - a steady journal producer (systemd-cat) at BITACORA_LOAD_JOURNAL_RATE
 //     lines per second, visible to the agent's user through its per-UID
 //     journal file.
@@ -41,6 +44,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -106,6 +110,9 @@ func TestLoadHarness(t *testing.T) {
 	}
 	hostIDPath := filepath.Join(state, "host_id")
 
+	journaldCursor := filepath.Join(state, "journald.cursor")
+	seedJournaldCursor(t, journaldCursor)
+
 	hubURL, receiver := startLoadHub(t, hubMode, hostIDPath)
 	dockerURL := startDockerProxy(t)
 	stopJournal := startJournalProducer(t, rate)
@@ -117,7 +124,7 @@ func TestLoadHarness(t *testing.T) {
 		"-spool-dir", filepath.Join(state, "spool"),
 		"-blackbox-path", filepath.Join(state, "blackbox.dat"),
 		"-systemd-cursor-file", filepath.Join(state, "systemd-jobs.json"),
-		"-journald-cursor-file", filepath.Join(state, "journald.cursor"),
+		"-journald-cursor-file", journaldCursor,
 		"-docker-socket-proxy-url", dockerURL,
 		"-scheduled-jobs-file", filepath.Join(state, "scheduled-jobs.yaml"),
 		"-job-spool-dir", filepath.Join(state, "jobs"),
@@ -313,6 +320,29 @@ func startDockerProxy(t *testing.T) string {
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(func() { _ = server.Close() })
 	return "http://" + listener.Addr().String()
+}
+
+// seedJournaldCursor writes the cursor of the journal's last entry to path.
+// With no saved cursor the collector opens the journal with SeekTail, and on
+// systemd 255 a SeekTail not followed by Previous makes every later Next
+// return nothing: the collector would read no line at all and the harness
+// would not measure journald. Starting from a saved cursor is what an agent
+// that has read before does.
+func seedJournaldCursor(t *testing.T, path string) {
+	t.Helper()
+	out, err := exec.Command("journalctl", "--quiet", "--lines=1", "--show-cursor").Output()
+	if err != nil {
+		t.Fatalf("reading the journal tail cursor: %v", err)
+	}
+	const marker = "-- cursor: "
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	last := lines[len(lines)-1]
+	if !strings.HasPrefix(last, marker) {
+		t.Fatalf("journalctl printed no cursor: %q", out)
+	}
+	if err := os.WriteFile(path, []byte(strings.TrimPrefix(last, marker)), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // startJournalProducer writes rate lines per second to the journal through

@@ -117,6 +117,7 @@ func TestLoadHarness(t *testing.T) {
 		"-spool-dir", filepath.Join(state, "spool"),
 		"-blackbox-path", filepath.Join(state, "blackbox.dat"),
 		"-systemd-cursor-file", filepath.Join(state, "systemd-jobs.json"),
+		"-journald-cursor-file", filepath.Join(state, "journald.cursor"),
 		"-docker-socket-proxy-url", dockerURL,
 		"-scheduled-jobs-file", filepath.Join(state, "scheduled-jobs.yaml"),
 		"-job-spool-dir", filepath.Join(state, "jobs"),

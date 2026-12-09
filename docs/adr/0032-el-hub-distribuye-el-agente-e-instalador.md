@@ -52,11 +52,12 @@ ejecuta nunca**: lo lee y lo sirve.
 El hub expone tres rutas de solo lectura, sin autenticación:
 
 - `GET /v1/agent/install.sh` — el instalador;
-- `GET /v1/agent/linux-amd64` — el binario;
-- `GET /v1/agent/linux-amd64.sha256` — su huella.
+- `GET /v1/agent/linux-amd64.tar.gz` — el paquete: el agente, los helpers y
+  sus unidades (véase «Los helpers viajan en el mismo paquete»);
+- `GET /v1/agent/linux-amd64.tar.gz.sha256` — su huella.
 
-No llevan autenticación porque no entregan ningún secreto: el binario es
-código AGPL público y el instalador no contiene credenciales. Si el hub se
+No llevan autenticación porque no entregan ningún secreto: los binarios son
+código público y el instalador no contiene credenciales. Si el hub se
 ejecuta sin el artefacto (una compilación local, un despliegue que no parte de
 la imagen), las tres rutas responden 404 y el panel lo dice en vez de mostrar
 una orden que no va a funcionar.
@@ -64,6 +65,53 @@ una orden que no va a funcionar.
 Agente y hub quedan así en la misma versión por construcción. No hay
 actualización automática: el agente no se sustituye a sí mismo (ADR-0012).
 Actualizarlo es volver a ejecutar el instalador.
+
+### Los helpers viajan en el mismo paquete
+
+Un agente sin sus helpers no ve discos, VPN ni actualizaciones pendientes, y
+el 2026-12-07 hubo que montar a mano un paquete con agente, helpers y unidades
+para una máquina real. El hub sirve ese paquete, no un binario suelto.
+
+El paquete contiene, construido desde el mismo commit que el hub:
+
+- `bitacora-agent` (con journald, ADR-0020) y `bitacora-run`;
+- los helpers `bitacora-smart`, `bitacora-vpn`, `bitacora-dnf` y
+  `bitacora-package-executor`, que son Go puro y se compilan sin CGO;
+- las unidades de `packaging/systemd/` y `provision-user.sh`, **sin
+  modificar**: son los mismos ficheros que CI prueba con
+  `check-helper-units.sh` y `check-package-executor.sh`;
+- un `SHA256SUMS` de cada fichero y el commit de origen.
+
+El instalador copia todos los binarios y todas las unidades, porque un
+fichero instalado y sin habilitar no hace nada. Lo que **habilita** depende
+de cada helper:
+
+| Helper | Qué hace | Lo habilita el instalador |
+|---|---|---|
+| `bitacora-smart` | Lee SMART de los discos (ADR-0005) | Sí, siempre. Sin `smartctl` lo avisa y el helper informa del error. |
+| `bitacora-dnf` | Consulta actualizaciones en hosts dnf (ADR-0017) | Solo si la máquina tiene `dnf`. |
+| `bitacora-vpn` | Lee el estado de WireGuard (ADR-0016) | Solo si se pide (`--with-vpn`). No aísla la red y lleva `CAP_NET_ADMIN`: es más privilegio del que una máquina sin VPN debe conceder. |
+| `bitacora-package-executor` | Ejecuta `apt` a petición confirmada (ADR-0022) | **Nunca.** |
+
+El ejecutor de paquetes es el único helper que cambia la máquina, y ADR-0022
+lo quiere deshabilitado por defecto y habilitado por el operador en cada
+host. El instalador deja su binario y sus unidades en disco y no activa
+`bitacora-package-executor.path`, no crea `/etc/bitacora/actions.json` ni lo
+lee. Habilitarlo sigue siendo el procedimiento manual de
+`packaging/README.md`. Este ADR no abre ningún camino para que el panel o una
+opción del instalador lo enciendan.
+
+Al actualizar una instalación existente, el instalador:
+
+- sustituye binarios y unidades, y conserva el estado de habilitación que
+  encuentre: no enciende un helper que el operador apagó ni apaga uno que
+  encendió;
+- no toca los *drop-ins* locales (`*.service.d/`) ni `actions.json`;
+- no actúa si `bitacora-package-executor.service` está en marcha, y si hay
+  peticiones de paquetes preparadas y sin ejecutar las aparta junto a la
+  copia de seguridad en vez de dejarlas correr con el ejecutor nuevo;
+- guarda copia fechada de todo lo que sustituye y escribe junto a ella un
+  guion que lo restaura.
 
 ### Una sola línea, con un código de un solo uso
 
@@ -88,22 +136,24 @@ del hub por HTTPS y le pasa un **código de alta** de ADR-0027, no el token:
    para el servicio, guarda copia fechada de `host_id`, token y `agent.env`, y
    **aparta la cola de salida**, porque sus lotes pertenecen al `host_id`
    anterior y el hub nuevo los rechazará siempre.
-3. Descarga el binario, verifica su huella y repite la comprobación de
-   ADR-0020.
+3. Descarga el paquete, verifica su huella y la de cada fichero que contiene,
+   y repite la comprobación de ADR-0020 sobre el agente.
 4. Crea usuario, grupo y directorios con **el mismo
-   `provision-user.sh` del repositorio**, y la unidad y el fichero de entorno
-   de `packaging/systemd/`. El instalador que sirve el hub se compone de esos
-   ficheros en tiempo de construcción; no es una copia reescrita.
+   `provision-user.sh` del repositorio**, e instala los binarios, las
+   unidades y el fichero de entorno de `packaging/systemd/`. Esos ficheros
+   llegan en el paquete tal cual están en el repositorio; el instalador no
+   lleva una copia reescrita.
 5. Escribe `agent.env` con la URL del hub y canjea el código con
    `bitacora-agent enroll`.
 6. Deja el token como `root:bitacora 0640` y `/etc/bitacora` como `0750`, que
    es lo que ADR-0020 fija y lo que el agente sin privilegios necesita para
    leerlo.
 7. Habilita y arranca `bitacora-agent.service`, que corre como `bitacora`
-   (ADR-0005), y termina diciendo si el servicio quedó activo.
+   (ADR-0005), y los helpers que correspondan según la tabla anterior.
+   Termina diciendo qué quedó activo y qué no.
 
 Volver a ejecutarlo sobre una instalación sana del mismo hub, sin código, es
-inocuo: actualiza binario y unidad y no toca identidad ni token.
+inocuo: actualiza binarios y unidades y no toca identidad ni token.
 
 ### Permisos del token: manda ADR-0020
 
@@ -141,6 +191,16 @@ paquetes `.deb`/`.rpm` que ADR-0020 prevé.
 - **Distribuir el agente como contenedor.** Se descarta: el agente lee
   journald, sensores y el spool de los helpers del host; ADR-0005 lo define
   como unidad de systemd con un usuario propio.
+- **Servir solo el agente y dejar los helpers a la documentación.** Se
+  descarta: es lo que había, y obligó a montar el paquete a mano. Un panel
+  que da de alta un servidor sin discos ni actualizaciones parece roto.
+- **Que el instalador habilite también el ejecutor de paquetes.** Se
+  descarta: convertiría en opción por defecto lo único del producto que
+  modifica la máquina, contra ADR-0022.
+- **Una ruta por binario en vez de un paquete.** Se descarta: multiplica las
+  rutas sin autenticar y permite instalar piezas de versiones distintas. Un
+  único fichero con una única huella es lo que ya se ha instalado dos veces
+  en una máquina real.
 - **Pedir el código de alta por teclado en vez de llevarlo en la orden.** Se
   descarta: obliga a un segundo pegado, y el pegado en un campo oculto ya
   produjo un token triplicado. El riesgo de un código caducado en el historial
@@ -167,6 +227,13 @@ paquetes `.deb`/`.rpm` que ADR-0020 prevé.
   corrupta, no de un hub malicioso. Se acota a los momentos de instalación y
   actualización, que lanza una persona, y a que la huella pueda contrastarse
   con la que CI publica para ese commit; no se elimina.
+- Con los helpers, ese código incluye binarios que systemd ejecuta como root
+  de forma periódica, no solo un agente sin privilegios. El alcance de un
+  hub comprometido en el momento de instalar es mayor que si sirviera solo
+  el agente.
+- El binario del ejecutor de paquetes queda en disco en todas las máquinas,
+  aunque esté deshabilitado. Quien ya es root puede activarlo; no concede
+  nada a quien no lo es.
 - La orden es un `curl … | sh`. Es el patrón habitual y es también ejecutar
   como root algo que no se ha leído.
 - La imagen del hub crece en el tamaño del agente y su construcción gana una
@@ -185,7 +252,7 @@ paquetes `.deb`/`.rpm` que ADR-0020 prevé.
   declara el mínimo resultante; el instalador lo comprueba en el paso 1.
 - El instalador envuelve todo su cuerpo en una función que se invoca en la
   última línea, para que una descarga truncada no ejecute la mitad.
-- Sirve el binario con `Content-Length` y presupuesto por IP, como
+- Sirve el paquete con `Content-Length` y presupuesto por IP, como
   `POST /v1/enroll`.
 - El instalador y el panel enlazan el código fuente del commit que sirve el
   hub.
@@ -198,3 +265,12 @@ paquetes `.deb`/`.rpm` que ADR-0020 prevé.
   `os/exec`. El instalador es un guion de shell que ejecuta el operador.
 - La validación se hace en una máquina real limpia (Ubuntu 24.04, amd64) y en
   una que ya tenga un agente de otro hub.
+- El paquete y el instalador parten del que se usó a mano en iCloudServer el
+  2026-12-07 y el 2026-12-09 (comprobaciones previas, copia con guion de
+  restauración, peticiones de paquetes apartadas). Las diferencias son las
+  de este ADR: el alta por código y que el ejecutor de paquetes no se
+  habilita.
+- Una prueba comprueba que, tras instalar en una máquina limpia,
+  `bitacora-package-executor.path` está deshabilitado y `actions.json` no
+  existe.
+- Desinstalar queda fuera de este ADR.

@@ -243,6 +243,22 @@ Lado hub (`internal/schedule`, `internal/hubapi`):
 - **`services[]` en `GET /v1/summary`:** `unit`, `description`,
   `active_state`, `sub_state`, `active_since` (si está activo), `last_result`
   (solo si `failed`), `origin`, `visible` y `stale`.
+- **`runners[]` en `GET /v1/summary`:** un ejecutor de GitHub Actions por
+  cada servicio que el agente reconoce como tal (atributo `recognizer:
+  github_actions_runner` en el inventario de servicios, sin migración: el
+  inventario se guarda como JSON en SQLite y PostgreSQL). Campos: `unit`,
+  `name`, `scope` (la parte `<propietario>-<repo>` del nombre tal cual, sin
+  partir por guiones, porque ambos pueden contenerlos), `service_state`,
+  `sub_state`, `status` (`busy`, `idle`, `unknown` o `down`), `busy_since`
+  (solo en `busy`), `active_since`, `origin`, `visible` y `stale`. Siguen las
+  mismas reglas de visibilidad y caducidad que `services[]`. Un ejecutor cuyo
+  servicio no está activo sale como `down`, no se omite. `unknown` significa
+  que el agente no pudo leer el grupo de control o `/proc` (o que
+  `ControlGroup` no era una ruta válida, que se rechaza en vez de limpiarse);
+  nunca se supone libre. `busy_since` es el inicio del proceso
+  `Runner.Worker` según `/proc/<pid>/stat` o, si no se puede leer, el primer
+  ciclo en que se vio; se reinicia cuando el proceso desaparece. Solo se lee
+  el grupo de control propio de la unidad (cgroup v2), sin ejecutar nada.
 - **Visibilidad.** Por defecto se ven las unidades de origen `operator`.
   `GET /v1/summary?all_units=true` devuelve también las ocultas, cada una con
   `visible` y `origin`, para la pantalla de ajustes.

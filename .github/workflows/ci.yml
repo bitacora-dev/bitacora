@@ -139,14 +139,19 @@ jobs:
       - name: Build the package executor
         run: CGO_ENABLED=0 go build -o dist/bitacora-package-executor ./cmd/bitacora-package-executor
 
-      - name: Install the test repository tooling
-        run: sudo apt-get update && sudo apt-get install -y apt-utils
+      - name: Install the test repository tooling and Java runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y apt-utils openjdk-17-jre-headless ca-certificates-java
+          apt-get download ca-certificates-java
+          mv ca-certificates-java_*.deb ca-certificates-java-test.deb
 
       - name: Run the executor through its real systemd units
         run: >-
           sudo packaging/scripts/check-package-executor.sh
           --install "$PWD" "$PWD/dist/bitacora-package-executor"
           --isolate-sources
+          --jit-deb "$PWD/ca-certificates-java-test.deb"
 
       - name: Executor journal
         if: always()

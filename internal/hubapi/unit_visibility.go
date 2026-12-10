@@ -27,12 +27,12 @@ type unitVisibilityStore interface {
 // unit present in the host's current systemd inventory is accepted, so an
 // operator cannot create rows for arbitrary names.
 func (s *Server) handleUnitVisibility(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPut && r.Method != http.MethodDelete {
+	if r.Method != http.MethodGet && r.Method != http.MethodPut && r.Method != http.MethodDelete {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	host, unit := r.URL.Query().Get("host_id"), r.URL.Query().Get("unit")
-	if host == "" || unit == "" || len(unit) > maxVisibilityUnitLength || (!strings.HasSuffix(unit, ".timer") && !strings.HasSuffix(unit, ".service")) {
+	if host == "" || (r.Method != http.MethodGet && (unit == "" || len(unit) > maxVisibilityUnitLength || (!strings.HasSuffix(unit, ".timer") && !strings.HasSuffix(unit, ".service")))) {
 		http.Error(w, "host_id and a timer or service unit are required", http.StatusBadRequest)
 		return
 	}
@@ -42,6 +42,16 @@ func (s *Server) handleUnitVisibility(w http.ResponseWriter, r *http.Request) {
 	store, ok := s.Inventories.(unitVisibilityStore)
 	if !ok {
 		http.Error(w, "unit visibility is not configured", http.StatusServiceUnavailable)
+		return
+	}
+	if r.Method == http.MethodGet {
+		overrides, err := store.UnitVisibility(r.Context(), host)
+		if err != nil {
+			http.Error(w, "reading visibility", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(overrides)
 		return
 	}
 	known, err := s.systemdUnitKnown(r, host, unit)

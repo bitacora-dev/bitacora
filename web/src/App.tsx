@@ -8,6 +8,8 @@ import EventsList, { FoldedEventsList } from "./components/EventsList";
 import LogsList from "./components/LogsList";
 import AddServerPanel from "./components/AddServerPanel";
 import ScheduledJobsPanel from "./components/ScheduledJobsPanel";
+import { RunnersPanel, ServicesPanel } from "./components/SystemdPanels";
+import UnitVisibilityPanel from "./components/UnitVisibilityPanel";
 import DiskArrayPanel from "./components/DiskArrayPanel";
 import PackageUpdatePanel from "./components/PackageUpdatePanel";
 import NarrowCollapse from "./components/NarrowCollapse";
@@ -637,6 +639,9 @@ export default function App() {
             </section>
 
             <section className="overview-column" aria-label={t.columnServicesLabel}>
+              <RunnersPanel runners={summary.runners} />
+              <ServicesPanel services={summary.services} />
+              <UnitVisibilityPanel key={hostID} hostID={hostID} />
               <ContainerPanel containers={summary.containers ?? []} formatBytes={bytes} state={containerState} />
               {/* "What is this host running" is the services column's
                   question, and a VM is the heavier half of the answer, so
@@ -650,7 +655,7 @@ export default function App() {
             </section>
 
             <section className="overview-column" aria-label={t.columnOperationsLabel}>
-              <ScheduledJobsPanel evaluations={summary.scheduled_jobs} now={Date.parse(summary.generated_at) || undefined} />
+              <ScheduledJobsPanel evaluations={summary.scheduled_jobs} />
               <article className="control-panel events-panel">
                 <div className="panel-title-row">
                   <h2>{t.jobsHeading}</h2>

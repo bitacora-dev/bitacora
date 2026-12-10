@@ -117,3 +117,38 @@ func TestUnitVisibilityRequiresHostOperateScope(t *testing.T) {
 		t.Fatalf("status %d", rec.Code)
 	}
 }
+
+func TestUnitVisibilityReadsOverridesWithHostScope(t *testing.T) {
+	db, err := storage.NewSQLiteStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	seedSystemdTimer(t, db)
+	if err := db.SetUnitVisibility(t.Context(), "host-a", "backup.timer", true); err != nil {
+		t.Fatal(err)
+	}
+	srv, _, _, token := newEnrollmentServer(t)
+	srv.Inventories = db
+	request := func(bearer string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/v1/unit-visibility?host_id=host-a", nil)
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := request(""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated: %d", rec.Code)
+	}
+	rec := request(token)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"backup.timer":true`) {
+		t.Fatalf("read: %d %s", rec.Code, rec.Body)
+	}
+	srv.Humans = fakeHumanIdentity{identity: localOperator}
+	srv.HostScopes = assignedScopes{localOperator.Subject: {Hosts: map[string]hubauth.HostCapabilities{"host-a": {View: true}}}}
+	if rec := request(""); rec.Code != http.StatusNotFound {
+		t.Fatalf("outside mutation scope: %d", rec.Code)
+	}
+}

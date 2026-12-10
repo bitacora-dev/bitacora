@@ -124,6 +124,13 @@ describe("ScheduledJobsPanel", () => {
     expect(html).toContain("falló la última");
   });
 
+  it("marks stale discovered jobs and includes next run while running", () => {
+    const html = render([evaluation({source: "systemd", state: "running", schedule: "daily", stale: true, running_since: "2026-12-01T11:50:00Z"})]);
+    expect(html).toContain("desactualizado");
+    expect(html).toMatch(/(?:11|12):50/);
+    expect(html).toContain("esperada dentro de 14 horas");
+  });
+
   it("keeps the cadence in a column the phone layout can hide", () => {
     expect(render([evaluation({})])).toContain("schedule-col-cadence");
   });

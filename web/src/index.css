@@ -3059,7 +3059,17 @@ body {
 .schedule-row--overdue td { background: color-mix(in srgb, var(--red) 8%, transparent); }
 
 @media (width <= 760px) {
-  .schedule-col-cadence { display: none; }
+  .schedule-table, .schedule-table tbody, .schedule-table tr, .schedule-table th, .schedule-table td { display: block; }
+  .schedule-table thead { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+  .schedule-table tbody tr + tr { border-top: 1px solid var(--line-soft); }
+  .schedule-table tbody tr + tr th, .schedule-table tbody tr + tr td { border-top: 0; }
+  .schedule-table th, .schedule-table td { padding: 0.25rem 0.5rem; }
+  .schedule-table tbody th { padding-top: 0.65rem; }
+  .schedule-table tbody td:last-child { padding-bottom: 0.65rem; }
+  .schedule-table td { display: grid; grid-template-columns: minmax(7rem, 38%) minmax(0, 1fr); gap: 0.5rem; overflow-wrap: normal; }
+  .schedule-table td::before { content: attr(data-label); color: var(--label); font-size: 0.6875rem; }
+  .schedule-table td > * { min-width: 0; overflow-wrap: anywhere; }
+  .schedule-table td .schedule-last-age { grid-column: 2; }
 }
 
 .job-row-name {
@@ -3429,3 +3439,12 @@ body {
 .fleet-card-title > strong { min-width: 0; flex: 1; }
 .fleet-card-title > span { flex-shrink: 0; }
 .fleet-readings > span:nth-child(4) { grid-column: span 2; }
+
+.systemd-list { list-style: none; margin: 0; padding: 0; }
+.systemd-list li { display: flex; flex-wrap: wrap; gap: 0.3rem 0.7rem; align-items: baseline; padding: 0.5rem; border-top: 1px solid var(--line-soft); color: var(--muted); font-size: 0.78rem; overflow-wrap: anywhere; }
+.systemd-list strong { color: var(--text); min-width: 0; }
+.systemd-list span { min-width: 0; }
+
+.systemd-panel summary { cursor: pointer; min-height: 44px; padding: 0.75rem 0; font-weight: 650; }
+.systemd-panel .link-button { min-width: 44px; min-height: 44px; }
+.systemd-panel p { color: var(--muted); font-size: 0.78rem; }

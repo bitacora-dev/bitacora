@@ -194,6 +194,7 @@ export interface Summary {
   // Discovered systemd services visible by default (ADR-0031). Not rendered
   // yet; typed so the contract is explicit.
   services?: ServiceSummary[];
+  runners?: RunnerSummary[];
 }
 
 export type ScheduledJobState = "on_time" | "overdue" | "never_run" | "undeclared" | "running" | "timer_inactive";
@@ -243,6 +244,12 @@ export interface ServiceSummary {
   origin: string;
   visible: boolean;
   stale: boolean;
+}
+
+export interface RunnerSummary {
+  unit: string; id: string; name: string; scope: string; service_state: string; sub_state: string;
+  status: "busy" | "idle" | "down" | "unknown"; busy_since?: string; active_since?: string;
+  origin: string; visible: boolean; stale: boolean;
 }
 
 export interface Job {
@@ -422,6 +429,23 @@ export async function fetchInventory(hostID: string, kind: string): Promise<Inve
     throw new Error(`GET ${url} -> ${res.status}: ${body}`);
   }
   return res.json();
+}
+
+export async function fetchUnitVisibility(hostID: string): Promise<Record<string, boolean>> {
+  const token = getDeviceToken();
+  const response = await fetch(`/v1/unit-visibility?${new URLSearchParams({host_id: hostID})}`, {headers: token ? {Authorization: `Bearer ${token}`} : undefined});
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+}
+
+export async function setUnitVisibility(hostID: string, unit: string, visible: boolean | null): Promise<void> {
+  const token = getDeviceToken();
+  const response = await fetch(`/v1/unit-visibility?${new URLSearchParams({host_id: hostID, unit})}`, {
+    method: visible === null ? "DELETE" : "PUT",
+    headers: {...(token ? {Authorization: `Bearer ${token}`} : {}), ...(visible === null ? {} : {"Content-Type": "application/json"})},
+    ...(visible === null ? {} : {body: JSON.stringify({visible})}),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
 }
 
 async function actionRequest<T>(path: string, body?: Record<string, string>): Promise<T> {

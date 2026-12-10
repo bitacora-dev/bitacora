@@ -186,3 +186,50 @@ jobs:
       - name: Helper journal
         if: always()
         run: sudo journalctl -u bitacora-smart.service -u bitacora-vpn.service -u bitacora-dnf.service --no-pager | tail -100
+
+  agent-install-systemd:
+    # ADR-0032: the hub image carries the agent kit and the installer, and
+    # the installer must leave a working, unprivileged agent on a fresh
+    # machine. Unit tests cannot show that: it needs the real image, a real
+    # systemd and real ownership on disk. GitHub's Ubuntu runners boot systemd
+    # and run Docker, so this job builds the image, runs the hub from it, and
+    # runs the installer here the way the panel's one-line command does. Every
+    # assertion is in check-agent-install.sh and fails the job.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the hub image with the agent kit
+        run: docker build --build-arg SOURCE_COMMIT=${{ github.sha }} -t bitacora-hub:ci .
+
+      - name: Extract the agent kit checksum from the image
+        # ADR-0032: a value for this commit that does not come from a hub, to
+        # compare the hub's /v1/agent/linux-amd64.tar.gz.sha256 against. The
+        # kit build is reproducible (sorted members, fixed mtimes and owners,
+        # gzip -n, -trimpath), so the same commit yields the same checksum.
+        run: |
+          mkdir -p dist
+          id=$(docker create bitacora-hub:ci)
+          docker cp "$id:/usr/share/bitacora/agent-kit/linux-amd64.tar.gz" dist/
+          docker cp "$id:/usr/share/bitacora/agent-kit/linux-amd64.tar.gz.sha256" dist/
+          docker rm "$id"
+          (cd dist && sha256sum --check linux-amd64.tar.gz.sha256)
+          echo "${{ github.sha }}" >dist/COMMIT
+          cat dist/linux-amd64.tar.gz.sha256
+
+      - name: Publish the agent kit checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-kit-linux-amd64-sha256
+          path: |
+            dist/linux-amd64.tar.gz.sha256
+            dist/COMMIT
+          if-no-files-found: error
+
+      - name: Install the agent from the hub image and check it
+        run: sudo packaging/scripts/check-agent-install.sh bitacora-hub:ci "${{ github.sha }}"
+
+      - name: Agent journal
+        if: always()
+        run: sudo journalctl -u bitacora-agent.service --no-pager | tail -100

@@ -1,0 +1,278 @@
+#!/usr/bin/env bash
+# End-to-end check of ADR-0032: a hub started from the real image serves the
+# agent kit and the installer, and the installer, run the way the panel's
+# one-line command runs it, leaves a working, unprivileged agent behind.
+#
+# It starts the hub image under Docker, completes the ADR-0025 first-run setup
+# through the HTTP API, pairs a device to mint enrollment codes, and then
+# drives the installer on this machine:
+#
+#   1. a kit with one byte flipped, and a kit with a modified member under a
+#      correct outer checksum, are refused before anything is installed;
+#   2. a fresh install with a code: the agent runs as bitacora and reports to
+#      the hub, token and directories carry the ADR-0020 modes, smart is
+#      enabled, vpn, dnf and the package executor are not, and actions.json
+#      does not exist;
+#   3. a second run without a code changes neither identity nor token;
+#   4. a run with a fresh code and no --replace exits non-zero and changes
+#      nothing;
+#   5. with the kit files removed, the three routes answer 404.
+#
+# Every assertion prints a PASS line; the first one that does not hold stops
+# the script with exit 1.
+#
+# It installs the agent, its helpers and units, creates the bitacora user and
+# writes /etc/bitacora and /var/lib/bitacora. Run it only on a disposable host
+# with Docker and a running systemd: a VM or a CI runner.
+#
+# Usage (as root):
+#   check-agent-install.sh <hub-image> <commit>
+set -euo pipefail
+
+IMAGE=${1:?usage: $0 <hub-image> <commit>}
+COMMIT=${2:?usage: $0 <hub-image> <commit>}
+HUB=http://127.0.0.1:18081
+CONTAINER=bitacora-agent-install-check-hub
+KIT_DIR=/usr/share/bitacora/agent-kit
+TEST_HTTP=--allow-insecure-http-on-loopback-for-testing
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+pass() { echo "PASS: $*"; }
+step() { echo; echo "=== $* ==="; }
+assert_eq() { # description got want
+  [ "$2" = "$3" ] || fail "$1: got '$2', want '$3'"
+  pass "$1 ($2)"
+}
+
+[ "$(id -u)" -eq 0 ] || fail "must run as root"
+[ -d /run/systemd/system ] || fail "systemd is not PID 1 here"
+for tool in docker curl python3 stat sha256sum systemctl tar gzip; do
+  command -v "$tool" >/dev/null || fail "$tool is required"
+done
+# A disposable host, really: an existing installation would be clobbered.
+if [ -e /etc/bitacora ] || [ -e /var/lib/bitacora ] || id bitacora >/dev/null 2>&1; then
+  fail "this host already has Bitácora state; run this check on a clean, disposable host"
+fi
+
+work=$(mktemp -d)
+cleanup() {
+  docker logs "$CONTAINER" >"$work/hub.log" 2>&1 || true
+  echo "--- hub log (last 40 lines) ---"
+  tail -n 40 "$work/hub.log" | grep -v 'install token' || true
+  docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+json() { # python expression over `d`, reading JSON on stdin
+  python3 -c "import json, sys; d = json.load(sys.stdin); print($1)"
+}
+
+step "start the hub from $IMAGE"
+docker run -d --name "$CONTAINER" -p 127.0.0.1:18081:8081 "$IMAGE" >/dev/null
+for _ in $(seq 1 60); do
+  curl -fsS "$HUB/v1/auth/session" >/dev/null 2>&1 && break
+  sleep 1
+done
+curl -fsS "$HUB/v1/auth/session" >/dev/null || fail "the hub did not come up"
+pass "hub is listening on $HUB"
+
+step "the image carries the kit, and the hub serves it"
+for f in install.sh linux-amd64.tar.gz linux-amd64.tar.gz.sha256; do
+  docker exec "$CONTAINER" test -f "$KIT_DIR/$f" || fail "the image has no $KIT_DIR/$f"
+  pass "image contains $KIT_DIR/$f"
+done
+for route in install.sh linux-amd64.tar.gz linux-amd64.tar.gz.sha256; do
+  headers=$(curl -fsS -o /dev/null -D - "$HUB/v1/agent/$route") || fail "GET /v1/agent/$route failed"
+  grep -qi '^content-length: [0-9]' <<<"$headers" || fail "GET /v1/agent/$route has no Content-Length"
+  pass "GET /v1/agent/$route answers 200 with Content-Length, without credentials"
+done
+served=$(curl -fsS "$HUB/v1/agent/linux-amd64.tar.gz" | sha256sum | awk '{print $1}')
+assert_eq "served archive matches the served checksum" "$served" "$(curl -fsS "$HUB/v1/agent/linux-amd64.tar.gz.sha256" | awk '{print $1}')"
+assert_eq "kit COMMIT is the commit under test" \
+  "$(curl -fsS "$HUB/v1/agent/linux-amd64.tar.gz" | tar -xzOf - COMMIT)" "$COMMIT"
+
+step "complete first-run setup and pair a device through the API"
+install_token=$(docker logs "$CONTAINER" 2>&1 | grep -A1 'one-time install token' | tail -n 1 | awk '{print $2}')
+[ -n "$install_token" ] || fail "no install token in the hub log"
+password=$(head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')
+begin=$(curl -fsS -H 'Content-Type: application/json' \
+  -d "{\"token\":\"$install_token\",\"username\":\"ci\",\"password\":\"$password\"}" "$HUB/auth/setup/begin")
+enrollment_id=$(json 'd["enrollment_id"]' <<<"$begin")
+totp=$(json 'd["totp_secret"]' <<<"$begin" | python3 -c '
+import base64, hashlib, hmac, struct, sys, time
+secret = sys.stdin.read().strip()
+key = base64.b32decode(secret + "=" * (-len(secret) % 8), casefold=True)
+digest = hmac.new(key, struct.pack(">Q", int(time.time()) // 30), hashlib.sha1).digest()
+offset = digest[-1] & 15
+print("%06d" % ((struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF) % 1000000))')
+curl -fsS -o /dev/null -H 'Content-Type: application/json' \
+  -d "{\"token\":\"$install_token\",\"enrollment_id\":\"$enrollment_id\",\"totp\":\"$totp\"}" "$HUB/auth/setup/complete" ||
+  fail "setup could not be completed"
+pair_code=$(curl -fsS -X POST "$HUB/v1/devices/pair" | json 'd["code"]')
+device_token=$(curl -fsS -H 'Content-Type: application/json' -d "{\"code\":\"$pair_code\"}" "$HUB/v1/devices/claim" | json 'd["token"]')
+[ -n "$device_token" ] || fail "no device token"
+pass "hub configured and a device paired"
+
+new_code() {
+  local response
+  response=$(curl -fsS -H "Authorization: Bearer $device_token" -H 'Content-Type: application/json' \
+    -d '{"name":"ci-install-check"}' "$HUB/v1/enrollments") || fail "POST /v1/enrollments failed"
+  [ "$(json 'd["agent_kit_available"]' <<<"$response")" = True ] ||
+    fail "POST /v1/enrollments reports agent_kit_available=false on a hub that serves the kit"
+  json 'd["code"]' <<<"$response"
+}
+
+# The panel's one-line command, with the loopback test override: the hub here
+# speaks plain HTTP on 127.0.0.1.
+run_installer() { # extra installer arguments...
+  curl -fsSL "$HUB/v1/agent/install.sh" | bash -s -- --hub "$HUB" "$TEST_HTTP" "$@"
+}
+
+assert_nothing_installed() { # what
+  for path in /usr/bin/bitacora-agent /usr/bin/bitacora-run /usr/libexec/bitacora /etc/bitacora \
+    /var/lib/bitacora /etc/systemd/system/bitacora-agent.service; do
+    [ ! -e "$path" ] || fail "$1: $path exists"
+  done
+  ! id bitacora >/dev/null 2>&1 || fail "$1: the bitacora user was created"
+  pass "$1: nothing was installed (no binaries, units, user, /etc/bitacora or /var/lib/bitacora)"
+}
+
+docker exec "$CONTAINER" cp "$KIT_DIR/linux-amd64.tar.gz" /tmp/original.tar.gz
+docker exec "$CONTAINER" cp "$KIT_DIR/linux-amd64.tar.gz.sha256" /tmp/original.tar.gz.sha256
+restore_kit() {
+  docker exec "$CONTAINER" cp /tmp/original.tar.gz "$KIT_DIR/linux-amd64.tar.gz"
+  docker exec "$CONTAINER" cp /tmp/original.tar.gz.sha256 "$KIT_DIR/linux-amd64.tar.gz.sha256"
+}
+
+step "a kit with one byte flipped is refused before anything is installed"
+curl -fsS -o "$work/kit.tar.gz" "$HUB/v1/agent/linux-amd64.tar.gz"
+python3 - "$work/kit.tar.gz" "$work/flipped.tar.gz" <<'PY'
+import sys
+data = bytearray(open(sys.argv[1], "rb").read())
+data[len(data) // 2] ^= 0x01
+open(sys.argv[2], "wb").write(data)
+PY
+docker cp "$work/flipped.tar.gz" "$CONTAINER:$KIT_DIR/linux-amd64.tar.gz"
+code=$(new_code)
+if run_installer --code "$code" >"$work/flipped.log" 2>&1; then
+  cat "$work/flipped.log"
+  fail "the installer accepted an archive with a flipped byte"
+fi
+grep -q 'does not match its checksum' "$work/flipped.log" || { cat "$work/flipped.log"; fail "the refusal is not the checksum check"; }
+pass "flipped archive refused by the archive checksum"
+assert_nothing_installed "after the flipped archive"
+
+step "a kit with a modified member under a correct checksum is refused"
+mkdir "$work/member"
+tar -xzf "$work/kit.tar.gz" -C "$work/member"
+printf 'x' >>"$work/member/bin/bitacora-run"
+(cd "$work/member" && tar --owner=0 --group=0 -czf "$work/member.tar.gz" COMMIT SHA256SUMS bin scripts systemd)
+(cd "$work" && sha256sum member.tar.gz | sed 's/member.tar.gz/linux-amd64.tar.gz/' >member.tar.gz.sha256)
+docker cp "$work/member.tar.gz" "$CONTAINER:$KIT_DIR/linux-amd64.tar.gz"
+docker cp "$work/member.tar.gz.sha256" "$CONTAINER:$KIT_DIR/linux-amd64.tar.gz.sha256"
+if run_installer --code "$code" >"$work/member.log" 2>&1; then
+  cat "$work/member.log"
+  fail "the installer accepted a kit whose member does not match SHA256SUMS"
+fi
+grep -q 'does not match SHA256SUMS' "$work/member.log" || { cat "$work/member.log"; fail "the refusal is not the member check"; }
+pass "modified member refused by SHA256SUMS"
+assert_nothing_installed "after the modified member"
+restore_kit
+
+step "fresh install with a one-time code"
+code=$(new_code)
+run_installer --code "$code" | tee "$work/fresh.log"
+grep -qF "$code" "$work/fresh.log" && fail "the installer printed the enrollment code"
+pass "installer exited 0 and did not print the enrollment code"
+
+assert_eq "bitacora-agent.service is active" "$(systemctl is-active bitacora-agent.service)" active
+pid=$(systemctl show -p MainPID --value bitacora-agent.service)
+assert_eq "bitacora-agent runs as user" "$(ps -o user= -p "$pid" | tr -d ' ')" bitacora
+host_id=$(tr -d '[:space:]' </var/lib/bitacora/host_id)
+[ -n "$host_id" ] || fail "no host_id"
+grep -qF "$(cat /etc/bitacora/token | tr -d '[:space:]')" "$work/fresh.log" && fail "the installer printed the token"
+pass "installer did not print the token"
+
+# Reported means the hub recorded both a request authenticated by this host's
+# token and the host as seen by ingest; the enrollment alone sets neither.
+reported=""
+for _ in $(seq 1 90); do
+  reported=$(curl -fsS -H "Authorization: Bearer $device_token" "$HUB/v1/hosts" | python3 -c '
+import json, sys
+for h in json.load(sys.stdin):
+    seen = str(h.get("last_seen_at") or "")
+    if h.get("id") == sys.argv[1] and seen and not seen.startswith("0001-") and h.get("token_last_seen_at"):
+        print(seen)
+' "$host_id")
+  [ -n "$reported" ] && break
+  sleep 2
+done
+[ -n "$reported" ] || fail "host $host_id never reported to the hub (GET /v1/hosts)"
+pass "host $host_id appears in GET /v1/hosts and has reported (last_seen_at $reported)"
+assert_eq "installed bitacora-agent is the kit's build" \
+  "$(sha256sum /usr/bin/bitacora-agent | awk '{print $1}')" \
+  "$(tar -xzOf "$work/kit.tar.gz" SHA256SUMS | awk '$2 == "bin/bitacora-agent" {print $1}')"
+
+assert_eq "token ownership and mode" "$(stat -c '%U:%G %a' /etc/bitacora/token)" "root:bitacora 640"
+assert_eq "/etc/bitacora ownership and mode" "$(stat -c '%U:%G %a' /etc/bitacora)" "root:bitacora 750"
+# The tree provision-user.sh creates.
+assert_eq "/var/lib/bitacora" "$(stat -c '%U:%G %a' /var/lib/bitacora)" "bitacora:bitacora 750"
+assert_eq "spool" "$(stat -c '%U:%G %a' /var/lib/bitacora/spool)" "root:bitacora 750"
+assert_eq "outbound WAL" "$(stat -c '%U:%G %a' /var/lib/bitacora/spool/outbound)" "bitacora:bitacora 750"
+assert_eq "job spool" "$(stat -c '%U:%G %a' /var/lib/bitacora/spool/jobs)" "root:bitacora 2770"
+assert_eq "package-actions" "$(stat -c '%U:%G %a' /var/lib/bitacora/package-actions)" "root:bitacora 750"
+assert_eq "package-actions/requests" "$(stat -c '%U:%G %a' /var/lib/bitacora/package-actions/requests)" "root:bitacora 770"
+assert_eq "package-actions/results" "$(stat -c '%U:%G %a' /var/lib/bitacora/package-actions/results)" "root:bitacora 2750"
+
+assert_eq "bitacora-smart.timer" "$(systemctl is-enabled bitacora-smart.timer 2>&1 || true)" enabled
+assert_eq "bitacora-vpn.timer (no --with-vpn)" "$(systemctl is-enabled bitacora-vpn.timer 2>&1 || true)" disabled
+assert_eq "bitacora-dnf.timer (no dnf on this host)" "$(systemctl is-enabled bitacora-dnf.timer 2>&1 || true)" disabled
+assert_eq "bitacora-package-executor.path is never enabled" "$(systemctl is-enabled bitacora-package-executor.path 2>&1 || true)" disabled
+assert_eq "bitacora-package-executor.path is not running" "$(systemctl is-active bitacora-package-executor.path 2>&1 || true)" inactive
+[ ! -e /etc/bitacora/actions.json ] || fail "/etc/bitacora/actions.json exists"
+pass "/etc/bitacora/actions.json does not exist"
+
+fingerprint() {
+  sha256sum /var/lib/bitacora/host_id /etc/bitacora/token /etc/bitacora/agent.env /usr/bin/bitacora-agent | awk '{print $1}' | tr '\n' ' '
+}
+before=$(fingerprint)
+token_sum=$(sha256sum /etc/bitacora/token | awk '{print $1}')
+
+step "second run without a code updates in place"
+run_installer
+assert_eq "host_id after the second run" "$(tr -d '[:space:]' </var/lib/bitacora/host_id)" "$host_id"
+assert_eq "token checksum after the second run" "$(sha256sum /etc/bitacora/token | awk '{print $1}')" "$token_sum"
+assert_eq "bitacora-agent.service after the second run" "$(systemctl is-active bitacora-agent.service)" active
+assert_eq "bitacora-package-executor.path after the second run" "$(systemctl is-enabled bitacora-package-executor.path 2>&1 || true)" disabled
+[ ! -e /etc/bitacora/actions.json ] || fail "/etc/bitacora/actions.json exists after the second run"
+pass "/etc/bitacora/actions.json still does not exist"
+backups=$(find /var/backups/bitacora -mindepth 1 -maxdepth 1 | wc -l)
+[ "$backups" -ge 1 ] || fail "the update left no backup"
+latest=$(find /var/backups/bitacora -mindepth 1 -maxdepth 1 | sort | tail -n 1)
+[ -x "$latest/restore.sh" ] || fail "the update left no restore script"
+pass "the update backed up what it replaced and wrote $latest/restore.sh"
+
+step "a fresh code without --replace changes nothing"
+code=$(new_code)
+if run_installer --code "$code" >"$work/noreplace.log" 2>&1; then
+  cat "$work/noreplace.log"
+  fail "the installer accepted a code on an installed machine without --replace"
+fi
+pass "installer exited non-zero"
+grep -q -- '--replace' "$work/noreplace.log" || fail "the refusal does not explain --replace"
+pass "the refusal explains --replace"
+assert_eq "host_id, token, agent.env and agent binary are unchanged" "$(fingerprint)" "$before"
+assert_eq "no new backup was made" "$(find /var/backups/bitacora -mindepth 1 -maxdepth 1 | wc -l)" "$backups"
+assert_eq "bitacora-agent.service is still active" "$(systemctl is-active bitacora-agent.service)" active
+
+step "without the kit files the three routes answer 404"
+docker exec "$CONTAINER" rm -f "$KIT_DIR/install.sh" "$KIT_DIR/linux-amd64.tar.gz" "$KIT_DIR/linux-amd64.tar.gz.sha256"
+for route in install.sh linux-amd64.tar.gz linux-amd64.tar.gz.sha256; do
+  assert_eq "GET /v1/agent/$route without the kit" "$(curl -s -o /dev/null -w '%{http_code}' "$HUB/v1/agent/$route")" 404
+done
+response=$(curl -fsS -H "Authorization: Bearer $device_token" -H 'Content-Type: application/json' -d '{}' "$HUB/v1/enrollments")
+assert_eq "POST /v1/enrollments agent_kit_available without the kit" "$(json 'd["agent_kit_available"]' <<<"$response")" False
+
+echo
+echo "agent install check passed"

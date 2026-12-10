@@ -180,9 +180,29 @@ pass "modified member refused by SHA256SUMS"
 assert_nothing_installed "after the modified member"
 restore_kit
 
+step "unsafe archive member names are rejected by the installer"
+for unsafe in 'bin/..' '/absolute'; do
+  python3 - "$work/unsafe.tar.gz" "$unsafe" <<'PYTAR'
+import io, sys, tarfile
+with tarfile.open(sys.argv[1], "w:gz") as archive:
+    info = tarfile.TarInfo(sys.argv[2])
+    info.size = 1
+    archive.addfile(info, io.BytesIO(b"x"))
+PYTAR
+  (cd "$work" && sha256sum unsafe.tar.gz | sed 's/unsafe.tar.gz/linux-amd64.tar.gz/' >unsafe.tar.gz.sha256)
+  docker cp "$work/unsafe.tar.gz" "$CONTAINER:$KIT_DIR/linux-amd64.tar.gz"
+  docker cp "$work/unsafe.tar.gz.sha256" "$CONTAINER:$KIT_DIR/linux-amd64.tar.gz.sha256"
+  if run_installer --code "$code" >"$work/unsafe.log" 2>&1; then
+    fail "installer accepted unsafe member $unsafe"
+  fi
+  grep -q 'unsafe archive member' "$work/unsafe.log" || fail "installer did not reject $unsafe in its member check"
+  assert_nothing_installed "after unsafe member $unsafe"
+done
+restore_kit
+
 step "fresh install with a one-time code"
 code=$(new_code)
-run_installer --code "$code" | tee "$work/fresh.log"
+run_installer --code "$code" 2>&1 | tee "$work/fresh.log"
 grep -qF "$code" "$work/fresh.log" && fail "the installer printed the enrollment code"
 pass "installer exited 0 and did not print the enrollment code"
 
@@ -191,7 +211,7 @@ pid=$(systemctl show -p MainPID --value bitacora-agent.service)
 assert_eq "bitacora-agent runs as user" "$(ps -o user= -p "$pid" | tr -d ' ')" bitacora
 host_id=$(tr -d '[:space:]' </var/lib/bitacora/host_id)
 [ -n "$host_id" ] || fail "no host_id"
-grep -qF "$(cat /etc/bitacora/token | tr -d '[:space:]')" "$work/fresh.log" && fail "the installer printed the token"
+grep -qF "$(tr -d '[:space:]' </etc/bitacora/token)" "$work/fresh.log" && fail "the installer printed the token"
 pass "installer did not print the token"
 
 # Reported means the hub recorded both a request authenticated by this host's
@@ -240,7 +260,14 @@ before=$(fingerprint)
 token_sum=$(sha256sum /etc/bitacora/token | awk '{print $1}')
 
 step "second run without a code updates in place"
-run_installer
+mkdir -p /etc/systemd/system/bitacora-agent.service.d
+printf '[Service]\nEnvironment=INSTALL_CHECK=1\n' >/etc/systemd/system/bitacora-agent.service.d/check.conf
+dropin_sum=$(sha256sum /etc/systemd/system/bitacora-agent.service.d/check.conf | awk '{print $1}')
+systemctl disable --now bitacora-smart.timer
+run_installer --with-vpn
+assert_eq "smart timer remains disabled" "$(systemctl is-enabled bitacora-smart.timer)" disabled
+assert_eq "vpn timer enabled" "$(systemctl is-enabled bitacora-vpn.timer)" enabled
+assert_eq "drop-in unchanged" "$(sha256sum /etc/systemd/system/bitacora-agent.service.d/check.conf | awk '{print $1}')" "$dropin_sum"
 assert_eq "host_id after the second run" "$(tr -d '[:space:]' </var/lib/bitacora/host_id)" "$host_id"
 assert_eq "token checksum after the second run" "$(sha256sum /etc/bitacora/token | awk '{print $1}')" "$token_sum"
 assert_eq "bitacora-agent.service after the second run" "$(systemctl is-active bitacora-agent.service)" active
@@ -265,6 +292,69 @@ pass "the refusal explains --replace"
 assert_eq "host_id, token, agent.env and agent binary are unchanged" "$(fingerprint)" "$before"
 assert_eq "no new backup was made" "$(find /var/backups/bitacora -mindepth 1 -maxdepth 1 | wc -l)" "$backups"
 assert_eq "bitacora-agent.service is still active" "$(systemctl is-active bitacora-agent.service)" active
+
+step "active package executor blocks the installer"
+mkdir -p /etc/systemd/system/bitacora-package-executor.service.d
+cat >/etc/systemd/system/bitacora-package-executor.service.d/install-check.conf <<'UNIT'
+[Service]
+Type=simple
+ExecStart=
+ExecStart=/bin/sleep 120
+UNIT
+systemctl daemon-reload
+systemctl start bitacora-package-executor.service
+assert_eq "simulated executor active" "$(systemctl is-active bitacora-package-executor.service)" active
+if run_installer >"$work/executor.log" 2>&1; then
+  fail "installer accepted an active executor"
+fi
+grep -q 'running a package operation' "$work/executor.log" || fail "incorrect executor refusal"
+systemctl stop bitacora-package-executor.service
+rm /etc/systemd/system/bitacora-package-executor.service.d/install-check.conf
+rmdir /etc/systemd/system/bitacora-package-executor.service.d
+systemctl daemon-reload
+
+step "invalid replacement automatically restores the previous enrollment"
+env_sum=$(sha256sum /etc/bitacora/agent.env | awk '{print $1}')
+mkdir -p /var/lib/bitacora/spool/outbound
+# The buffer processes only .wal and .wal.zst files; this marker is ignored
+# by the running agent while still proving that the directory is restored.
+printf 'old-queue' >/var/lib/bitacora/spool/outbound/install-check
+if run_installer --replace --code invalidcode1234567890 >"$work/rejected.log" 2>&1; then
+  fail "invalid replacement succeeded"
+fi
+grep -q 'previous enrollment is still in place' "$work/rejected.log" || fail "rollback was not reported"
+assert_eq "host ID after rejected replacement" "$(tr -d '[:space:]' </var/lib/bitacora/host_id)" "$host_id"
+assert_eq "token after rejected replacement" "$(sha256sum /etc/bitacora/token | awk '{print $1}')" "$token_sum"
+assert_eq "environment after rejected replacement" "$(sha256sum /etc/bitacora/agent.env | awk '{print $1}')" "$env_sum"
+assert_eq "agent after rejected replacement" "$(systemctl is-active bitacora-agent.service)" active
+assert_eq "outbound marker restored" "$(cat /var/lib/bitacora/spool/outbound/install-check)" old-queue
+rm /var/lib/bitacora/spool/outbound/install-check
+
+step "valid replacement and restore"
+code=$(new_code)
+run_installer --replace --code "$code" >"$work/replace.log" 2>&1
+grep -qF "$code" "$work/replace.log" && fail "replacement printed the enrollment code"
+new_id=$(tr -d '[:space:]' </var/lib/bitacora/host_id)
+[ "$new_id" != "$host_id" ] || fail "replacement kept the old host ID"
+assert_eq "agent after replacement" "$(systemctl is-active bitacora-agent.service)" active
+latest=$(find /var/backups/bitacora -mindepth 1 -maxdepth 1 -type d | sort | tail -n 1)
+assert_eq "backup host ID" "$(tr -d '[:space:]' <"$latest/files/var/lib/bitacora/host_id")" "$host_id"
+assert_eq "backup token" "$(sha256sum "$latest/files/etc/bitacora/token" | awk '{print $1}')" "$token_sum"
+assert_eq "backup environment" "$(sha256sum "$latest/files/etc/bitacora/agent.env" | awk '{print $1}')" "$env_sum"
+"$latest/restore.sh"
+assert_eq "restored host ID" "$(tr -d '[:space:]' </var/lib/bitacora/host_id)" "$host_id"
+assert_eq "restored token" "$(sha256sum /etc/bitacora/token | awk '{print $1}')" "$token_sum"
+assert_eq "agent after restore" "$(systemctl is-active bitacora-agent.service)" active
+
+step "fresh enrollment over leftovers backs them up and keeps unit enablement"
+rm /var/lib/bitacora/host_id /etc/bitacora/token
+code=$(new_code)
+run_installer --code "$code" >"$work/leftovers.log" 2>&1
+grep -qF "$code" "$work/leftovers.log" && fail "fresh enrollment printed the code"
+assert_eq "leftover smart timer remains disabled" "$(systemctl is-enabled bitacora-smart.timer)" disabled
+latest=$(find /var/backups/bitacora -mindepth 1 -maxdepth 1 -type d | sort | tail -n 1)
+assert_eq "leftover environment backed up" "$(sha256sum "$latest/files/etc/bitacora/agent.env" | awk '{print $1}')" "$env_sum"
+[ -x "$latest/restore.sh" ] || fail "leftover backup has no restore script"
 
 step "without the kit files the three routes answer 404"
 docker exec "$CONTAINER" rm -f "$KIT_DIR/install.sh" "$KIT_DIR/linux-amd64.tar.gz" "$KIT_DIR/linux-amd64.tar.gz.sha256"

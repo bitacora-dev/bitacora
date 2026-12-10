@@ -161,7 +161,7 @@ if [ -d "$HERE/outbound-queue" ]; then
 fi
 
 systemctl daemon-reload
-if [ -e /etc/systemd/system/bitacora-agent.service ]; then
+if [ "${1:-}" != --leave-agent-stopped ] && [ -e /etc/systemd/system/bitacora-agent.service ]; then
   systemctl restart bitacora-agent.service
   sleep 3
   systemctl is-active bitacora-agent.service
@@ -322,15 +322,18 @@ RESTORE
   # Only plain files and directories with the kit's own shape: no absolute
   # paths, no '..', no links or devices.
   local listing
-  listing=$(tar -tvzf "$tmp/linux-amd64.tar.gz") || die "the kit archive cannot be read; nothing was changed"
+  listing=$(tar -P -tvzf "$tmp/linux-amd64.tar.gz") || die "the kit archive cannot be read; nothing was changed"
   if grep -qv '^[-d]' <<<"$listing"; then
     die "the kit contains something other than plain files and directories; nothing was changed"
   fi
   local member
   while IFS= read -r member; do
+    if [[ "$member" = /* || "/$member/" = *"/../"* ]]; then
+      die "the kit contains an unsafe archive member; nothing was changed"
+    fi
     [[ "$member" =~ ^((bin|systemd|scripts)/?|(bin|systemd|scripts)/[A-Za-z0-9._-]+|COMMIT|SHA256SUMS)$ ]] ||
       die "the kit contains an unexpected entry: $member; nothing was changed"
-  done < <(tar -tzf "$tmp/linux-amd64.tar.gz")
+  done < <(tar -P -tzf "$tmp/linux-amd64.tar.gz")
 
   local kit="$tmp/kit"
   mkdir "$kit"
@@ -392,13 +395,18 @@ RESTORE
   esac
   echo
 
-  # ---- Backup (update and replace) -----------------------------------------------
+  # ---- Backup (including pre-existing files on a fresh install) -----------------------------------------------
   local was_active_agent=0 was_active_executor_path=0
   local -A existed=()
   for u in "${units[@]}"; do
     [ -e "$UNIT_DIR/$u" ] && existed[$u]=1
   done
-  if [ "$mode" != fresh ]; then
+  local needs_backup=0
+  [ "$mode" != fresh ] && needs_backup=1
+  [ -e "$ENV_FILE" ] && needs_backup=1
+  for bin in "${!dest[@]}"; do [ ! -e "${dest[$bin]}" ] || needs_backup=1; done
+  for u in "${units[@]}"; do [ ! -e "$UNIT_DIR/$u" ] || needs_backup=1; done
+  if [ "$needs_backup" -eq 1 ]; then
     local ts
     ts=$(date -u +%Y%m%dT%H%M%SZ)
     backup="$BACKUP_ROOT/$ts"
@@ -412,7 +420,7 @@ RESTORE
       echo "# Bitácora installer backup: $mode to kit commit $kit_commit"
       for bin in "${!dest[@]}"; do echo "file ${dest[$bin]}"; done
       for u in "${units[@]}"; do echo "file $UNIT_DIR/$u"; done
-      if [ "$mode" = replace ]; then
+      if [ "$mode" != update ]; then
         echo "file $HOST_ID_FILE"
         echo "file $TOKEN_FILE"
         echo "file $ENV_FILE"
@@ -488,6 +496,16 @@ RESTORE
     info "Enrolling this machine with $hub"
     # The code goes through a pipe, never an argument of the enroll command.
     if ! printf '%s\n' "$code" | "${dest[bitacora-agent]}" enroll -hub "$hub" -code - -token-file "$TOKEN_FILE" -host-id-path "$HOST_ID_FILE"; then
+      if [ "$mode" = replace ]; then
+        local restore_option=()
+        [ "$was_active_agent" -eq 1 ] || restore_option+=(--leave-agent-stopped)
+        if ! bash "$backup/restore.sh" "${restore_option[@]}"; then
+          die "enrollment failed and automatic restoration failed" "$failed_hint"
+        fi
+        [ "$was_active_executor_path" -eq 0 ] || systemctl start "$EXECUTOR_PATH_UNIT"
+        die "the hub did not accept the enrollment code; the previous enrollment is still in place" \
+          "Codes are single-use and expire after 15 minutes: generate a new command in the panel."
+      fi
       die "the hub did not accept the enrollment code" \
         "Codes are single-use and expire after 15 minutes: generate a new command in the panel." \
         "$failed_hint"
@@ -509,8 +527,8 @@ RESTORE
   info "Enabling units"
   for u in $ENABLE_CANDIDATES; do
     [ -e "$UNIT_DIR/$u" ] || continue
-    if [ "$mode" != fresh ] && [ -n "${existed[$u]:-}" ] &&
-      { [ "$mode" = update ] || [ "$u" != bitacora-agent.service ]; }; then
+    if [ -n "${existed[$u]:-}" ] &&
+      { [ "$mode" != replace ] || [ "$u" != bitacora-agent.service ]; }; then
       # On an existing installation keep what the operator chose: never turn
       # on a helper they turned off, never turn off one they turned on. Only
       # a replaced enrollment always enables the agent it just enrolled.

@@ -31,6 +31,8 @@ const tokenGroupName = "bitacora"
 // group does not exist, which is a supported state: enrolling before
 // provision-user.sh has run leaves a 0600 token and says so. It is a variable
 // so tests can pin the answer instead of depending on the machine's groups.
+var chownTokenFile = func(file *os.File, gid int) error { return file.Chown(-1, gid) }
+
 var lookupTokenGroup = func() (gid int, ok bool, err error) {
 	group, err := user.LookupGroup(tokenGroupName)
 	if err != nil {
@@ -135,7 +137,8 @@ func runEnroll(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	fmt.Fprintln(stdout, "The token is not printed: it is already on disk, and the hub keeps only its")
 	fmt.Fprintln(stdout, "Argon2id hash.")
 	if !groupReadable {
-		fmt.Fprintf(stdout, "Group %s does not exist yet, so the agent cannot read the token: run\n", tokenGroupName)
+		fmt.Fprintf(stderr, "warning: cannot set group %s on the token, or the group does not exist; the agent may not be able to read it.\n", tokenGroupName)
+		fmt.Fprintln(stdout, "The agent may not be able to read the token: run")
 		fmt.Fprintln(stdout, "provision-user.sh, then chown root:bitacora and chmod 0640 the token before")
 		fmt.Fprintln(stdout, "starting bitacora-agent.")
 	}
@@ -282,8 +285,8 @@ func writeTokenFile(path, token string, force bool) (groupReadable bool, err err
 	// The group changes while the file is still 0600, and only then is the
 	// group read bit added: at no point is the token readable by a group
 	// other than bitacora.
-	if err := file.Chown(-1, gid); err != nil {
-		return false, fmt.Errorf("setting group %s on %s: %w", tokenGroupName, path, err)
+	if err := chownTokenFile(file, gid); err != nil {
+		return false, nil
 	}
 	if err := file.Chmod(0o640); err != nil {
 		return false, fmt.Errorf("setting %s to 0640: %w", path, err)

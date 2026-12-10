@@ -1,6 +1,6 @@
 # ADR-0027: Alta de agentes y ciclo de vida del token de ingesta
 
-- **Estado:** Aceptado (2026-12-10)
+- **Estado:** Aceptado
 - **Fecha:** 2026-11-18
 - **Amplía a:** ADR-0008 (no lo sustituye: todo lo que decide sigue vigente)
 

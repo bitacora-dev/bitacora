@@ -95,7 +95,7 @@ ingesta: el **código de alta**.
 - Un código desconocido, uno caducado y uno ya canjeado responden lo mismo. Si
   se distinguieran, probar códigos sería un oráculo de cuáles existen.
 - `bitacora-agent enroll` lo canjea y escribe el token en `/etc/bitacora/token`
-  con modo `0600`, negándose a sobrescribir uno existente salvo `--force`.
+  como `root:bitacora` con modo `0640` (ADR-0020, ADR-0032), negándose a sobrescribir uno existente salvo `--force`.
   Es un paso de instalación que ejecuta el operador una vez; el demonio no lo
   ejecuta nunca y sigue sin escribir fuera de `/var/lib/bitacora` (ADR-0005).
 
@@ -200,5 +200,5 @@ umask.
   argumento queda en el historial del shell y en `/proc/<pid>/cmdline`, que
   cualquier usuario de la máquina puede leer.
 - La instalación debe dejar `/etc/bitacora/token` como `root:bitacora` con modo
-  `0600`. `bitacora-agent enroll` fija el modo; el propietario lo fija el paso
-  de instalación, porque el demonio no corre como root (ADR-0005).
+  `0640`, que es lo que fija ADR-0020: con `0600` y propietario `root` el
+  agente sin privilegios no puede leerlo (ADR-0005). Ver ADR-0032.

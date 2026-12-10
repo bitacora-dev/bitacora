@@ -71,6 +71,17 @@ type CreateEnrollmentResponse struct {
 	// it, and it deliberately reads the code from stdin rather than from an
 	// argument — see the note in docs/setup/alta-de-agentes.md.
 	EnrollCommand string `json:"enroll_command"`
+	// AgentKitAvailable says whether this hub serves the agent installer
+	// and archive on GET /v1/agent/* (ADR-0032). When false those routes
+	// answer 404, and a client must not offer an install command that
+	// downloads from them: the hub was built or deployed without the kit.
+	AgentKitAvailable bool `json:"agent_kit_available"`
+}
+
+// AgentKitStatus reports whether the hub has the ADR-0032 agent kit to
+// serve. agentkit.Kit implements it.
+type AgentKitStatus interface {
+	Available() bool
 }
 
 // EnrollResponse is POST /v1/enroll's body: the agent's identity and its
@@ -141,6 +152,9 @@ func (s *Server) handleCreateEnrollment(w http.ResponseWriter, r *http.Request) 
 		HostID:        body.HostID,
 		ExpiresAt:     expiresAt,
 		EnrollCommand: enrollCommand(r),
+		// Checked per request, not at startup: the kit is a set of files
+		// next to the binary, and their presence is what the routes answer.
+		AgentKitAvailable: s.AgentKit != nil && s.AgentKit.Available(),
 	})
 }
 

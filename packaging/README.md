@@ -1,14 +1,124 @@
 # packaging
 
-Privilege model artifacts for ADR-0005: not a full installer yet (that's
-`nfpm`/`.deb`/`.rpm` packaging, a later task), just the pieces that
-implement the model itself.
+Privilege model artifacts for ADR-0005 and the agent kit the hub serves
+(ADR-0032). There are no `.deb`/`.rpm` packages yet (`nfpm`, a later task).
 
-## Install the systemd agent
+## Install the agent from the hub
 
-The agent always runs as the unprivileged `bitacora` user. Run these commands
-as root after placing the Linux journald artifact at
-`/usr/bin/bitacora-agent`.
+Every hub built from the container image serves the Linux amd64 agent kit and
+its installer, built from the same commit as the hub (ADR-0032):
+
+| Route | Content |
+|---|---|
+| `GET /v1/agent/install.sh` | the installer, `packaging/scripts/install.sh` |
+| `GET /v1/agent/linux-amd64.tar.gz` | the kit: `bitacora-agent` (journald, ADR-0020), `bitacora-run`, the helpers `bitacora-smart`, `bitacora-vpn`, `bitacora-dnf` and `bitacora-package-executor`, the unit files of `packaging/systemd/` and `provision-user.sh` unmodified, `SHA256SUMS` and `COMMIT` |
+| `GET /v1/agent/linux-amd64.tar.gz.sha256` | the kit's checksum |
+
+The routes need no credentials: they serve public code and no secret. A hub
+that was not started from the image (a local build, another deployment) has no
+kit, answers 404 on all three, and reports `"agent_kit_available": false` in
+the `POST /v1/enrollments` response, so the panel does not offer a command that
+cannot work. The hub reads the kit from `-agent-kit-dir`
+(default `/usr/share/bitacora/agent-kit`, where the image puts it) and only
+serves the files; it never runs them. The routes share a per-client budget
+(`BITACORA_AGENT_KIT_RATE_PER_MINUTE`, default 30, and
+`BITACORA_AGENT_KIT_RATE_BURST`, default 30).
+
+### Requirements
+
+Linux on x86_64 (amd64) with systemd as init and **glibc 2.28 or newer**:
+RHEL, AlmaLinux and Rocky Linux 8 and later, Debian 10 and later, Ubuntu 18.10
+and later. The kit builds the agent on AlmaLinux 8, so an older glibc cannot
+run it; the installer checks this before changing anything. arm64, Unraid
+(`packaging/unraid`), macOS and musl-based systems are not covered.
+
+### New machine
+
+Create a one-time enrollment code in the panel ("Add server", or
+`POST /v1/enrollments`) and run, as root, on the new machine:
+
+```sh
+curl -fsSL https://HUB/v1/agent/install.sh | sudo bash -s -- --hub https://HUB --code CODE
+```
+
+The code is single-use and expires after 15 minutes; it stays in the shell
+history, which ADR-0032 accepts in exchange for a single command. The
+installer, in this order:
+
+1. checks root, systemd, x86_64, glibc and the tools it needs, and stops
+   before changing anything if one is missing;
+2. stops if the machine already has a `host_id` or a token (see below);
+3. downloads the kit from the same hub, verifies the archive against the
+   served checksum and every file against `SHA256SUMS`, and repeats the
+   ADR-0020 check on the agent;
+4. runs the kit's `provision-user.sh`, installs the binaries where the unit
+   files' `ExecStart=` expects them and the units in `/etc/systemd/system`;
+5. writes `/etc/bitacora/agent.env` from `bitacora-agent.env.example` with the
+   hub URL, and redeems the code with `bitacora-agent enroll` (the code goes
+   through a pipe, not an argument);
+6. leaves the token `root:bitacora 0640` and `/etc/bitacora` `root:bitacora 0750`;
+7. enables and starts the units below, and prints what is active.
+
+| Unit | Enabled by the installer |
+|---|---|
+| `bitacora-agent.service` | always; it runs as `bitacora` (ADR-0005) |
+| `bitacora-smart.timer` | always; without `smartctl` it warns, and the helper reports the error |
+| `bitacora-dnf.timer` | only if the machine has `dnf` |
+| `bitacora-vpn.timer` | only with `--with-vpn` (it runs with `CAP_NET_ADMIN`) |
+| `bitacora-package-executor.path` | **never**; the installer neither creates nor reads `/etc/bitacora/actions.json`. Enabling it remains the manual procedure in "Install the package executor" below |
+
+The installer prints neither the code nor the token, and only accepts an
+`https://` hub URL. `--allow-insecure-http-on-loopback-for-testing` accepts
+`http://` on `127.0.0.1`, `::1` or `localhost`; it exists for the CI check and
+must not be used on a real machine.
+
+### Machine with an existing installation
+
+- **Update** (no `--code`): run the same command without `--code`. It replaces
+  binaries and unit files and does not touch `host_id`, the token,
+  `agent.env`, `*.service.d/` drop-ins or `actions.json`. It keeps the
+  enablement it finds (a helper the operator turned off stays off, one they
+  turned on stays on); only units that did not exist yet follow the table
+  above.
+- **With `--code` and without `--replace`** it stops and explains, without
+  using the code.
+- **Replace** (`--code CODE --replace`, for example to move the machine to
+  another hub): it stops the agent, backs up `host_id`, the token and
+  `agent.env`, and sets the outbound queue aside, because its batches belong to
+  the previous enrollment and the new hub would reject them forever. Then it
+  enrolls the machine again; an unpinned code gives it a new `host_id`.
+
+In both update and replace it refuses to run while
+`bitacora-package-executor.service` is running, moves staged but unexecuted
+package requests next to the backup instead of letting the new executor run
+them, and saves everything it replaces under
+`/var/backups/bitacora/<UTC timestamp>/` with a `restore.sh` that puts it back.
+Staged package requests are not put back by `restore.sh` on purpose.
+
+### Verifying the kit against CI
+
+The kit build is reproducible: the same commit yields the same archive. CI
+publishes its checksum as the `agent-kit-linux-amd64-sha256` artifact, both on
+every pull request run and in the run that publishes the development image. To
+check what a hub serves without trusting that hub:
+
+```sh
+curl -fsSL https://HUB/v1/agent/linux-amd64.tar.gz | sha256sum
+curl -fsSL https://HUB/v1/agent/linux-amd64.tar.gz | tar -xzOf - COMMIT
+```
+
+and compare with the artifact of the run for that commit. The installer
+ends by printing the link to the source of the commit it installed: serving
+AGPL binaries obliges the hub to offer the corresponding source (ADR-0032).
+
+CI proves all of the above on a real systemd runner with the real image:
+`packaging/scripts/check-agent-install.sh` (job `agent-install-systemd`).
+
+## Install the systemd agent manually
+
+This is the fallback when the hub cannot serve the kit. The agent always runs
+as the unprivileged `bitacora` user. Run these commands as root after placing
+the Linux journald artifact at `/usr/bin/bitacora-agent`.
 
 ### Build and retrieve the Linux journald artifact
 

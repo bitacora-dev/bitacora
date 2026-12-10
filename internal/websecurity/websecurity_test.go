@@ -93,3 +93,48 @@ func TestMiddlewareRateLimitsTheSetupSteps(t *testing.T) {
 		})
 	}
 }
+
+// ADR-0032: the agent kit routes are unauthenticated downloads, so they carry
+// a per-address budget like the other unauthenticated routes. It is keyed on
+// the client address, and other routes never spend it.
+func TestMiddlewareBudgetsTheAgentKitRoutesPerAddress(t *testing.T) {
+	h := Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }), Config{AgentKitRate: 1.0 / 60, AgentKitBurst: 3}, nil)
+	request := func(method, path, remote string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "https://hub"+path, nil)
+		r.RemoteAddr = remote
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	for _, path := range []string{"/v1/agent/install.sh", "/v1/agent/linux-amd64.tar.gz.sha256", "/v1/agent/linux-amd64.tar.gz"} {
+		if got := request(http.MethodGet, path, "192.0.2.20:1000"); got.Code != http.StatusNoContent {
+			t.Fatalf("GET %s within budget = %d", path, got.Code)
+		}
+	}
+	got := request(http.MethodHead, "/v1/agent/linux-amd64.tar.gz", "192.0.2.20:2000")
+	if got.Code != http.StatusTooManyRequests || got.Header().Get("Retry-After") == "" {
+		t.Fatalf("request over budget = %d (Retry-After %q), want 429 with Retry-After", got.Code, got.Header().Get("Retry-After"))
+	}
+	if got := request(http.MethodGet, "/v1/agent/install.sh", "192.0.2.21:1000"); got.Code != http.StatusNoContent {
+		t.Fatalf("another address = %d, want its own budget", got.Code)
+	}
+	if got := request(http.MethodGet, "/v1/auth/session", "192.0.2.20:1000"); got.Code != http.StatusNoContent {
+		t.Fatalf("unrelated route from the limited address = %d, want it unaffected", got.Code)
+	}
+}
+
+func TestConfigFromEnvReadsTheAgentKitBudget(t *testing.T) {
+	t.Setenv("BITACORA_AGENT_KIT_RATE_PER_MINUTE", "6")
+	t.Setenv("BITACORA_AGENT_KIT_RATE_BURST", "4")
+	cfg, err := ConfigFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AgentKitRate != 0.1 || cfg.AgentKitBurst != 4 {
+		t.Fatalf("agent kit budget = %v/%d, want 0.1/s and 4", cfg.AgentKitRate, cfg.AgentKitBurst)
+	}
+	t.Setenv("BITACORA_AGENT_KIT_RATE_BURST", "0")
+	if _, err := ConfigFromEnv(); err == nil {
+		t.Fatal("a zero burst was accepted")
+	}
+}

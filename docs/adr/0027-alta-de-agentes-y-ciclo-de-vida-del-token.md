@@ -1,15 +1,13 @@
 # ADR-0027: Alta de agentes y ciclo de vida del token de ingesta
 
-- **Estado:** Propuesto
+- **Estado:** Aceptado
 - **Fecha:** 2026-11-18
 - **Amplía a:** ADR-0008 (no lo sustituye: todo lo que decide sigue vigente)
 
-> **Nota de proceso.** La PR que introduce este ADR trae también su
-> implementación de referencia. `Propuesto` describe el estado de la decisión,
-> no el del código: quien revise la PR decide si la acepta —y entonces cambia
-> el estado a `Aceptado`— o si pide cambios. El motivo de traerlos juntos es
-> que la decisión solo se entiende contra el comportamiento concreto, y el
-> comportamiento no se puede revisar contra una decisión que no está escrita.
+> **Nota de proceso.** Este ADR llegó junto a su implementación de
+> referencia y estuvo como `Propuesto` hasta el 2026-12-10, cuando el
+> responsable lo aceptó al aceptar ADR-0032, que se apoya en el alta por
+> código de un solo uso que aquí se decide.
 
 ## Contexto
 

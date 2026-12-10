@@ -67,12 +67,14 @@ printf '%s' "$CODE" | sudo bitacora-agent enroll \
 ```
 enrolled as 01JENROLLED...
   host_id: /var/lib/bitacora/host_id
-  token:   /etc/bitacora/token (mode 0600)
+  token:   /etc/bitacora/token (group bitacora, mode 0640)
 ```
 
 El token **no se imprime**: ya está en disco. El comando escribe
-`/etc/bitacora/token` con modo `0600` y persiste el `host_id` que el hub
-asignó.
+`/etc/bitacora/token` como `root:bitacora` con modo `0640` (ADR-0020, ADR-0032:
+el agente corre como `bitacora` y no podría leer un `0600` de `root`) y persiste
+el `host_id` que el hub asignó. Si el grupo `bitacora` todavía no existe, lo
+deja en `0600` y lo dice.
 
 > **Pasa el código por una tubería, no como argumento.** `-code <CODE>` deja el
 > secreto en el historial del shell y en `/proc/<pid>/cmdline`, que cualquier
@@ -164,7 +166,7 @@ hueco entre minar el reemplazo e instalarlo, y durante ese hueco el agente
 tiene que seguir enviando. Instala el token nuevo antes de que se agote:
 
 ```bash
-printf '%s\n' "$NUEVO_TOKEN" | sudo install -m 0600 -o root -g bitacora /dev/stdin /etc/bitacora/token
+printf '%s\n' "$NUEVO_TOKEN" | sudo install -m 0640 -o root -g bitacora /dev/stdin /etc/bitacora/token
 sudo systemctl restart bitacora-agent
 ```
 
@@ -205,8 +207,8 @@ igualmente, para que no sirva como oráculo de identificadores.
 queda en el historial del shell y en la lista de procesos.
 
 **El token en tránsito.** Con el código de alta, el token en claro solo existe
-en la respuesta de `POST /v1/enroll` y en el fichero `0600` que el comando
-escribe. Nunca pasa por un portapapeles ni por un canal de mensajería.
+en la respuesta de `POST /v1/enroll` y en el fichero `root:bitacora 0640` que
+el comando escribe. Nunca pasa por un portapapeles ni por un canal de mensajería.
 
 **Red.** Nada de esto sustituye a ADR-0008: el puerto de ingesta no escucha en
 `0.0.0.0`, y fuera del tailnet TLS es obligatorio. Un código de alta por HTTP

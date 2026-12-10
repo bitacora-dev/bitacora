@@ -225,6 +225,47 @@ func TestCreateEnrollmentReturnsAOneTimeCodeAndTheCommandToUseIt(t *testing.T) {
 	}
 }
 
+type fakeAgentKit bool
+
+func (f fakeAgentKit) Available() bool { return bool(f) }
+
+// ADR-0032: the panel must know whether this hub can serve the installer
+// before it shows a one-line install command, and the enrollment response is
+// what it reads at exactly that moment.
+func TestCreateEnrollmentReportsWhetherTheAgentKitIsServed(t *testing.T) {
+	for name, tc := range map[string]struct {
+		kit  AgentKitStatus
+		want bool
+	}{
+		"kit present":    {kit: fakeAgentKit(true), want: true},
+		"kit absent":     {kit: fakeAgentKit(false), want: false},
+		"not configured": {kit: nil, want: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, _, _, deviceToken := newEnrollmentServer(t)
+			srv.AgentKit = tc.kit
+
+			rec := post(t, srv, "/v1/enrollments", deviceToken, `{"name":"vps"}`)
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("status = %d, want %d (body %q)", rec.Code, http.StatusCreated, rec.Body.String())
+			}
+			var got map[string]any
+			if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
+				t.Fatalf("decoding: %v", err)
+			}
+			// Always present, so a client can tell "absent" from "an older
+			// hub that does not report it".
+			value, ok := got["agent_kit_available"]
+			if !ok {
+				t.Fatalf("response has no agent_kit_available: %v", got)
+			}
+			if value != tc.want {
+				t.Fatalf("agent_kit_available = %v, want %v", value, tc.want)
+			}
+		})
+	}
+}
+
 func TestCreateEnrollmentRejectsAnUnauthenticatedCaller(t *testing.T) {
 	srv, _, _, _ := newEnrollmentServer(t)
 

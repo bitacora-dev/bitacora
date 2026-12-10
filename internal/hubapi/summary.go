@@ -162,6 +162,11 @@ type Server struct {
 	// enrollment routes answer 503; POST /v1/hosts keeps working, so an
 	// operator is never left without a way to add a server.
 	Enrollments EnrollmentIssuer
+	// AgentKit reports whether the hub serves the agent installer and
+	// archive (ADR-0032). It only feeds agent_kit_available in the
+	// POST /v1/enrollments response; the kit routes themselves are mounted
+	// by the hub binary, outside this handler. Nil reports false.
+	AgentKit AgentKitStatus
 
 	// enrollLimiterOnce guards the lazily built per-IP budget for
 	// POST /v1/enroll. It is built on first use rather than in a

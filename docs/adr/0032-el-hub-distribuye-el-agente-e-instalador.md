@@ -1,6 +1,6 @@
 # ADR-0032: El hub distribuye el agente Linux y su instalador
 
-- **Estado:** Propuesto
+- **Estado:** Aceptado
 - **Fecha:** 2026-12-07
 - **Amplía a:** ADR-0020 y ADR-0027 (no los sustituye)
 

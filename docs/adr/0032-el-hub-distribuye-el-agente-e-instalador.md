@@ -157,7 +157,7 @@ inocuo: actualiza binarios y unidades y no toca identidad ni token.
 
 ### Permisos del token: manda ADR-0020
 
-ADR-0027, aún propuesto, pedía modo `0600` para el token. Con propietario
+ADR-0027 pedía modo `0600` para el token. Con propietario
 `root` eso lo hace ilegible para el agente. Se corrige esa línea de ADR-0027
 para que diga `root:bitacora 0640`, y `bitacora-agent enroll` pasa a dejar el
 fichero así cuando el grupo existe.

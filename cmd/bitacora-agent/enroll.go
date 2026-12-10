@@ -10,7 +10,9 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,8 +20,32 @@ import (
 )
 
 // DefaultTokenPath is where ADR-0008 fixes the agent's ingest token:
-// /etc/bitacora/token, mode 0600, owner root:bitacora.
+// /etc/bitacora/token, owner root:bitacora, mode 0640 (ADR-0020, ADR-0032).
 const DefaultTokenPath = "/etc/bitacora/token"
+
+// tokenGroupName is the group the unprivileged agent runs as (ADR-0005). The
+// token is root-owned, so this group is the only way the agent can read it.
+const tokenGroupName = "bitacora"
+
+// lookupTokenGroup resolves tokenGroupName to a gid. ok is false when the
+// group does not exist, which is a supported state: enrolling before
+// provision-user.sh has run leaves a 0600 token and says so. It is a variable
+// so tests can pin the answer instead of depending on the machine's groups.
+var lookupTokenGroup = func() (gid int, ok bool, err error) {
+	group, err := user.LookupGroup(tokenGroupName)
+	if err != nil {
+		var unknown user.UnknownGroupError
+		if errors.As(err, &unknown) {
+			return 0, false, nil
+		}
+		return 0, false, fmt.Errorf("resolving group %s: %w", tokenGroupName, err)
+	}
+	gid, err = strconv.Atoi(group.Gid)
+	if err != nil {
+		return 0, false, fmt.Errorf("group %s has a non-numeric gid %q", tokenGroupName, group.Gid)
+	}
+	return gid, true, nil
+}
 
 // enrollTimeout bounds the one request enrollment makes. It is generous
 // because the hub verifies the code with Argon2id, once per live code.
@@ -93,17 +119,26 @@ func runEnroll(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if err := writeHostID(cfg.hostIDPath, enrolled.HostID, cfg.force); err != nil {
 		return err
 	}
-	if err := writeTokenFile(cfg.tokenFile, enrolled.Token, cfg.force); err != nil {
+	groupReadable, err := writeTokenFile(cfg.tokenFile, enrolled.Token, cfg.force)
+	if err != nil {
 		return err
 	}
 
 	fmt.Fprintf(stdout, "enrolled as %s\n", enrolled.HostID)
 	fmt.Fprintf(stdout, "  host_id: %s\n", cfg.hostIDPath)
-	fmt.Fprintf(stdout, "  token:   %s (mode 0600)\n", cfg.tokenFile)
+	if groupReadable {
+		fmt.Fprintf(stdout, "  token:   %s (group %s, mode 0640)\n", cfg.tokenFile, tokenGroupName)
+	} else {
+		fmt.Fprintf(stdout, "  token:   %s (mode 0600)\n", cfg.tokenFile)
+	}
 	fmt.Fprintln(stdout, "")
 	fmt.Fprintln(stdout, "The token is not printed: it is already on disk, and the hub keeps only its")
-	fmt.Fprintln(stdout, "Argon2id hash. Set the owner the unit expects (chown root:bitacora) and start")
-	fmt.Fprintln(stdout, "bitacora-agent.")
+	fmt.Fprintln(stdout, "Argon2id hash.")
+	if !groupReadable {
+		fmt.Fprintf(stdout, "Group %s does not exist yet, so the agent cannot read the token: run\n", tokenGroupName)
+		fmt.Fprintln(stdout, "provision-user.sh, then chown root:bitacora and chmod 0640 the token before")
+		fmt.Fprintln(stdout, "starting bitacora-agent.")
+	}
 	return nil
 }
 
@@ -195,13 +230,22 @@ func requestEnrollment(ctx context.Context, hubURL string, body []byte) (enrollR
 	return enrolled, nil
 }
 
-// writeTokenFile persists the ingest token at 0600, refusing to overwrite an
-// existing one unless the operator asked for it. Overwriting silently would
-// disconnect a working agent on a mistyped command, and the token it
-// replaced cannot be recovered — the hub stores only its hash.
-func writeTokenFile(path, token string, force bool) error {
+// writeTokenFile persists the ingest token, refusing to overwrite an existing
+// one unless the operator asked for it. Overwriting silently would disconnect
+// a working agent on a mistyped command, and the token it replaced cannot be
+// recovered — the hub stores only its hash.
+//
+// The file ends root:bitacora 0640 when the bitacora group exists (ADR-0020,
+// ADR-0032): the agent runs as bitacora and could not read a 0600 root-owned
+// token. Without the group it stays 0600, and groupReadable reports which of
+// the two it is.
+func writeTokenFile(path, token string, force bool) (groupReadable bool, err error) {
+	gid, hasGroup, err := lookupTokenGroup()
+	if err != nil {
+		return false, err
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("creating %s: %w", filepath.Dir(path), err)
+		return false, fmt.Errorf("creating %s: %w", filepath.Dir(path), err)
 	}
 
 	flags := os.O_WRONLY | os.O_CREATE | os.O_EXCL
@@ -210,29 +254,41 @@ func writeTokenFile(path, token string, force bool) error {
 	}
 	// O_EXCL does the refusing, so there is no window between checking for
 	// the file and creating it. 0600 is passed to open rather than chmodded
-	// afterwards: the token must never exist on disk at a wider mode, not
-	// even for the microsecond in between.
+	// afterwards: the token must never exist on disk at a wider mode than
+	// its final one, not even for the microsecond in between.
 	file, err := os.OpenFile(path, flags, 0o600)
 	if err != nil {
 		if os.IsExist(err) {
-			return fmt.Errorf("%s already exists; pass -force to replace the current token (the old one cannot be recovered)", path)
+			return false, fmt.Errorf("%s already exists; pass -force to replace the current token (the old one cannot be recovered)", path)
 		}
-		return fmt.Errorf("opening %s: %w", path, err)
+		return false, fmt.Errorf("opening %s: %w", path, err)
 	}
 	defer file.Close()
 
+	// -force reuses an existing file, which keeps whatever mode and group it
+	// already had: narrow it before writing the new secret into it.
+	if err := file.Chmod(0o600); err != nil {
+		return false, fmt.Errorf("restricting %s to 0600: %w", path, err)
+	}
 	if _, err := file.WriteString(token + "\n"); err != nil {
-		return fmt.Errorf("writing %s: %w", path, err)
+		return false, fmt.Errorf("writing %s: %w", path, err)
 	}
 	if err := file.Sync(); err != nil {
-		return fmt.Errorf("fsyncing %s: %w", path, err)
+		return false, fmt.Errorf("fsyncing %s: %w", path, err)
 	}
-	// Re-asserted because -force reuses an existing file, which keeps
-	// whatever mode it already had.
-	if err := os.Chmod(path, 0o600); err != nil {
-		return fmt.Errorf("restricting %s to 0600: %w", path, err)
+	if !hasGroup {
+		return false, nil
 	}
-	return nil
+	// The group changes while the file is still 0600, and only then is the
+	// group read bit added: at no point is the token readable by a group
+	// other than bitacora.
+	if err := file.Chown(-1, gid); err != nil {
+		return false, fmt.Errorf("setting group %s on %s: %w", tokenGroupName, path, err)
+	}
+	if err := file.Chmod(0o640); err != nil {
+		return false, fmt.Errorf("setting %s to 0640: %w", path, err)
+	}
+	return true, nil
 }
 
 // writeHostID persists the identity the hub assigned. An existing host_id

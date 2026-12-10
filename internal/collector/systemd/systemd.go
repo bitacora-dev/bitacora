@@ -64,6 +64,12 @@ type Collector struct {
 	dial       func(context.Context) (Bus, error)
 	now        func() time.Time
 
+	// cgroupRoot and procRoot are where the recognizers read process
+	// membership from (tests point them at a fake tree).
+	cgroupRoot  string
+	procRoot    string
+	recognizers []recognizer
+
 	// mu serialises Collect: the runtime abandons a Collect that outlives
 	// its timeout without waiting for it, so the next cycle could otherwise
 	// overlap the previous one on the state below.
@@ -102,6 +108,12 @@ type unitState struct {
 	// fired, so the watch ends once a different invocation has finished.
 	watchLeft int
 	watchFrom string
+
+	// recognized holds the attributes a recognizer added this cycle;
+	// recognizerState is that recognizer's memory of the unit, carried
+	// between cycles (see recognizer.go).
+	recognized      schema.Labels
+	recognizerState any
 }
 
 // New returns a collector with production defaults.
@@ -110,6 +122,8 @@ func New() *Collector {
 		cursorPath: DefaultCursorPath,
 		dial:       dialSystemBus,
 		now:        time.Now,
+		cgroupRoot: DefaultCgroupRoot,
+		procRoot:   DefaultProcRoot,
 	}
 }
 
@@ -143,6 +157,15 @@ func (c *Collector) Init(_ context.Context, cfg collector.Config, host *collecto
 	}
 	if c.now == nil {
 		c.now = time.Now
+	}
+	if c.cgroupRoot == "" {
+		c.cgroupRoot = DefaultCgroupRoot
+	}
+	if c.procRoot == "" {
+		c.procRoot = DefaultProcRoot
+	}
+	if c.recognizers == nil {
+		c.recognizers = []recognizer{runnerRecognizer{cgroupRoot: c.cgroupRoot, procRoot: c.procRoot}}
 	}
 	c.units = map[string]*unitState{}
 	return nil
@@ -262,6 +285,8 @@ func (c *Collector) Collect(ctx context.Context, sink collector.Sink) error {
 		return err
 	}
 
+	c.recognize(services, next, now)
+
 	c.units = next
 	if full {
 		c.lastFull = now
@@ -329,6 +354,7 @@ func (c *Collector) carry(prev *unitState, row Unit) *unitState {
 		st.timer, st.timerLoaded = prev.timer, prev.timerLoaded
 		st.service, st.serviceLoaded = prev.service, prev.serviceLoaded
 		st.watchLeft, st.watchFrom = prev.watchLeft, prev.watchFrom
+		st.recognizerState = prev.recognizerState
 	}
 	return st
 }
@@ -539,6 +565,9 @@ func serviceItems(services []Unit, states map[string]*unitState) []schema.Invent
 		}
 		attrs["invocation_id"] = st.unit.InvocationID
 		attrs["control_group"] = st.service.ControlGroup
+		for k, v := range st.recognized {
+			attrs[k] = v
+		}
 		items = append(items, schema.InventoryItem{ID: u.Name, Name: u.Name, Attrs: dropEmpty(attrs)})
 	}
 	return items

@@ -607,6 +607,10 @@ type Summary struct {
 	// the panel on an empty list. The UI renders it and never recomputes it.
 	ScheduledJobs []schedule.Evaluation `json:"scheduled_jobs"`
 	Services      []ServiceSummary      `json:"services"`
+	// Runners are the visible services the agent recognized as self-hosted
+	// GitHub Actions runners (ADR-0031), with whether each is running a job.
+	// They follow the same visibility and staleness as Services.
+	Runners []RunnerSummary `json:"runners"`
 }
 
 // EventHistory is a bounded page of historical events. Events are not pruned
@@ -1030,7 +1034,7 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	scheduled, services, err := s.evaluateSystemdAndScheduledJobs(r.Context(), hostID, jobs, now, r.URL.Query().Get("all_units") == "true")
+	scheduled, services, runners, err := s.evaluateSystemdAndScheduledJobs(r.Context(), hostID, jobs, now, r.URL.Query().Get("all_units") == "true")
 	if err != nil {
 		http.Error(w, "evaluating scheduled jobs", http.StatusInternalServerError)
 		return
@@ -1078,6 +1082,7 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 
 		ScheduledJobs: scheduled,
 		Services:      services,
+		Runners:       runners,
 	}
 	if summary.Events == nil {
 		summary.Events = []schema.Event{}
@@ -1100,13 +1105,13 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 // declaration and the systemd inventory are the agent's last valid ones, and
 // the runs are whatever the job store knows right now. all=true also returns
 // units hidden by default (for the settings UI), each flagged with visible.
-func (s *Server) evaluateSystemdAndScheduledJobs(ctx context.Context, hostID string, recent []schema.Job, now time.Time, all bool) ([]schedule.Evaluation, []ServiceSummary, error) {
+func (s *Server) evaluateSystemdAndScheduledJobs(ctx context.Context, hostID string, recent []schema.Job, now time.Time, all bool) ([]schedule.Evaluation, []ServiceSummary, []RunnerSummary, error) {
 	if s.Inventories == nil {
-		return []schedule.Evaluation{}, []ServiceSummary{}, nil
+		return []schedule.Evaluation{}, []ServiceSummary{}, []RunnerSummary{}, nil
 	}
 	inv, ok, err := s.Inventories.GetInventory(ctx, hostID, schema.InventoryScheduledJob)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	var declared []schedule.Declaration
 	if ok {

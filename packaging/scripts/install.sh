@@ -1,0 +1,568 @@
+#!/usr/bin/env bash
+# Bitácora agent installer (ADR-0032).
+#
+# Served by the hub on GET /v1/agent/install.sh. It downloads the agent kit
+# from the same hub, verifies it, installs the agent and its helpers with
+# their systemd units, enrolls the machine with a one-time code (ADR-0027)
+# and starts the agent as the unprivileged bitacora user (ADR-0005).
+#
+#   curl -fsSL https://HUB/v1/agent/install.sh | sudo bash -s -- --hub https://HUB --code CODE
+#
+# Run it again without --code to update binaries and units on a working
+# installation: identity, token, agent.env, drop-ins and actions.json are left
+# alone. It never enables the package executor (ADR-0022).
+#
+# The whole body is one function called on the last line, so a truncated
+# download defines at most part of a function and runs nothing.
+
+bitacora_install_main() {
+  set -Eeuo pipefail
+  umask 022
+
+  # Oldest glibc bitacora-agent runs on: the kit builds it on AlmaLinux 8.
+  # Keep in sync with MIN_GLIBC in build-agent-kit.sh.
+  local -r MIN_GLIBC=2.28
+  local -r SOURCE_REPO=https://github.com/bitacora-dev/bitacora
+
+  local -r CONF_DIR=/etc/bitacora
+  local -r TOKEN_FILE=/etc/bitacora/token
+  local -r ENV_FILE=/etc/bitacora/agent.env
+  local -r HOST_ID_FILE=/var/lib/bitacora/host_id
+  local -r OUTBOUND_DIR=/var/lib/bitacora/spool/outbound
+  local -r REQUESTS_DIR=/var/lib/bitacora/package-actions/requests
+  local -r UNIT_DIR=/etc/systemd/system
+  local -r RUN_DST=/usr/bin/bitacora-run
+  local -r BACKUP_ROOT=/var/backups/bitacora
+  local -r AGENT_UNIT=bitacora-agent.service
+  local -r EXECUTOR_PATH_UNIT=bitacora-package-executor.path
+  local -r EXECUTOR_SERVICE_UNIT=bitacora-package-executor.service
+
+  # Binaries whose destination is read from the ExecStart= of their unit, so
+  # the installer and the unit files can never disagree about a path.
+  local -r UNIT_BINARIES="bitacora-agent bitacora-smart bitacora-vpn bitacora-dnf bitacora-package-executor"
+  # Units the installer may enable, in order. The package executor's units
+  # are installed but deliberately absent from this list.
+  local -r ENABLE_CANDIDATES="bitacora-agent.service bitacora-smart.timer bitacora-dnf.timer bitacora-vpn.timer"
+
+  local hub="" code="" replace=0 with_vpn=0 allow_loopback_http=0 u
+  # Set once a backup exists, so that any failure from then on says how to
+  # undo what was already done.
+  local backup=""
+
+  info() { printf '==> %s\n' "$*"; }
+  note() { printf '    %s\n' "$*"; }
+  warn() { printf 'warning: %s\n' "$*" >&2; }
+  die() {
+    printf '\nerror: %s\n' "$1" >&2
+    shift
+    local line
+    for line in "$@"; do printf '       %s\n' "$line" >&2; done
+    exit 1
+  }
+
+  usage() {
+    cat <<'USAGE'
+Usage: install.sh --hub https://HUB [--code CODE] [--replace] [--with-vpn]
+
+  --hub URL     the hub this installer was downloaded from (https:// only)
+  --code CODE   one-time enrollment code from the panel ("Add server");
+                required on a machine without an installation
+  --replace     with --code: replace an existing installation (for example,
+                to move this machine to another hub). The current host_id,
+                token and agent.env are backed up, and the outbound queue is
+                set aside because the new hub would reject it
+  --with-vpn    enable bitacora-vpn.timer (WireGuard status; it runs with
+                CAP_NET_ADMIN, so it is off unless asked for)
+  --help        show this help
+
+Without --code on a working installation, the installer updates binaries and
+unit files only, and keeps identity, token, agent.env and the enablement state
+it finds.
+
+Testing only:
+  --allow-insecure-http-on-loopback-for-testing
+                accept an http:// hub URL on 127.0.0.1, ::1 or localhost.
+                Never use it on a real machine.
+USAGE
+  }
+
+  # ---- Helpers ------------------------------------------------------------------
+
+  install_atomically() { # mode src dst
+    local mode=$1 src=$2 dst=$3
+    install -d -o root -g root -m 0755 "$(dirname "$dst")"
+    install -o root -g root -m "$mode" "$src" "$dst.new.$$"
+    mv -f "$dst.new.$$" "$dst"
+    printf '    installed %s\n' "$dst"
+  }
+
+  # wait_for_agent requires the agent active, then still active after the
+  # unit's RestartSec, so a crash loop is not reported as a success.
+  wait_for_agent() {
+    local _
+    for _ in $(seq 1 30); do
+      if systemctl is-active --quiet bitacora-agent.service; then
+        sleep 7
+        systemctl is-active --quiet bitacora-agent.service
+        return
+      fi
+      sleep 1
+    done
+    return 1
+  }
+
+  # redact hides anything shaped like a credential in log text on stdin.
+  redact() {
+    sed -E \
+      -e 's/([Bb]earer|[Bb]asic)[[:space:]]+[^[:space:]]+/\1 [REDACTED]/g' \
+      -e 's/((token|secret|password|code|authorization)[A-Za-z0-9_.-]*[[:space:]]*[=:][[:space:]]*)[^[:space:]]+/\1[REDACTED]/Ig' \
+      -e 's/[A-Za-z0-9_+=-]{24,}/[REDACTED]/g'
+  }
+
+  # write_restore_script writes <backup>/restore.sh, which puts back every file
+  # listed as present in manifest.txt, removes the ones listed as absent, and
+  # puts back the outbound queue of a replaced enrollment. Staged package
+  # requests are deliberately not put back: they would run.
+  write_restore_script() { # backup-dir
+    cat >"$1/restore.sh" <<'RESTORE'
+#!/usr/bin/env bash
+# Restores what the Bitácora installer replaced, from the files next to this
+# script. Files that did not exist before the install are removed, after
+# disabling the units they define.
+set -euo pipefail
+[ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+systemctl stop bitacora-agent.service 2>/dev/null || true
+while read -r state path; do
+  case "$state" in
+    present)
+      install -d "$(dirname "$path")"
+      cp -a "$HERE/files$path" "$path"
+      echo "restored $path"
+      ;;
+    absent)
+      case "$path" in
+        /etc/systemd/system/*) systemctl disable --now "$(basename "$path")" 2>/dev/null || true ;;
+      esac
+      if [ -e "$path" ]; then
+        rm -f "$path"
+        echo "removed $path (it did not exist before)"
+      fi
+      ;;
+  esac
+done <"$HERE/manifest.txt"
+
+if [ -d "$HERE/outbound-queue" ]; then
+  install -d -o bitacora -g bitacora -m 0750 /var/lib/bitacora/spool/outbound
+  find /var/lib/bitacora/spool/outbound -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+  find "$HERE/outbound-queue" -mindepth 1 -maxdepth 1 -exec mv -- {} /var/lib/bitacora/spool/outbound/ \;
+  echo "restored the outbound queue"
+fi
+
+systemctl daemon-reload
+if [ -e /etc/systemd/system/bitacora-agent.service ]; then
+  systemctl restart bitacora-agent.service
+  sleep 3
+  systemctl is-active bitacora-agent.service
+fi
+if [ -d "$HERE/pending-requests" ]; then
+  echo "Staged package requests set aside by the installer remain in $HERE/pending-requests."
+  echo "They are not put back on purpose: request the operation again from the panel."
+fi
+RESTORE
+    chmod 0700 "$1/restore.sh"
+  }
+
+  on_error() { # line
+    printf '\nerror: the installer stopped at line %s because a command failed (see above).\n' "$1" >&2
+    if [ -n "$backup" ]; then
+      printf '       Restore the previous state with: sudo bash %s/restore.sh\n' "$backup" >&2
+    fi
+  }
+  trap 'on_error $LINENO' ERR
+
+  # ---- Arguments --------------------------------------------------------------
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --hub)
+        [ $# -ge 2 ] || die "--hub needs a URL"
+        hub=$2
+        shift 2
+        ;;
+      --hub=*) hub=${1#--hub=}; shift ;;
+      --code)
+        [ $# -ge 2 ] || die "--code needs a value"
+        code=$2
+        shift 2
+        ;;
+      --code=*) code=${1#--code=}; shift ;;
+      --replace) replace=1; shift ;;
+      --with-vpn) with_vpn=1; shift ;;
+      --allow-insecure-http-on-loopback-for-testing) allow_loopback_http=1; shift ;;
+      -h | --help) usage; exit 0 ;;
+      *) die "unknown argument: $1" "Run with --help to see the options." ;;
+    esac
+  done
+
+  [ -n "$hub" ] || die "--hub is required" "Copy the complete command from the panel: it includes the hub URL."
+  hub=${hub%/}
+  if [[ "$hub" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$ ]] ||
+    [[ "$hub" =~ ^https://\[[0-9A-Fa-f:]+\](:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$ ]]; then
+    :
+  elif [ "$allow_loopback_http" -eq 1 ] && [[ "$hub" =~ ^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?$ ]]; then
+    warn "using plain HTTP to $hub (--allow-insecure-http-on-loopback-for-testing)"
+  else
+    die "the hub URL must start with https://" \
+      "The installer downloads code that runs as root and an enrollment secret" \
+      "travels with it, so it only talks to a hub over HTTPS."
+  fi
+  if [ -n "$code" ] && ! [[ "$code" =~ ^[A-Za-z0-9_-]{16,128}$ ]]; then
+    # The value itself is never echoed: it is a credential until it is used.
+    die "the enrollment code is malformed" "Generate a new one in the panel and copy the whole command again."
+  fi
+  if [ "$replace" -eq 1 ] && [ -z "$code" ]; then
+    die "--replace needs --code" "Replacing an installation enrolls this machine again, which takes a new code from the panel."
+  fi
+
+  # ---- 1. Preflight: nothing is changed before this passes ----------------------
+  info "Checking this machine"
+  local problems=() tool
+  [ "$(id -u)" -eq 0 ] || problems+=("must run as root (pipe it into 'sudo bash -s -- ...')")
+  [ "$(uname -s)" = Linux ] || problems+=("Linux is required, found $(uname -s)")
+  [ "$(uname -m)" = x86_64 ] || problems+=("x86_64 (amd64) is required, found $(uname -m); other architectures are not supported yet")
+  if [ ! -d /run/systemd/system ] || ! command -v systemctl >/dev/null 2>&1; then
+    problems+=("systemd must be the running init system")
+  fi
+  local glibc=""
+  glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '$1 == "glibc" {print $2}') || glibc=""
+  if [ -z "$glibc" ] && command -v ldd >/dev/null 2>&1; then
+    glibc=$(ldd --version 2>&1 | awk 'NR == 1 && /GLIBC|GNU libc/ {print $NF}') || glibc=""
+  fi
+  if [ -z "$glibc" ]; then
+    problems+=("glibc $MIN_GLIBC or newer is required, and none was found (musl-based systems are not supported)")
+  elif [ "$(printf '%s\n%s\n' "$glibc" "$MIN_GLIBC" | sort -V | head -n 1)" != "$MIN_GLIBC" ]; then
+    problems+=("glibc $MIN_GLIBC or newer is required, found $glibc")
+  fi
+  for tool in curl sha256sum tar gzip install find grep sed awk sort head seq mktemp stat date getent useradd usermod; do
+    command -v "$tool" >/dev/null 2>&1 || problems+=("required tool not found: $tool")
+  done
+  if [ ${#problems[@]} -gt 0 ]; then
+    die "this machine cannot run the Bitácora agent installer; nothing was changed" "${problems[@]}"
+  fi
+
+  # ---- 2. Existing installation --------------------------------------------------
+  local has_host_id=0 has_token=0 mode
+  [ -e "$HOST_ID_FILE" ] && has_host_id=1
+  [ -e "$TOKEN_FILE" ] && has_token=1
+  if [ "$has_host_id" -eq 0 ] && [ "$has_token" -eq 0 ]; then
+    [ -n "$code" ] || die "this machine has no Bitácora installation and no enrollment code was given" \
+      "Copy the complete command from the panel (\"Add server\"): it carries a one-time code."
+    mode=fresh
+  elif [ -n "$code" ] && [ "$replace" -eq 0 ]; then
+    die "this machine already has a Bitácora agent installation; nothing was changed" \
+      "host_id: $([ "$has_host_id" -eq 1 ] && echo present || echo absent), token: $([ "$has_token" -eq 1 ] && echo present || echo absent)." \
+      "- To update its binaries and units and keep its identity, run the installer" \
+      "  again without --code." \
+      "- To enroll it again (for example, to move it to another hub), add --replace." \
+      "  Its host_id, token and agent.env are backed up first, and its outbound" \
+      "  queue is set aside. The enrollment code was not used."
+  elif [ -n "$code" ]; then
+    mode=replace
+  elif [ "$has_host_id" -eq 1 ] && [ "$has_token" -eq 1 ]; then
+    mode=update
+  else
+    die "this installation is incomplete (host_id: $([ "$has_host_id" -eq 1 ] && echo present || echo absent), token: $([ "$has_token" -eq 1 ] && echo present || echo absent)); nothing was changed" \
+      "Enroll it again with a new code from the panel: add --code CODE --replace."
+  fi
+
+  if systemctl is-active --quiet "$EXECUTOR_SERVICE_UNIT" 2>/dev/null; then
+    die "$EXECUTOR_SERVICE_UNIT is running a package operation right now; nothing was changed" \
+      "Wait until it finishes and run the installer again."
+  fi
+
+  if [ "$mode" = update ] && [ -r "$ENV_FILE" ]; then
+    local configured_hub
+    configured_hub=$(sed -n 's/^BITACORA_HUB_URL=//p' "$ENV_FILE" | tail -n 1)
+    configured_hub=${configured_hub%/}
+    if [ -n "$configured_hub" ] && [ "$configured_hub" != "$hub" ]; then
+      warn "this agent reports to $configured_hub, and the kit comes from $hub."
+      warn "agent.env is not changed; use --code and --replace to move the agent to another hub."
+    fi
+  fi
+
+  # ---- 3. Download and verify -----------------------------------------------------
+  local tmp
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/bitacora-install.XXXXXXXX")
+  # shellcheck disable=SC2064 # expand now: tmp is local to this function
+  trap "rm -rf '$tmp'" EXIT
+
+  local curl_opts=(-fsS --retry 3 --connect-timeout 15 --max-time 900)
+  if [[ "$hub" == https://* ]]; then
+    curl_opts+=(--proto "=https" --tlsv1.2)
+  else
+    curl_opts+=(--proto "=http")
+  fi
+  info "Downloading the agent kit from $hub"
+  curl "${curl_opts[@]}" -o "$tmp/linux-amd64.tar.gz.sha256" "$hub/v1/agent/linux-amd64.tar.gz.sha256" ||
+    die "could not download the kit checksum from $hub; nothing was changed" \
+      "A 404 means this hub was deployed without the agent kit (ADR-0032)."
+  curl "${curl_opts[@]}" -o "$tmp/linux-amd64.tar.gz" "$hub/v1/agent/linux-amd64.tar.gz" ||
+    die "could not download the kit from $hub; nothing was changed"
+
+  local expected actual
+  expected=$(awk 'NR == 1 {print $1}' "$tmp/linux-amd64.tar.gz.sha256")
+  [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || die "the kit checksum served by $hub is malformed; nothing was changed"
+  actual=$(sha256sum "$tmp/linux-amd64.tar.gz" | awk '{print $1}')
+  [ "$actual" = "$expected" ] || die "the downloaded kit does not match its checksum; nothing was changed" \
+    "expected $expected" "got      $actual" \
+    "The download is corrupt or was modified. Try again; if it persists, check the hub."
+  info "Kit checksum verified: $actual"
+
+  # Only plain files and directories with the kit's own shape: no absolute
+  # paths, no '..', no links or devices.
+  local listing
+  listing=$(tar -tvzf "$tmp/linux-amd64.tar.gz") || die "the kit archive cannot be read; nothing was changed"
+  if grep -qv '^[-d]' <<<"$listing"; then
+    die "the kit contains something other than plain files and directories; nothing was changed"
+  fi
+  local member
+  while IFS= read -r member; do
+    [[ "$member" =~ ^((bin|systemd|scripts)/?|(bin|systemd|scripts)/[A-Za-z0-9._-]+|COMMIT|SHA256SUMS)$ ]] ||
+      die "the kit contains an unexpected entry: $member; nothing was changed"
+  done < <(tar -tzf "$tmp/linux-amd64.tar.gz")
+
+  local kit="$tmp/kit"
+  mkdir "$kit"
+  tar -xzf "$tmp/linux-amd64.tar.gz" -C "$kit" --no-same-owner ||
+    die "the kit archive cannot be extracted; nothing was changed"
+
+  [ -f "$kit/SHA256SUMS" ] || die "the kit has no SHA256SUMS; nothing was changed"
+  if grep -Evq '^[0-9a-f]{64}  [A-Za-z0-9._/-]+$' "$kit/SHA256SUMS"; then
+    die "the kit's SHA256SUMS is malformed; nothing was changed"
+  fi
+  (cd "$kit" && sha256sum --check --strict --quiet SHA256SUMS) ||
+    die "a file inside the kit does not match SHA256SUMS; nothing was changed"
+  local listed present
+  listed=$(awk '{print $2}' "$kit/SHA256SUMS" | LC_ALL=C sort)
+  present=$(cd "$kit" && find . -type f ! -name SHA256SUMS -printf '%P\n' | LC_ALL=C sort)
+  [ "$listed" = "$present" ] || die "the kit's files and SHA256SUMS disagree; nothing was changed"
+
+  local f
+  for f in COMMIT scripts/provision-user.sh bin/bitacora-run systemd/bitacora-agent.env.example; do
+    [ -f "$kit/$f" ] || die "the kit is missing $f; nothing was changed"
+  done
+  local bin
+  for bin in $UNIT_BINARIES; do
+    [ -f "$kit/bin/$bin" ] || die "the kit is missing bin/$bin; nothing was changed"
+    [ -f "$kit/systemd/$bin.service" ] || die "the kit is missing systemd/$bin.service; nothing was changed"
+  done
+  # ADR-0020: an agent built without cgo carries a journald stub that only
+  # reports this error. It must never be installed.
+  if grep -qaF 'requires cgo and libsystemd' "$kit/bin/bitacora-agent"; then
+    die "the kit's bitacora-agent was built without journald (ADR-0020); nothing was changed"
+  fi
+  local kit_commit
+  kit_commit=$(head -n 1 "$kit/COMMIT")
+  [[ "$kit_commit" =~ ^([0-9a-f]{7,40}|unknown)$ ]] || die "the kit's COMMIT is malformed; nothing was changed"
+
+  # Every destination comes from the ExecStart= of the kit's own unit.
+  local -A dest=()
+  local exec_start
+  for bin in $UNIT_BINARIES; do
+    exec_start=$(sed -n 's/^ExecStart=//p' "$kit/systemd/$bin.service" | head -n 1 | awk '{print $1}')
+    [[ "$exec_start" =~ ^/usr/(bin|libexec/bitacora)/$bin$ ]] ||
+      die "systemd/$bin.service starts '$exec_start', not a path the installer accepts; nothing was changed"
+    dest[$bin]=$exec_start
+  done
+  dest[bitacora-run]=$RUN_DST
+  local units=()
+  for f in "$kit"/systemd/*.service "$kit"/systemd/*.timer "$kit"/systemd/*.path; do
+    [ -f "$f" ] && units+=("$(basename "$f")")
+  done
+
+  # ---- Plan -------------------------------------------------------------------------
+  echo
+  info "Installing the Bitácora agent kit, commit $kit_commit ($mode)"
+  case "$mode" in
+    fresh) note "New installation: enroll this machine with the one-time code." ;;
+    replace) note "Replace the existing installation: back up host_id, token and agent.env," \
+      && note "set the outbound queue aside and enroll this machine again." ;;
+    update) note "Update binaries and unit files; identity, token and agent.env stay as they are." ;;
+  esac
+  echo
+
+  # ---- Backup (update and replace) -----------------------------------------------
+  local was_active_agent=0 was_active_executor_path=0
+  local -A existed=()
+  for u in "${units[@]}"; do
+    [ -e "$UNIT_DIR/$u" ] && existed[$u]=1
+  done
+  if [ "$mode" != fresh ]; then
+    local ts
+    ts=$(date -u +%Y%m%dT%H%M%SZ)
+    backup="$BACKUP_ROOT/$ts"
+    install -d -o root -g root -m 0700 "$BACKUP_ROOT"
+    if ! mkdir -m 0700 "$backup" 2>/dev/null; then
+      backup="$BACKUP_ROOT/$ts-$$"
+      mkdir -m 0700 "$backup"
+    fi
+    mkdir -m 0700 "$backup/files"
+    {
+      echo "# Bitácora installer backup: $mode to kit commit $kit_commit"
+      for bin in "${!dest[@]}"; do echo "file ${dest[$bin]}"; done
+      for u in "${units[@]}"; do echo "file $UNIT_DIR/$u"; done
+      if [ "$mode" = replace ]; then
+        echo "file $HOST_ID_FILE"
+        echo "file $TOKEN_FILE"
+        echo "file $ENV_FILE"
+      fi
+    } >"$backup/targets"
+    local path
+    : >"$backup/manifest.txt"
+    while read -r _ path; do
+      if [ -e "$path" ]; then
+        cp -a --parents "$path" "$backup/files"
+        echo "present $path" >>"$backup/manifest.txt"
+      else
+        echo "absent $path" >>"$backup/manifest.txt"
+      fi
+    done < <(grep '^file ' "$backup/targets")
+    rm -f "$backup/targets"
+    write_restore_script "$backup"
+    info "Backed up everything this run replaces to $backup"
+    note "To undo it: sudo bash $backup/restore.sh"
+
+    systemctl is-active --quiet "$AGENT_UNIT" && was_active_agent=1
+    systemctl is-active --quiet "$EXECUTOR_PATH_UNIT" && was_active_executor_path=1
+    info "Stopping $AGENT_UNIT"
+    systemctl stop "$AGENT_UNIT" 2>/dev/null || true
+    # So that moving staged requests out below cannot start the executor.
+    [ "$was_active_executor_path" -eq 0 ] || systemctl stop "$EXECUTOR_PATH_UNIT"
+
+    if [ -d "$REQUESTS_DIR" ] && [ -n "$(find "$REQUESTS_DIR" -mindepth 1 -maxdepth 1 ! -type d -print -quit)" ]; then
+      mkdir -m 0700 "$backup/pending-requests"
+      find "$REQUESTS_DIR" -mindepth 1 -maxdepth 1 ! -type d -exec mv -- {} "$backup/pending-requests/" \;
+      warn "staged package requests were set aside in $backup/pending-requests and NOT executed."
+      warn "If you still want that operation, request it again from the panel."
+    fi
+    if [ "$mode" = replace ]; then
+      if [ -d "$OUTBOUND_DIR" ] && [ -n "$(find "$OUTBOUND_DIR" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
+        mkdir -m 0700 "$backup/outbound-queue"
+        find "$OUTBOUND_DIR" -mindepth 1 -maxdepth 1 -exec mv -- {} "$backup/outbound-queue/" \;
+        note "Outbound queue of the previous enrollment set aside in $backup/outbound-queue"
+      fi
+      # Moved, not copied: enroll must start from no identity and no token.
+      rm -f "$HOST_ID_FILE" "$TOKEN_FILE" "$ENV_FILE"
+    fi
+  fi
+
+  local failed_hint="Nothing else was changed after this point."
+  [ -z "$backup" ] || failed_hint="Restore the previous state with: sudo bash $backup/restore.sh"
+
+  # ---- 4. User, directories, binaries and units ----------------------------------
+  info "Provisioning the bitacora user and its directories"
+  bash "$kit/scripts/provision-user.sh" || die "provision-user.sh failed" "$failed_hint"
+
+  info "Installing binaries"
+  for bin in "${!dest[@]}"; do
+    install_atomically 0755 "$kit/bin/$bin" "${dest[$bin]}"
+  done
+  info "Installing unit files"
+  for u in "${units[@]}"; do
+    install_atomically 0644 "$kit/systemd/$u" "$UNIT_DIR/$u"
+  done
+  systemctl daemon-reload
+
+  # ---- 5. agent.env and enrollment (fresh and replace) ---------------------------
+  if [ "$mode" != update ]; then
+    install -d -o root -g bitacora -m 0750 "$CONF_DIR"
+    grep -q '^BITACORA_HUB_URL=' "$kit/systemd/bitacora-agent.env.example" ||
+      die "the kit's bitacora-agent.env.example has no BITACORA_HUB_URL line" "$failed_hint"
+    sed "s|^BITACORA_HUB_URL=.*|BITACORA_HUB_URL=$hub|" "$kit/systemd/bitacora-agent.env.example" >"$ENV_FILE.new"
+    chown root:bitacora "$ENV_FILE.new"
+    chmod 0640 "$ENV_FILE.new"
+    mv -f "$ENV_FILE.new" "$ENV_FILE"
+    info "Wrote $ENV_FILE"
+
+    info "Enrolling this machine with $hub"
+    # The code goes through a pipe, never an argument of the enroll command.
+    if ! printf '%s\n' "$code" | "${dest[bitacora-agent]}" enroll -hub "$hub" -code - -token-file "$TOKEN_FILE" -host-id-path "$HOST_ID_FILE"; then
+      die "the hub did not accept the enrollment code" \
+        "Codes are single-use and expire after 15 minutes: generate a new command in the panel." \
+        "$failed_hint"
+    fi
+    # ---- 6. Token and configuration permissions (ADR-0020) -----------------------
+    chown root:bitacora "$TOKEN_FILE"
+    chmod 0640 "$TOKEN_FILE"
+    chown root:bitacora "$CONF_DIR"
+    chmod 0750 "$CONF_DIR"
+  else
+    local token_mode conf_mode
+    token_mode=$(stat -c '%U:%G %a' "$TOKEN_FILE")
+    conf_mode=$(stat -c '%U:%G %a' "$CONF_DIR")
+    [ "$token_mode" = "root:bitacora 640" ] || warn "$TOKEN_FILE is $token_mode, expected root:bitacora 640 (left unchanged)"
+    [ "$conf_mode" = "root:bitacora 750" ] || warn "$CONF_DIR is $conf_mode, expected root:bitacora 750 (left unchanged)"
+  fi
+
+  # ---- 7. Enable and start ------------------------------------------------------------
+  info "Enabling units"
+  for u in $ENABLE_CANDIDATES; do
+    [ -e "$UNIT_DIR/$u" ] || continue
+    if [ "$mode" != fresh ] && [ -n "${existed[$u]:-}" ] &&
+      { [ "$mode" = update ] || [ "$u" != bitacora-agent.service ]; }; then
+      # On an existing installation keep what the operator chose: never turn
+      # on a helper they turned off, never turn off one they turned on. Only
+      # a replaced enrollment always enables the agent it just enrolled.
+      if [ "$u" = bitacora-vpn.timer ] && [ "$with_vpn" -eq 1 ]; then
+        systemctl enable --now "$u"
+      fi
+      continue
+    fi
+    case "$u" in
+      bitacora-agent.service) systemctl enable "$u" ;;
+      bitacora-smart.timer)
+        systemctl enable --now "$u"
+        command -v smartctl >/dev/null 2>&1 ||
+          warn "smartctl is not installed: bitacora-smart will report that it cannot read disks (install smartmontools)"
+        ;;
+      bitacora-dnf.timer)
+        if command -v dnf >/dev/null 2>&1; then systemctl enable --now "$u"; fi
+        ;;
+      bitacora-vpn.timer)
+        if [ "$with_vpn" -eq 1 ]; then systemctl enable --now "$u"; fi
+        ;;
+    esac
+  done
+  [ "$was_active_executor_path" -eq 0 ] || systemctl start "$EXECUTOR_PATH_UNIT"
+
+  if [ "$mode" != update ] || [ "$was_active_agent" -eq 1 ] || [ "$(systemctl is-enabled "$AGENT_UNIT" 2>/dev/null || true)" = enabled ]; then
+    info "Starting $AGENT_UNIT"
+    systemctl restart "$AGENT_UNIT"
+    if ! wait_for_agent; then
+      echo >&2
+      echo "Last agent log lines:" >&2
+      journalctl -u "$AGENT_UNIT" -n 20 --no-pager -o cat 2>&1 | redact >&2 || true
+      die "$AGENT_UNIT did not stay active" "Inspect it with: journalctl -u $AGENT_UNIT" "$failed_hint"
+    fi
+  else
+    warn "$AGENT_UNIT was neither running nor enabled before the update; it was left stopped"
+  fi
+
+  # ---- Summary ---------------------------------------------------------------------------
+  echo
+  info "Done. Unit state:"
+  for u in bitacora-agent.service bitacora-smart.timer bitacora-dnf.timer bitacora-vpn.timer "$EXECUTOR_PATH_UNIT"; do
+    [ -e "$UNIT_DIR/$u" ] || continue
+    printf '    %-36s %-10s %s\n' "$u" "$(systemctl is-enabled "$u" 2>/dev/null || true)" "$(systemctl is-active "$u" 2>/dev/null || true)"
+  done
+  echo
+  note "The package executor is installed but not enabled (ADR-0022). Enabling it"
+  note "is a manual, per-host decision: see packaging/README.md in the source."
+  [ "$with_vpn" -eq 1 ] || note "bitacora-vpn.timer stays off unless you run the installer with --with-vpn."
+  command -v dnf >/dev/null 2>&1 || note "bitacora-dnf.timer is not enabled: this machine has no dnf."
+  [ -z "$backup" ] || note "Backup and restore script: $backup"
+  note "Agent and helpers built from: $SOURCE_REPO/tree/$kit_commit"
+}
+
+bitacora_install_main "$@"

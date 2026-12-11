@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -259,14 +260,18 @@ func TestCollectorConfiguresRequestDir(t *testing.T) {
 // an agent buffer that fsyncs every line of a large apt output.
 type blockingSink struct {
 	recordingSink
-	entered, release chan struct{}
+	entered, release, timedOut chan struct{}
+	started                    atomic.Bool
 }
 
 func (s *blockingSink) LogLines(source string, lines []collector.LogLine) {
-	select {
-	case s.entered <- struct{}{}:
-		<-s.release
-	default:
+	if s.started.CompareAndSwap(false, true) {
+		close(s.entered)
+		select {
+		case <-s.release:
+		case <-time.After(5 * time.Second):
+			close(s.timedOut)
+		}
 	}
 	s.recordingSink.LogLines(source, lines)
 }
@@ -289,10 +294,21 @@ func TestCollectorDoesNotOverlapASlowImport(t *testing.T) {
 	if err := c.Init(context.Background(), nil, &collector.HostInfo{ID: "host-a"}); err != nil {
 		t.Fatal(err)
 	}
-	sink := &blockingSink{entered: make(chan struct{}), release: make(chan struct{})}
+	sink := &blockingSink{entered: make(chan struct{}), release: make(chan struct{}), timedOut: make(chan struct{})}
+	defer func() {
+		select {
+		case <-sink.release:
+		default:
+			close(sink.release)
+		}
+	}()
 	first := make(chan error, 1)
 	go func() { first <- c.Collect(context.Background(), sink) }()
-	<-sink.entered
+	select {
+	case <-sink.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first cycle did not enter the slow import")
+	}
 
 	// The runtime gave up on the first cycle (its timeout is short) and
 	// starts the next one while the first is still importing. The next one
@@ -310,8 +326,18 @@ func TestCollectorDoesNotOverlapASlowImport(t *testing.T) {
 		t.Fatal("an overlapping cycle waited for the slow import")
 	}
 	close(sink.release)
-	if err := <-first; err != nil {
-		t.Fatal(err)
+	select {
+	case err := <-first:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("first cycle did not finish after release")
+	}
+	select {
+	case <-sink.timedOut:
+		t.Fatal("slow import timed out before release")
+	default:
 	}
 	if len(sink.jobs) != 1 {
 		t.Fatalf("jobs = %d, want the result imported exactly once", len(sink.jobs))

@@ -284,3 +284,133 @@ Lado hub (`internal/schedule`, `internal/hubapi`):
 - **Pendiente, fuera de esta implementación:** limpiar preferencias de
   unidades que ya no existen y calcular la caducidad con el reloj del agente
   frente al del hub.
+
+## Enmienda propuesta: continuidad del historial de ejecuciones
+
+- **Estado de esta enmienda:** Propuesto; ADR-0031 sigue aceptado sin cambios
+  hasta que se apruebe esta enmienda.
+- **Alcance:** historial de servicios asociados a temporizadores systemd y
+  condiciones para retirar `operations`. No autoriza retirar el colector ahora.
+
+### Brecha comprobada
+
+`internal/collector/operations/outbox.go:55-96` lee los eventos completos
+secuencialmente desde un cursor de inode y desplazamiento y lo guarda tras el
+lote (`:26-29`, `:160-177`). Esa lectura permite recuperar entradas aún
+presentes después de una parada; no prueba por sí sola entrega sin pérdida ante
+rotación, truncado o caída entre entrega y persistencia. En cambio,
+`internal/collector/systemd/systemd.go:435-469` recorre solo servicios de
+los temporizadores descubiertos y compara el `InvocationID` actual con el
+último guardado. Dos ejecuciones entre sondeos, o durante una parada, dejan
+solo la última observable; un servicio sin temporizador descubierto queda fuera.
+El cursor actual no reconstruye las invocaciones intermedias.
+
+También difieren los contratos: `operations/outbox.go:110-120,128-158`
+deriva estado del código de salida y la próxima fecha del JSON de horarios;
+`systemd/jobs.go:89-105,119-137` usa `Result` y `NextElapse`. Un código no
+nulo puede ser éxito según `SuccessExitStatus=`. El lector existente de
+journald reanuda con cursor (`internal/collector/journald/reader_linux.go:28-49`),
+pero sin cursor empieza al final y el colector actual guarda su cursor tras
+entregar líneas (`internal/collector/journald/journald.go:138-172`): eso no
+es todavía una garantía transaccional de historial de Jobs.
+
+### Alternativas
+
+| Mecanismo | Continuidad y permisos (ADR-0005 y ADR-0012) | Coste y cardinalidad (ADR-0024 y ADR-0006) |
+|---|---|---|
+| **Journal con cursor durable**, a través del lector journald existente: correlacionar registros estructurados de inicio y final por host, unidad e invocación; persistir progreso solo después de aceptar duraderamente los Jobs. | Puede recuperar varias ejecuciones y paradas dentro de la retención disponible. Requiere acceso al journal de sistema mediante el grupo `systemd-journal` o permiso equivalente de lectura; el agente sigue sin root. Solo lee journal y D-Bus y escribe estado propio bajo `/var/lib/bitacora`; no ejecuta comandos ni modifica unidades. La disponibilidad de campos y registros de final/resultados debe demostrarse para las versiones y tipos de servicio soportados: no se presupone que todo journal contenga esa evidencia. | Lectura, correlación y recuperación consumen CPU, memoria y E/S; usar lotes y estado acotados, medir el agente completo en régimen permanente y durante recuperación, y respetar ≤ 60 MiB RSS y ≤ 2 % de un core en régimen permanente. No hay cifra incremental medida. Identificadores de invocación, cursores y unidades van en Jobs/eventos, nunca como etiquetas de métricas; las series activas del host siguen ≤ 2000. |
+| **Aceptar la brecha con indicador visible**: conservar el sondeo y mostrar «el historial puede estar incompleto desde <hora>». | Sin grupo adicional al acceso de lectura de D-Bus; sin root, ejecución ni escrituras ajenas. Es barato, pero no recupera ninguna ejecución ausente y no satisface el objetivo de paridad: el indicador debe sobrevivir a reinicios y quedar visible hasta resolución explícita. | Menos lectura y estado que el journal, pero debe medirse con el mismo presupuesto completo; sin costes cuantificados. Marca de tiempo como dato, no etiqueta; respetar ≤ 2000 series por host. |
+
+### Recomendación y límites de la garantía
+
+Se propone el journal con cursor durable, condicionado a demostrar que los
+registros estructurados disponibles permiten reconstruir inequívocamente cada
+invocación y su resultado. No interpretar texto localizado como contrato ni
+inventar un resultado si falta evidencia. La recuperación solo garantiza las
+ejecuciones cuyos registros necesarios se conservaron y son legibles desde el
+punto inicial acreditado. Rotación o vacío del journal, cursor inválido,
+permisos insuficientes, campos ausentes o retención menor que la parada rompen
+esa garantía: señalar un intervalo de historial incompleto con su límite
+temporal conocido, sin presentarlo como completo ni avanzar silenciosamente.
+La marca alternativa es degradación visible, no autorización para retirar
+`operations`. La primera instalación no puede prometer historia anterior al
+punto desde el que se comprueba la cobertura.
+
+El cursor de Jobs debe ser independiente del cursor de logs o compartir un
+protocolo de confirmación que impida que un consumidor adelante al otro. Un
+Job usa una identidad estable por host, unidad e invocación compatible con
+`systemd/jobs.go:23-30`; el almacenamiento durable precede al avance atómico
+del cursor. Una caída entre ambos puede repetir la entrega, que debe ser
+idempotente de extremo a extremo. Limitar lotes, memoria, estado pendiente y
+reintentos sin descartar registros silenciosamente; si se alcanza un límite,
+señalar degradación y conservar el punto de reanudación. Los permisos, la
+persistencia y retención del journal son prerrequisitos operativos que deben
+comprobarse, no una acción del agente para reconfigurar el host.
+
+### Semántica común durante la transición
+
+Para unidades descubiertas por temporizador prevalece systemd: la próxima
+fecha es el `NextElapse` vigente del temporizador, no una extrapolación del
+horario JSON; si no está disponible es desconocida, nunca cero interpretado
+como una fecha ni una fecha inventada. Es una observación actual, no una
+promesa de que la ejecución sucederá. Con varios temporizadores para una misma
+unidad se usa la próxima fecha válida más temprana; si no puede determinarse,
+se expone como desconocida. Los Jobs históricos recuperados no reciben una
+próxima fecha retroactiva calculada con el valor actual. La declaración de
+ADR-0030 sigue aplicándose a trabajos no descubiertos.
+
+El estado de cada ejecución procede del resultado de systemd: `success` →
+éxito, `timeout` → timeout, `signal`, `core-dump`, `oom-kill` y `watchdog` →
+terminado por señal, demás resultados conocidos de fallo → fallo. El código
+de salida se conserva como dato y no invalida el resultado systemd; si este
+no puede demostrarse, el estado es desconocido y no se fabrica un éxito o
+fallo. Durante la transición `operations` conserva su semántica actual; sus
+valores no se consideran equivalentes hasta que una implementación posterior
+aplique este contrato y pruebe las diferencias. Los estados de programación y
+la prioridad de `running` y de declaraciones existentes siguen ADR-0031.
+
+### Criterios de aceptación para la implementación posterior
+
+- [ ] Demostrar con fixtures reales anonimizados y una prueba de integración
+  sobre las versiones systemd soportadas qué registros y campos permiten
+  identificar inicio, final, resultado e invocación, incluidos fallos antes de
+  `ExecStart`, señales, timeout y `SuccessExitStatus=`. Si no se puede
+  reconstruir un caso, declarar la limitación visible y bloquear su paridad.
+- [ ] Generar al menos dos ejecuciones distintas de una unidad entre sondeos y
+  otras dos mientras el agente está parado; reiniciarlo con journal persistente
+  y verificar en el destino durable exactamente un Job por invocación, con ID,
+  tiempos y resultado correctos. Repetir con corte tras append durable y antes
+  del cursor, y con fallo antes del append: sin pérdidas ni duplicados.
+- [ ] Probar reinicio de host, rotación y retención, cursor ausente, inválido
+  o fuera de retención, journal volátil, permisos denegados, registros
+  incompletos y saturación del buffer. La recuperación mantiene el cursor
+  seguro y muestra el intervalo incompleto cuando no puede probar continuidad.
+- [ ] Probar varios temporizadores por servicio, unidades sin temporizador,
+  altas y bajas entre sondeos y ejecución manual de una unidad asociada. La
+  cobertura de asociaciones históricas y el origen de cada invocación deben
+  demostrarse; los casos no atribuibles no se etiquetan falsamente como timer.
+- [ ] Aplicar y probar la semántica de próxima fecha y estado anterior, sin
+  cambiar silenciosamente el significado del historial existente; cubrir
+  temporizador inactivo, fechas desconocidas y desacuerdo con el JSON.
+- [ ] Medir RSS y CPU del agente completo según ADR-0024 con catálogo completo,
+  carga representativa y recuperación; documentar también tiempo y recursos
+  de recuperación. Cumplir límites de régimen permanente y ≤ 2000 series por
+  host sin etiquetas de alta cardinalidad. Verificar lectura sin root ni exec.
+
+### Puerta de retirada de `operations`
+
+- [ ] En cada host afectado, comparar el inventario de unidades y un periodo
+  representativo de ejecuciones contra el outbox, con pruebas de paradas y
+  reinicios y sin lagunas de journal; reconciliar cada evento por unidad,
+  tiempo y resultado sin exigir que sus IDs históricos sean iguales.
+- [ ] Cubrir todos los trabajos antes observados, incluidos los que no tengan
+  temporizador descubierto o cuya asociación histórica no pueda demostrarse;
+  mientras haya alguno sin cobertura, mantener `operations` para él.
+- [ ] Definir un corte durable por unidad y una única fuente activa a cada lado
+  del corte, con reconciliación e idempotencia para evitar huecos y duplicados;
+  preservar los Jobs históricos. No correr ambos productores sobre la misma
+  unidad sin una deduplicación demostrada.
+- [ ] Verificar permisos y retención suficientes para la ventana de parada
+  acordada, cobertura continua, criterios anteriores y aceptación del operador.
+  Una marca de historia incompleta no sustituye esta prueba. Solo entonces una
+  tarea separada puede retirar el colector y sus rutas específicas del host.

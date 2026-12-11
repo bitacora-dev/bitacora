@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchEventHistory, fetchHosts, fetchInventory, fetchLogHistory, hasInstant } from "./api";
+import { createEnrollment, fetchEventHistory, fetchHosts, fetchInventory, fetchLogHistory, hasInstant } from "./api";
 
 describe("fetchHosts", () => {
   afterEach(() => {
@@ -80,5 +80,31 @@ describe("hasInstant", () => {
     expect(hasInstant("")).toBe(false);
     expect(hasInstant(undefined)).toBe(false);
     expect(hasInstant("2026-09-19T11:31:18Z")).toBe(true);
+  });
+});
+
+describe("createEnrollment", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("asks for a single-use code, never for a host token", async () => {
+    vi.stubGlobal("localStorage", { getItem: vi.fn().mockReturnValue("device-token") });
+    const body = { code: "abc", label: "vps", expires_at: "2026-12-10T10:15:00Z", enroll_command: "x", agent_kit_available: true };
+    const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status: 201 }));
+    vi.stubGlobal("fetch", fetch);
+
+    await expect(createEnrollment("vps")).resolves.toEqual(body);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledWith("/v1/enrollments", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer device-token" },
+      body: JSON.stringify({ name: "vps" }),
+    });
+  });
+
+  it("reports the hub's error", async () => {
+    vi.stubGlobal("localStorage", { getItem: vi.fn().mockReturnValue(null) });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("forbidden", { status: 403 })));
+
+    await expect(createEnrollment()).rejects.toThrow("POST /v1/enrollments -> 403: forbidden");
   });
 });

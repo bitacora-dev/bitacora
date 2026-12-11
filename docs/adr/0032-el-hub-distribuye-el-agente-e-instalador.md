@@ -330,3 +330,26 @@ para una tarea aparte.
   guion de restauración se probaron en un contenedor con un `systemctl`
   simulado, no con systemd real.
 
+
+Segunda parte (panel «Añadir servidor»), 2026-12-10.
+
+- El panel ya no llama a `POST /v1/hosts` ni muestra el token: pide un código
+  con `POST /v1/enrollments` y muestra la orden de arriba. Si la página no se
+  sirve por HTTPS no pide código y explica por qué; si `agent_kit_available`
+  es `false` dice que el hub no tiene el paquete, y si falta el campo, que el
+  hub es anterior a este ADR. En esos dos casos el código emitido caduca sin
+  mostrarse.
+- **Cómo reconoce al servidor nuevo:** en `GET /v1/hosts`, un host cuyo
+  credencial (`created_at`) es posterior a la emisión del código, calculada
+  como `expires_at` menos los 15 minutos. Las dos marcas son del reloj del
+  hub, así que un navegador con la hora mal no confunde un host antiguo con el
+  nuevo. Si se dio un nombre, gana el host con ese nombre. «Informando» es
+  `last_seen_at` o `token_last_seen_at` con valor.
+- **Plazos:** consulta a la cadencia de ADR-0024; a los 5 minutos sin informe
+  dice qué revisar y ofrece un código nuevo; deja de consultar al minuto de
+  caducar un código sin canjear, o 10 minutos después de la caducidad si se
+  canjeó y el servidor no llega a informar. La cuenta atrás se mide con el
+  reloj del navegador desde que llegó el código.
+- Pendiente: el enlace al código fuente del commit que sirve el hub. El hub no
+  expone ese commit por la API; hace falta un campo nuevo y queda para otra
+  tarea.

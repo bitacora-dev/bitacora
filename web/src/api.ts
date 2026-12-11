@@ -468,12 +468,16 @@ export function fetchJob(hostID: string, jobID: string, after: number): Promise<
   return actionRequest(`/v1/jobs/${encodeURIComponent(jobID)}?host_id=${encodeURIComponent(hostID)}&after=${after}`);
 }
 
-export interface CreateHostResponse {
-  host_id: string;
-  token: string;
-  created_at: string;
-  host_id_path: string;
-  token_path: string;
+// POST /v1/enrollments (ADR-0027, ADR-0032). The code is readable only here:
+// the hub keeps its hash. agent_kit_available is absent on a hub older than
+// ADR-0032, which is not the same fact as false — see kitState.
+export interface CreateEnrollmentResponse {
+  code: string;
+  label?: string;
+  host_id?: string;
+  expires_at: string;
+  enroll_command: string;
+  agent_kit_available?: boolean;
 }
 
 export interface Host {
@@ -484,6 +488,10 @@ export interface Host {
   hostname?: string;
   agent_version?: string;
   last_seen_at?: string;
+  // When the host's current ingest credential was issued, and when it last
+  // authenticated. Absent for a host with no credential.
+  created_at?: string;
+  token_last_seen_at?: string;
 }
 
 export interface FleetHost extends Host {
@@ -524,22 +532,22 @@ export async function fetchHosts(): Promise<Host[]> {
   return Array.isArray(hosts) ? hosts : [];
 }
 
-// Enrolls a new host and returns its ingest token. The plaintext token is
-// only ever readable in this response — the hub stores an Argon2id hash and
-// nothing can hand it back later, so the caller must show it immediately.
-export async function createHost(name?: string, hostID?: string): Promise<CreateHostResponse> {
+// Mints a single-use enrollment code for a new server. It replaces handing
+// out the permanent ingest token: the installer redeems the code on the new
+// machine, and the token never reaches this browser.
+export async function createEnrollment(name?: string): Promise<CreateEnrollmentResponse> {
   const token = getDeviceToken();
-  const res = await fetch("/v1/hosts", {
+  const res = await fetch("/v1/enrollments", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
-    body: JSON.stringify({ ...(hostID ? { host_id: hostID } : {}), ...(name ? { name } : {}) }),
+    body: JSON.stringify(name ? { name } : {}),
   });
   if (!res.ok) {
     const body = await res.text();
-    throw new Error(`POST /v1/hosts -> ${res.status}: ${body}`);
+    throw new Error(`POST /v1/enrollments -> ${res.status}: ${body}`);
   }
   return res.json();
 }

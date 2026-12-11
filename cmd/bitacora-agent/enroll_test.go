@@ -381,3 +381,27 @@ func TestEnrollRequiresACode(t *testing.T) {
 		t.Fatal("enrolling with an empty code reported success")
 	}
 }
+
+func TestEnrollKeepsPrivateTokenWhenGroupChangeFails(t *testing.T) {
+	hub := &enrollHub{hostID: "01JENROLLED", token: "secret-token"}
+	url := hub.start(t)
+	tokenFile, hostIDPath := enrollPaths(t)
+	pinTokenGroup(t, os.Getgid(), true)
+	original := chownTokenFile
+	chownTokenFile = func(*os.File, int) error { return syscall.EPERM }
+	t.Cleanup(func() { chownTokenFile = original })
+	var stdout, stderr strings.Builder
+	if err := runEnroll([]string{"-hub", url, "-code", "the-code", "-token-file", tokenFile, "-host-id-path", hostIDPath}, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("enrolling: %v", err)
+	}
+	info, err := os.Stat(tokenFile)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("token must remain 0600: %v, %v", info, err)
+	}
+	if !strings.Contains(stderr.String(), syscall.EPERM.Error()) || !strings.Contains(stderr.String(), "0600") {
+		t.Fatalf("missing warning: %q", stderr.String())
+	}
+	if _, err := os.Stat(hostIDPath); err != nil {
+		t.Fatalf("missing host ID: %v", err)
+	}
+}

@@ -27,6 +27,10 @@ const DefaultTokenPath = "/etc/bitacora/token"
 // token is root-owned, so this group is the only way the agent can read it.
 const tokenGroupName = "bitacora"
 
+// chownTokenFile sets the group of the open token file. It is a variable so
+// tests can make it fail the way it does for a non-root operator.
+var chownTokenFile = func(file *os.File, gid int) error { return file.Chown(-1, gid) }
+
 // lookupTokenGroup resolves tokenGroupName to a gid. ok is false when the
 // group does not exist, which is a supported state: enrolling before
 // provision-user.sh has run leaves a 0600 token and says so. It is a variable
@@ -119,10 +123,11 @@ func runEnroll(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if err := writeHostID(cfg.hostIDPath, enrolled.HostID, cfg.force); err != nil {
 		return err
 	}
-	groupReadable, err := writeTokenFile(cfg.tokenFile, enrolled.Token, cfg.force)
+	groupProblem, err := writeTokenFile(cfg.tokenFile, enrolled.Token, cfg.force)
 	if err != nil {
 		return err
 	}
+	groupReadable := groupProblem == nil
 
 	fmt.Fprintf(stdout, "enrolled as %s\n", enrolled.HostID)
 	fmt.Fprintf(stdout, "  host_id: %s\n", cfg.hostIDPath)
@@ -135,7 +140,8 @@ func runEnroll(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	fmt.Fprintln(stdout, "The token is not printed: it is already on disk, and the hub keeps only its")
 	fmt.Fprintln(stdout, "Argon2id hash.")
 	if !groupReadable {
-		fmt.Fprintf(stdout, "Group %s does not exist yet, so the agent cannot read the token: run\n", tokenGroupName)
+		fmt.Fprintf(stderr, "warning: the token stays 0600 and the agent may not be able to read it: %v\n", groupProblem)
+		fmt.Fprintln(stdout, "The agent may not be able to read the token: run")
 		fmt.Fprintln(stdout, "provision-user.sh, then chown root:bitacora and chmod 0640 the token before")
 		fmt.Fprintln(stdout, "starting bitacora-agent.")
 	}
@@ -237,15 +243,17 @@ func requestEnrollment(ctx context.Context, hubURL string, body []byte) (enrollR
 //
 // The file ends root:bitacora 0640 when the bitacora group exists (ADR-0020,
 // ADR-0032): the agent runs as bitacora and could not read a 0600 root-owned
-// token. Without the group it stays 0600, and groupReadable reports which of
-// the two it is.
-func writeTokenFile(path, token string, force bool) (groupReadable bool, err error) {
+// token. When the group does not exist, or setting it fails (a non-root
+// operator), the token is still written and stays 0600: groupProblem says
+// why, and is nil when the file ended 0640. Failing at that point would leave
+// a half-enrolled machine, with host_id written and the single-use code spent.
+func writeTokenFile(path, token string, force bool) (groupProblem error, err error) {
 	gid, hasGroup, err := lookupTokenGroup()
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return false, fmt.Errorf("creating %s: %w", filepath.Dir(path), err)
+		return nil, fmt.Errorf("creating %s: %w", filepath.Dir(path), err)
 	}
 
 	flags := os.O_WRONLY | os.O_CREATE | os.O_EXCL
@@ -259,36 +267,36 @@ func writeTokenFile(path, token string, force bool) (groupReadable bool, err err
 	file, err := os.OpenFile(path, flags, 0o600)
 	if err != nil {
 		if os.IsExist(err) {
-			return false, fmt.Errorf("%s already exists; pass -force to replace the current token (the old one cannot be recovered)", path)
+			return nil, fmt.Errorf("%s already exists; pass -force to replace the current token (the old one cannot be recovered)", path)
 		}
-		return false, fmt.Errorf("opening %s: %w", path, err)
+		return nil, fmt.Errorf("opening %s: %w", path, err)
 	}
 	defer file.Close()
 
 	// -force reuses an existing file, which keeps whatever mode and group it
 	// already had: narrow it before writing the new secret into it.
 	if err := file.Chmod(0o600); err != nil {
-		return false, fmt.Errorf("restricting %s to 0600: %w", path, err)
+		return nil, fmt.Errorf("restricting %s to 0600: %w", path, err)
 	}
 	if _, err := file.WriteString(token + "\n"); err != nil {
-		return false, fmt.Errorf("writing %s: %w", path, err)
+		return nil, fmt.Errorf("writing %s: %w", path, err)
 	}
 	if err := file.Sync(); err != nil {
-		return false, fmt.Errorf("fsyncing %s: %w", path, err)
+		return nil, fmt.Errorf("fsyncing %s: %w", path, err)
 	}
 	if !hasGroup {
-		return false, nil
+		return fmt.Errorf("group %s does not exist", tokenGroupName), nil
 	}
 	// The group changes while the file is still 0600, and only then is the
 	// group read bit added: at no point is the token readable by a group
 	// other than bitacora.
-	if err := file.Chown(-1, gid); err != nil {
-		return false, fmt.Errorf("setting group %s on %s: %w", tokenGroupName, path, err)
+	if err := chownTokenFile(file, gid); err != nil {
+		return fmt.Errorf("setting group %s on %s: %w", tokenGroupName, path, err), nil
 	}
 	if err := file.Chmod(0o640); err != nil {
-		return false, fmt.Errorf("setting %s to 0640: %w", path, err)
+		return nil, fmt.Errorf("setting %s to 0640: %w", path, err)
 	}
-	return true, nil
+	return nil, nil
 }
 
 // writeHostID persists the identity the hub assigned. An existing host_id

@@ -487,7 +487,7 @@ export default function App() {
                 </ul>
               )}
               {addServerOpen ? (
-                <AddServerPanel onClose={() => setAddServerOpen(false)} onViewHost={(id) => { void fetchHosts().then((next) => { setHosts(next); goToHost(id); }); }} />
+                <AddServerPanel pollIntervalMs={POLL_INTERVAL_MS} onClose={() => setAddServerOpen(false)} onViewHost={(id) => { void fetchHosts().then((next) => { setHosts(next); goToHost(id); }); }} />
               ) : (
                 <button type="button" onClick={() => setAddServerOpen(true)} className="link-button">{t.addServerButton}</button>
               )}
@@ -526,7 +526,7 @@ export default function App() {
         onSelectHost={goToHost}
       />
 
-      {addServerOpen && <AddServerPanel onClose={() => setAddServerOpen(false)} onViewHost={(id) => { void fetchHosts().then((next) => { setHosts(next); goToHost(id); }); }} />}
+      {addServerOpen && <AddServerPanel pollIntervalMs={POLL_INTERVAL_MS} onClose={() => setAddServerOpen(false)} onViewHost={(id) => { void fetchHosts().then((next) => { setHosts(next); goToHost(id); }); }} />}
 
       {pairPanelOpen && (
         <section className="control-panel pair-panel">

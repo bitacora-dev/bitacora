@@ -274,3 +274,82 @@ paquetes `.deb`/`.rpm` que ADR-0020 prevé.
   `bitacora-package-executor.path` está deshabilitado y `actions.json` no
   existe.
 - Desinstalar queda fuera de este ADR.
+
+## Notas de la implementación
+
+Primera parte (servidor, imagen, instalador y CI), 2026-12-10. El panel queda
+para una tarea aparte.
+
+- **Mínimo de glibc: 2.28.** El agente se compila en una etapa `almalinux:8`
+  (glibc 2.28) con `systemd-devel`; la cadena de herramientas de Go se copia
+  de `golang:1.25-bookworm`, que es estática. 2.28 es la glibc más antigua de
+  las distribuciones a las que apunta el instalador que siguen con soporte
+  (RHEL/AlmaLinux/Rocky 8, mantenidas hasta 2029); Ubuntu 20.04 y Debian 11
+  traen 2.31 y Ubuntu 22.04, 2.35. `packaging/scripts/build-agent-kit.sh`
+  falla si el agente pide símbolos de una glibc más nueva que 2.28, y el
+  instalador rechaza una máquina con una glibc más antigua; una prueba de Go
+  comprueba que ambos declaran el mismo número. Medido sobre el binario: la
+  versión de símbolo más alta que pide es `GLIBC_2.3.2`, porque `libsystemd`
+  se carga con `dlopen`; aun así el mínimo que se declara es el de la base con
+  la que se compila, que es el único que se ha probado.
+- **Dónde informa el hub de que tiene el paquete:** en el campo
+  `agent_kit_available` de la respuesta de `POST /v1/enrollments`, que ya exige
+  sesión con `operate` o token de dispositivo. Es la llamada que el panel hace
+  justo antes de mostrar la orden. El campo está siempre presente, para
+  distinguir «no hay paquete» de «hub anterior a este cambio». El hub también
+  lo deja escrito en el log al arrancar.
+- **Rutas:** las tres rutas exactas se montan en el binario del hub fuera de la
+  frontera humana y también en modo instalación (como los iconos), y se leen de
+  `-agent-kit-dir` (por omisión `/usr/share/bitacora/agent-kit`, donde las
+  copia la imagen). Si falta cualquiera de los tres ficheros, las tres
+  responden 404: un instalador sin paquete solo fallaría más tarde, en la
+  máquina del operador. El presupuesto por IP vive en `websecurity` y no en el
+  limitador de `POST /v1/enroll`, porque ahí se conoce la IP real detrás de un
+  proxy de confianza; con la del proxy, todas las instalaciones compartirían
+  presupuesto. Por omisión, 30 peticiones de ráfaga y 30 por minuto
+  (`BITACORA_AGENT_KIT_RATE_PER_MINUTE`, `BITACORA_AGENT_KIT_RATE_BURST`).
+- **La orden:**
+  `curl -fsSL https://HUB/v1/agent/install.sh | sudo bash -s -- --hub https://HUB --code CODE`.
+  La URL del hub va como argumento porque el instalador es un fichero estático:
+  el hub no lo reescribe.
+- **`--replace`** guarda y retira también el `host_id`, no solo el token: un
+  código sin fijar da al servidor un `host_id` nuevo. Quien quiera conservarlo
+  en el mismo hub usa un código fijado a ese `host_id`. Igual que una
+  actualización, conserva el estado de habilitación de los helpers que ya
+  existían; solo el agente se habilita siempre.
+- **Reproducible:** miembros ordenados, fechas a cero, propietarios numéricos
+  0, `gzip -n` y `-trimpath`. Dos construcciones sin caché del mismo commit
+  dieron el mismo fichero byte a byte. CI publica la huella como artefacto
+  `agent-kit-linux-amd64-sha256` en cada PR y en la ejecución que publica la
+  imagen de desarrollo, sacada de la imagen publicada.
+- **Prueba en CI:** el job `agent-install-systemd` construye la imagen, arranca
+  el hub, completa el alta inicial por la API, empareja un dispositivo, pide
+  códigos y ejecuta el instalador en el runner (Ubuntu 24.04 con systemd) como
+  lo haría la orden del panel. La validación en una máquina que ya tenga un
+  agente de otro hub no está automatizada en CI: el camino `--replace` y el
+  guion de restauración se probaron en un contenedor con un `systemctl`
+  simulado, no con systemd real.
+
+
+Segunda parte (panel «Añadir servidor»), 2026-12-10.
+
+- El panel ya no llama a `POST /v1/hosts` ni muestra el token: pide un código
+  con `POST /v1/enrollments` y muestra la orden de arriba. Si la página no se
+  sirve por HTTPS no pide código y explica por qué; si `agent_kit_available`
+  es `false` dice que el hub no tiene el paquete, y si falta el campo, que el
+  hub es anterior a este ADR. En esos dos casos el código emitido caduca sin
+  mostrarse.
+- **Cómo reconoce al servidor nuevo:** en `GET /v1/hosts`, un host cuyo
+  credencial (`created_at`) es posterior a la emisión del código, calculada
+  como `expires_at` menos los 15 minutos. Las dos marcas son del reloj del
+  hub, así que un navegador con la hora mal no confunde un host antiguo con el
+  nuevo. Si se dio un nombre, gana el host con ese nombre. «Informando» es
+  `last_seen_at` o `token_last_seen_at` con valor.
+- **Plazos:** consulta a la cadencia de ADR-0024; a los 5 minutos sin informe
+  dice qué revisar y ofrece un código nuevo; deja de consultar al minuto de
+  caducar un código sin canjear, o 10 minutos después de la caducidad si se
+  canjeó y el servidor no llega a informar. La cuenta atrás se mide con el
+  reloj del navegador desde que llegó el código.
+- Pendiente: el enlace al código fuente del commit que sirve el hub. El hub no
+  expone ese commit por la API; hace falta un campo nuevo y queda para otra
+  tarea.

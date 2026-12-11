@@ -31,6 +31,9 @@ export default function ScheduledJobsPanel({ evaluations, now }: Props) {
   const [clock, setClock] = useState(Date.now);
   const hasRunning = (evaluations ?? []).some(e => e.state === "running" && !e.stale);
   useEffect(() => {
+    if (now === undefined) setClock(Date.now());
+  }, [evaluations, now]);
+  useEffect(() => {
     if (!hasRunning || now !== undefined) return;
     const id = window.setInterval(() => setClock(Date.now()), 1000);
     return () => window.clearInterval(id);
@@ -78,7 +81,7 @@ function ScheduleRow({ evaluation: e, now }: { evaluation: ScheduledJobEvaluatio
   const { t, intlTag } = useTranslation();
   const expectedAt = e.next_expected_at ? new Date(e.next_expected_at) : null;
   const exact = expectedAt && Number.isFinite(expectedAt.getTime()) ? t.scheduleExpectedAria(expectedAt.toLocaleString(intlTag)) : undefined;
-  const lastRelative = formatAge(e.last_started_at, intlTag, now);
+  const lastRelative = e.stale && e.state === "running" ? null : formatAge(e.last_started_at, intlTag, now);
 
   let next: ReactNode;
   if (e.state === "overdue") {
@@ -90,7 +93,7 @@ function ScheduleRow({ evaluation: e, now }: { evaluation: ScheduledJobEvaluatio
     const start = e.running_since ? new Date(e.running_since) : null;
     const time = start && Number.isFinite(start.getTime()) ? start.toLocaleTimeString(intlTag, { hour: "2-digit", minute: "2-digit" }) : null;
     const relative = formatRelativeInstant(e.next_expected_at, intlTag, now);
-    next = <><span className="schedule-state" title={start?.toLocaleString(intlTag)}>{since ? t.scheduleRunningSince(since) : t.scheduleRunning}{time && ` · ${time}`}</span>{relative && <span className="schedule-last-age">{t.scheduleExpectedIn(relative)}</span>}</>;
+    next = <><span className={e.stale ? "schedule-state schedule-state--none" : "schedule-state"} title={start?.toLocaleString(intlTag)}>{!e.stale && since ? t.scheduleRunningSince(since) : t.scheduleRunning}{time && ` · ${time}`}</span>{relative && <span className="schedule-last-age">{t.scheduleExpectedIn(relative)}</span>}</>;
   } else if (e.state === "timer_inactive") {
     next = <span className="schedule-state schedule-state--never" title={t.scheduleTimerInactiveDetail}>{t.scheduleTimerInactive}</span>;
   } else if (e.state === "on_time") {
@@ -122,6 +125,8 @@ function ScheduleRow({ evaluation: e, now }: { evaluation: ScheduledJobEvaluatio
           <span className="schedule-last-age" title={e.last_started_at ? new Date(e.last_started_at).toLocaleString(intlTag) : undefined}>
             {t.scheduleLastRun(lastRelative)}
           </span>
+        ) : e.stale && e.state === "running" && e.last_started_at && Number.isFinite(Date.parse(e.last_started_at)) ? (
+          <span className="schedule-last-age">{new Date(e.last_started_at).toLocaleString(intlTag)}</span>
         ) : (
           <span className="schedule-state schedule-state--none">{t.scheduleNoRunKnown}</span>
         )}

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -57,8 +58,107 @@ func (h *enrollHub) start(t *testing.T) string {
 
 func enrollPaths(t *testing.T) (tokenFile, hostIDPath string) {
 	t.Helper()
+	// Pinned to "no bitacora group" so the result does not depend on whether
+	// the machine running the tests happens to have one.
+	pinTokenGroup(t, 0, false)
 	dir := t.TempDir()
 	return filepath.Join(dir, "etc", "token"), filepath.Join(dir, "lib", "host_id")
+}
+
+// pinTokenGroup fixes what lookupTokenGroup answers for the rest of the test.
+func pinTokenGroup(t *testing.T, gid int, exists bool) {
+	t.Helper()
+	original := lookupTokenGroup
+	lookupTokenGroup = func() (int, bool, error) { return gid, exists, nil }
+	t.Cleanup(func() { lookupTokenGroup = original })
+}
+
+// ADR-0032 "Permisos del token": the agent runs as bitacora and the token is
+// root-owned, so 0600 would make it unreadable for the one process that
+// needs it. With the group present the token ends group-owned by it at 0640.
+// The test cannot chown to a real bitacora group without root, so it pins
+// the lookup to the test process's own primary group, which any user may
+// set on a file it owns.
+func TestEnrollLeavesTheTokenGroupReadableWhenTheBitacoraGroupExists(t *testing.T) {
+	hub := &enrollHub{hostID: "01JENROLLED", token: "secret-token"}
+	url := hub.start(t)
+	tokenFile, hostIDPath := enrollPaths(t)
+	gid := os.Getgid()
+	pinTokenGroup(t, gid, true)
+
+	var stdout, stderr strings.Builder
+	err := runEnroll([]string{"-hub", url, "-code", "the-code", "-token-file", tokenFile, "-host-id-path", hostIDPath}, strings.NewReader(""), &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("enrolling: %v (stderr %q)", err, stderr.String())
+	}
+
+	info, err := os.Stat(tokenFile)
+	if err != nil {
+		t.Fatalf("stating token file: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o640 {
+		t.Fatalf("token file mode = %04o, want 0640 (ADR-0032)", perm)
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Skip("file ownership is not observable on this platform")
+	}
+	if int(stat.Gid) != gid {
+		t.Fatalf("token file gid = %d, want the bitacora group's %d", stat.Gid, gid)
+	}
+	if !strings.Contains(stdout.String(), "mode 0640") {
+		t.Fatalf("output does not report the 0640 token: %q", stdout.String())
+	}
+	if strings.Contains(stdout.String(), "secret-token") {
+		t.Fatalf("output printed the token: %q", stdout.String())
+	}
+}
+
+// -force must also narrow a pre-existing world-readable file to the group,
+// not keep its old mode with the new group bit added.
+func TestEnrollWithForceAndTheBitacoraGroupEndsAt0640(t *testing.T) {
+	hub := &enrollHub{hostID: "01JENROLLED", token: "new-token"}
+	url := hub.start(t)
+	tokenFile, hostIDPath := enrollPaths(t)
+	pinTokenGroup(t, os.Getgid(), true)
+	if err := os.MkdirAll(filepath.Dir(tokenFile), 0o755); err != nil {
+		t.Fatalf("creating token dir: %v", err)
+	}
+	if err := os.WriteFile(tokenFile, []byte("current-token\n"), 0o666); err != nil {
+		t.Fatalf("seeding token: %v", err)
+	}
+	if err := os.Chmod(tokenFile, 0o666); err != nil {
+		t.Fatalf("widening seeded token: %v", err)
+	}
+
+	var stdout, stderr strings.Builder
+	if err := runEnroll([]string{"-hub", url, "-code", "the-code", "-token-file", tokenFile, "-host-id-path", hostIDPath, "-force"}, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("enrolling with -force: %v", err)
+	}
+	info, err := os.Stat(tokenFile)
+	if err != nil {
+		t.Fatalf("stating token file: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o640 {
+		t.Fatalf("token file mode = %04o after -force, want 0640", perm)
+	}
+}
+
+// Without the group (enroll run before provision-user.sh) the token stays
+// 0600 and the output says what is still missing instead of pretending the
+// agent can read it.
+func TestEnrollWithoutTheBitacoraGroupSaysTheAgentCannotReadTheTokenYet(t *testing.T) {
+	hub := &enrollHub{hostID: "01JENROLLED", token: "secret-token"}
+	url := hub.start(t)
+	tokenFile, hostIDPath := enrollPaths(t)
+
+	var stdout, stderr strings.Builder
+	if err := runEnroll([]string{"-hub", url, "-code", "the-code", "-token-file", tokenFile, "-host-id-path", hostIDPath}, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("enrolling: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "provision-user.sh") {
+		t.Fatalf("output does not tell the operator the group is missing: %q", stdout.String())
+	}
 }
 
 func TestEnrollWritesTheTokenAt0600AndThePersistedHostID(t *testing.T) {

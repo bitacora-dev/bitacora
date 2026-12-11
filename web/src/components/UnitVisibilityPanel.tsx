@@ -35,7 +35,7 @@ export default function UnitVisibilityPanel({ hostID }: { hostID: string }) {
       <p>{t.unitsDeclaredNote}</p>
       {loading && <p role="status">{t.loading}</p>}
       {error && <p role="alert" className="schedule-state--overdue">{error}</p>}
-      {error && units === null && <button type="button" className="link-button" onClick={() => void load()}>{t.reloadPage}</button>}
+      {error && units === null && <button type="button" className="link-button" onClick={() => void load()}>{t.unitsReload}</button>}
       {units?.length === 0 && <p>{t.unitsEmpty}</p>}
       <ul className="systemd-list">{units?.map(unit => {
         const visible = overrides[unit.id] ?? (unit.attrs.origin === "operator");

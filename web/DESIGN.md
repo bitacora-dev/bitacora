@@ -90,7 +90,7 @@ fold at 1440×900 has broken it.
 |---|---|---|
 | `>= 1181px` | Three columns: system, services, storage-and-operations. | The default. Each column is a flex column; `align-items: start` sits on the grid so a short column is not stretched to the tallest one's height. |
 | `761px`–`1180px` | Two columns; the third spans the full width underneath. | Storage and operations is the column that moves, because disk rows and job rows are the widest content on the page. The band keeps six cells with a smaller context line rather than wrapping to four lines; from `761px` to `979px` they take two rows of three. |
-| `<= 760px` | One column. Band at two cells, containers at two, cores at one. | Secondary table columns (the SMART verdict, the job trigger, the job duration) are hidden, and every interactive control is at least `44px` tall. ADR-0014 makes the phone the primary client, so this is a floor, not a preference. A column may only be hidden when the fact it carries reaches the reader another way: the SMART verdict survives in the disk state cell, and the job trigger and duration are repeated inside the row's disclosure. The tunnel peer and endpoint have no such second home, so they stay on screen and wrap instead. Detail folds into disclosures at this width — see "Folding detail below 760px". |
+| `<= 760px` | One column. Band at two cells, containers at two, cores at one. The scheduled jobs table stacks into labelled cards. | Secondary table columns (the SMART verdict, the job trigger, the job duration) are hidden, and every interactive control is at least `44px` tall. ADR-0014 makes the phone the primary client, so this is a floor, not a preference. A column may only be hidden when the fact it carries reaches the reader another way: the SMART verdict survives in the disk state cell, and the job trigger and duration are repeated inside the row's disclosure. The tunnel peer and endpoint have no such second home, so they stay on screen and wrap instead. Detail folds into disclosures at this width — see "Folding detail below 760px". |
 | `< 560px` | The disks and tunnels tables stack into labelled cards. | A table with no header row has to name each cell: `data-label` carries the heading into the stacked cell. |
 | `>= 1920px` | Wider plots, a four-column container grid, larger band numbers. | Widen plots and data grids; do not turn prose into long horizontal ribbons. |
 
@@ -530,8 +530,8 @@ Use explicit, dignified empty states:
   watches nothing must not show a reassuring "0 overdue". A declared job with
   no run says "never run" in words and is counted in the header as needing
   attention. An overdue row is red *and* says "overdue 5 days"; the expected
-  instant is labelled "expected" and kept in `title`. The cadence column is
-  hidden at `<= 760px`; the panel is status and is not folded.
+  instant is labelled "expected" and kept in `title`. At `<= 760px` rows
+  stack as labelled cards, keeping cadence visible; the panel is not folded.
 
 - A boolean attribute has three states in the browser: `"true"`, `"false"`, and
   absent. Never collapse absent into `false`. "The UPS did not report its power

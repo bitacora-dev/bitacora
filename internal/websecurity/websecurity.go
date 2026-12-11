@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"golang.org/x/time/rate"
+
+	"github.com/bitacora-dev/bitacora/internal/agentkit"
 )
 
 const (
@@ -23,6 +25,13 @@ const (
 	defaultLoginBurst = 5
 	defaultPairRate   = 10
 	defaultPairBurst  = 10
+	// The ADR-0032 agent kit routes are unauthenticated downloads of tens
+	// of megabytes. One install fetches three files, so the burst lets ten
+	// installs start at once from one address — a fleet behind one NAT —
+	// and the refill keeps a single address from turning the hub into a
+	// bandwidth sink.
+	defaultAgentKitRate  = 30
+	defaultAgentKitBurst = 30
 )
 
 // Config is deliberately explicit: forwarding headers are untrusted unless
@@ -33,20 +42,27 @@ type Config struct {
 	LoginBurst     int
 	PairRate       rate.Limit
 	PairBurst      int
+	// AgentKitRate and AgentKitBurst budget GET/HEAD on the agent kit
+	// routes per client address (ADR-0032). Zero means the default.
+	AgentKitRate  rate.Limit
+	AgentKitBurst int
 }
 
 // ConfigFromEnv reads the hub's reverse-proxy and request-rate settings.
 // BITACORA_TRUSTED_PROXY_CIDRS defaults to no trusted proxies, so client
 // supplied forwarding headers are never accepted by default. Rate variables
 // are requests per minute: BITACORA_LOGIN_RATE_PER_MINUTE,
-// BITACORA_LOGIN_RATE_BURST, BITACORA_PAIR_RATE_PER_MINUTE and
-// BITACORA_PAIR_RATE_BURST.
+// BITACORA_LOGIN_RATE_BURST, BITACORA_PAIR_RATE_PER_MINUTE,
+// BITACORA_PAIR_RATE_BURST, BITACORA_AGENT_KIT_RATE_PER_MINUTE and
+// BITACORA_AGENT_KIT_RATE_BURST.
 func ConfigFromEnv() (Config, error) {
 	cfg := Config{
-		LoginRate:  rate.Limit(float64(defaultLoginRate) / 60),
-		LoginBurst: defaultLoginBurst,
-		PairRate:   rate.Limit(float64(defaultPairRate) / 60),
-		PairBurst:  defaultPairBurst,
+		LoginRate:     rate.Limit(float64(defaultLoginRate) / 60),
+		LoginBurst:    defaultLoginBurst,
+		PairRate:      rate.Limit(float64(defaultPairRate) / 60),
+		PairBurst:     defaultPairBurst,
+		AgentKitRate:  rate.Limit(float64(defaultAgentKitRate) / 60),
+		AgentKitBurst: defaultAgentKitBurst,
 	}
 	for _, raw := range strings.Split(os.Getenv("BITACORA_TRUSTED_PROXY_CIDRS"), ",") {
 		raw = strings.TrimSpace(raw)
@@ -70,6 +86,12 @@ func ConfigFromEnv() (Config, error) {
 		return Config{}, err
 	}
 	if cfg.PairBurst, err = positiveIntFromEnv("BITACORA_PAIR_RATE_BURST", cfg.PairBurst); err != nil {
+		return Config{}, err
+	}
+	if cfg.AgentKitRate, err = rateFromEnv("BITACORA_AGENT_KIT_RATE_PER_MINUTE", cfg.AgentKitRate); err != nil {
+		return Config{}, err
+	}
+	if cfg.AgentKitBurst, err = positiveIntFromEnv("BITACORA_AGENT_KIT_RATE_BURST", cfg.AgentKitBurst); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
@@ -189,6 +211,18 @@ func (l *perIPLimiter) allow(ip netip.Addr, now time.Time) (bool, time.Duration)
 func Middleware(next http.Handler, cfg Config, hasSession func(*http.Request) bool) http.Handler {
 	loginLimiter := newPerIPLimiter(cfg.LoginRate, cfg.LoginBurst)
 	pairLimiter := newPerIPLimiter(cfg.PairRate, cfg.PairBurst)
+	kitRate, kitBurst := cfg.AgentKitRate, cfg.AgentKitBurst
+	if kitRate <= 0 {
+		kitRate = rate.Limit(float64(defaultAgentKitRate) / 60)
+	}
+	if kitBurst <= 0 {
+		kitBurst = defaultAgentKitBurst
+	}
+	agentKitLimiter := newPerIPLimiter(kitRate, kitBurst)
+	agentKitRoutes := make(map[string]bool)
+	for _, route := range agentkit.Routes() {
+		agentKitRoutes[route] = true
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ip := ClientIP(r, cfg.TrustedProxies)
 		r = r.WithContext(context.WithValue(r.Context(), clientIPContextKey{}, ip.String()))
@@ -209,6 +243,14 @@ func Middleware(next http.Handler, cfg Config, hasSession func(*http.Request) bo
 		case "/v1/devices/claim", "/v1/devices/pair":
 			if r.Method == http.MethodPost {
 				limiter = pairLimiter
+			}
+		default:
+			// Budgeted here rather than in the kit handler because this is
+			// where the real client address is known behind a trusted proxy;
+			// keyed on the proxy's address, every install would share one
+			// budget.
+			if agentKitRoutes[r.URL.Path] && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+				limiter = agentKitLimiter
 			}
 		}
 		if limiter != nil {

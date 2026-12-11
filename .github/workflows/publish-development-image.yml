@@ -66,9 +66,32 @@ jobs:
         with:
           context: .
           push: true
+          build-args: |
+            SOURCE_COMMIT=${{ github.sha }}
           tags: |
             ghcr.io/bitacora-dev/bitacora-hub:${{ github.sha }}
             ghcr.io/bitacora-dev/bitacora-hub:latest
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+      - name: Extract the agent kit checksum from the published image
+        # ADR-0032: the checksum of the kit this image serves, kept with the
+        # run that published it, so the value a hub serves can be compared
+        # against one that does not come from a hub.
+        run: |
+          mkdir -p dist
+          id=$(docker create ghcr.io/bitacora-dev/bitacora-hub:${{ github.sha }})
+          docker cp "$id:/usr/share/bitacora/agent-kit/linux-amd64.tar.gz.sha256" dist/
+          docker rm "$id"
+          echo "${{ github.sha }}" >dist/COMMIT
+          cat dist/linux-amd64.tar.gz.sha256
+
+      - name: Publish the agent kit checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-kit-linux-amd64-sha256
+          path: |
+            dist/linux-amd64.tar.gz.sha256
+            dist/COMMIT
+          if-no-files-found: error

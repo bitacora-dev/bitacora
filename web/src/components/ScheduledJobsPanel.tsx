@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { ScheduledJobEvaluation } from "../api";
 import { useTranslation } from "../i18n";
 import { formatAge, formatRelativeInstant, formatSpan } from "../relativeTime";
@@ -27,7 +27,18 @@ interface Props {
   now?: number;
 }
 
-export default function ScheduledJobsPanel({ evaluations, now = Date.now() }: Props) {
+export default function ScheduledJobsPanel({ evaluations, now }: Props) {
+  const [clock, setClock] = useState(Date.now);
+  const hasRunning = (evaluations ?? []).some(e => e.state === "running" && !e.stale);
+  useEffect(() => {
+    if (now === undefined) setClock(Date.now());
+  }, [evaluations, now]);
+  useEffect(() => {
+    if (!hasRunning || now !== undefined) return;
+    const id = window.setInterval(() => setClock(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasRunning, now]);
+  const displayNow = now ?? clock;
   const { t } = useTranslation();
   const all = evaluations ?? [];
   const declared = all.filter((e) => e.state !== "undeclared");
@@ -59,7 +70,7 @@ export default function ScheduledJobsPanel({ evaluations, now = Date.now() }: Pr
           </tr>
         </thead>
         <tbody>
-          {[...declared, ...undeclared].map((e) => <ScheduleRow key={e.job} evaluation={e} now={now} />)}
+          {[...declared, ...undeclared].map((e) => <ScheduleRow key={e.job} evaluation={e} now={displayNow} />)}
         </tbody>
       </table>
     </article>
@@ -70,7 +81,7 @@ function ScheduleRow({ evaluation: e, now }: { evaluation: ScheduledJobEvaluatio
   const { t, intlTag } = useTranslation();
   const expectedAt = e.next_expected_at ? new Date(e.next_expected_at) : null;
   const exact = expectedAt && Number.isFinite(expectedAt.getTime()) ? t.scheduleExpectedAria(expectedAt.toLocaleString(intlTag)) : undefined;
-  const lastRelative = formatAge(e.last_started_at, intlTag, now);
+  const lastRelative = e.stale && e.state === "running" ? null : formatAge(e.last_started_at, intlTag, now);
 
   let next: ReactNode;
   if (e.state === "overdue") {
@@ -79,7 +90,10 @@ function ScheduleRow({ evaluation: e, now }: { evaluation: ScheduledJobEvaluatio
     next = <span className="schedule-state schedule-state--never" title={t.scheduleNeverRunDetail}>{t.scheduleNeverRun}</span>;
   } else if (e.state === "running") {
     const since = formatAge(e.running_since, intlTag, now);
-    next = <span className="schedule-state" title={e.running_since ? new Date(e.running_since).toLocaleString(intlTag) : undefined}>{since ? t.scheduleRunningSince(since) : t.scheduleRunning}</span>;
+    const start = e.running_since ? new Date(e.running_since) : null;
+    const time = start && Number.isFinite(start.getTime()) ? start.toLocaleTimeString(intlTag, { hour: "2-digit", minute: "2-digit" }) : null;
+    const relative = formatRelativeInstant(e.next_expected_at, intlTag, now);
+    next = <><span className={e.stale ? "schedule-state schedule-state--none" : "schedule-state"} title={start?.toLocaleString(intlTag)}>{!e.stale && since ? t.scheduleRunningSince(since) : t.scheduleRunning}{time && ` · ${time}`}</span>{relative && <span className="schedule-last-age">{t.scheduleExpectedIn(relative)}</span>}</>;
   } else if (e.state === "timer_inactive") {
     next = <span className="schedule-state schedule-state--never" title={t.scheduleTimerInactiveDetail}>{t.scheduleTimerInactive}</span>;
   } else if (e.state === "on_time") {
@@ -91,9 +105,9 @@ function ScheduleRow({ evaluation: e, now }: { evaluation: ScheduledJobEvaluatio
 
   return (
     <tr className={`schedule-row schedule-row--${e.state}`}>
-      <th scope="row" className="schedule-cell-job">{e.job}</th>
+      <th scope="row" className="schedule-cell-job">{e.job}{e.stale && <span className="schedule-last-age schedule-state--never">{t.systemdStale}</span>}</th>
       <td className="schedule-col-cadence" data-label={t.scheduleColumn.cadence}>
-        {e.every_seconds ? t.scheduleCadence(formatSpan(e.every_seconds, intlTag, true)) : (e.schedule ?? "")}
+        {e.schedule || (e.every_seconds ? t.scheduleCadence(formatSpan(e.every_seconds, intlTag, true)) : "")}
       </td>
       <td data-label={t.scheduleColumn.next}>{next}</td>
       <td data-label={t.scheduleColumn.last}>
@@ -111,6 +125,8 @@ function ScheduleRow({ evaluation: e, now }: { evaluation: ScheduledJobEvaluatio
           <span className="schedule-last-age" title={e.last_started_at ? new Date(e.last_started_at).toLocaleString(intlTag) : undefined}>
             {t.scheduleLastRun(lastRelative)}
           </span>
+        ) : e.stale && e.state === "running" && e.last_started_at && Number.isFinite(Date.parse(e.last_started_at)) ? (
+          <span className="schedule-last-age">{new Date(e.last_started_at).toLocaleString(intlTag)}</span>
         ) : (
           <span className="schedule-state schedule-state--none">{t.scheduleNoRunKnown}</span>
         )}

@@ -514,9 +514,28 @@ export interface Dictionary {
   jobProgressAria: (jobName: string, percentage: string) => string;
   jobTriggerUnreported: string;
   jobDuration: (seconds: string) => string;
+  runnersHeading: string;
+  runnersBusy: (busy: number, total: number) => string;
+  runnerState: Record<"busy" | "idle" | "down" | "unknown", string>;
+  servicesHeading: string;
+  systemdStale: string;
+  systemdSince: (time: string) => string;
+  systemdState: Record<"active" | "inactive" | "failed" | "activating" | "deactivating" | "reloading" | "unknown", string>;
+  unitsAction: (action: string, unit: string) => string;
+  unitsHeading: string;
+  unitsEmpty: string;
+  unitsLoadError: string;
+  unitsSaveError: string;
+  unitsVisible: string;
+  unitsHidden: string;
+  unitsShow: string;
+  unitsHide: string;
+  unitsDefault: string;
+  unitsDeclaredNote: string;
   loading: string;
   unexpectedErrorHeading: string;
   unexpectedErrorBody: string;
   reloadPage: string;
+  unitsReload: string;
   severity: Record<Severity, string>;
 }

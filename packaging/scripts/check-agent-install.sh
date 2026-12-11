@@ -7,19 +7,32 @@
 # through the HTTP API, pairs a device to mint enrollment codes, and then
 # drives the installer on this machine:
 #
-#   1. a kit with one byte flipped, and a kit with a modified member under a
-#      correct outer checksum, are refused before anything is installed;
-#   2. a fresh install with a code: the agent runs as bitacora and reports to
-#      the hub, token and directories carry the ADR-0020 modes, smart is
-#      enabled, vpn, dnf and the package executor are not, and actions.json
-#      does not exist;
-#   3. a second run without a code changes neither identity nor token;
+#   1. a kit with one byte flipped, a kit with a modified member under a
+#      correct outer checksum, and kits with a '..' or an absolute member
+#      name are refused before anything is installed;
+#   2. a fresh run with a rejected code exits non-zero, and the retry with a
+#      valid code over what it left behind is a full fresh install: the agent
+#      is enabled, runs as bitacora and reports to the hub, token and
+#      directories carry the ADR-0020 modes, smart is enabled, vpn, dnf and
+#      the package executor are not, and actions.json does not exist;
+#   3. an update run with --with-vpn keeps identity, token, a drop-in and the
+#      enablement state it finds (smart disabled by hand), and enables vpn;
 #   4. a run with a fresh code and no --replace exits non-zero and changes
 #      nothing;
-#   5. with the kit files removed, the three routes answer 404.
+#   5. the installer refuses to run while a (simulated) package executor
+#      service is active;
+#   6. --replace with a rejected code puts back the previous host_id, token,
+#      agent.env and outbound queue, with their owners and modes, and the
+#      agent stays active;
+#   7. --replace with a valid code enrolls a new host_id and backs up the old
+#      one, and the generated restore.sh brings the old enrollment back;
+#   8. a fresh run over the leftovers of an enrollment backs them up and
+#      enables the agent and smart as on a clean machine;
+#   9. with the kit files removed, the three routes answer 404.
 #
-# Every assertion prints a PASS line; the first one that does not hold stops
-# the script with exit 1.
+# No log of any installer run may contain an enrollment code or the token:
+# stdout and stderr are both captured and searched. Every assertion prints a
+# PASS line; the first one that does not hold stops the script with exit 1.
 #
 # It installs the agent, its helpers and units, creates the bitacora user and
 # writes /etc/bitacora and /var/lib/bitacora. Run it only on a disposable host
@@ -129,6 +142,20 @@ run_installer() { # extra installer arguments...
   curl -fsSL "$HUB/v1/agent/install.sh" | bash -s -- --hub "$HUB" "$TEST_HTTP" "$@"
 }
 
+# assert_no_secrets fails if the log holds any of the given codes or the
+# token currently on disk.
+assert_no_secrets() { # log code...
+  local log=$1 secret
+  shift
+  for secret in "$@"; do
+    ! grep -qF -- "$secret" "$log" || fail "$log contains an enrollment code"
+  done
+  if [ -s /etc/bitacora/token ]; then
+    ! grep -qF -- "$(tr -d '[:space:]' </etc/bitacora/token)" "$log" || fail "$log contains the token"
+  fi
+  pass "$(basename "$log") contains neither the enrollment code nor the token"
+}
+
 assert_nothing_installed() { # what
   for path in /usr/bin/bitacora-agent /usr/bin/bitacora-run /usr/libexec/bitacora /etc/bitacora \
     /var/lib/bitacora /etc/systemd/system/bitacora-agent.service; do
@@ -200,19 +227,36 @@ PYTAR
 done
 restore_kit
 
-step "fresh install with a one-time code"
+step "a fresh run with a rejected code fails at enrollment"
+# The units, binaries and agent.env are installed before the code is
+# redeemed, so this leaves them behind with nothing enabled: the retry below
+# must still end as a complete fresh install.
+if run_installer --code invalidcode1234567890 >"$work/fresh-rejected.log" 2>&1; then
+  cat "$work/fresh-rejected.log"
+  fail "the installer accepted an invalid enrollment code"
+fi
+pass "installer exited non-zero"
+grep -q 'did not accept the enrollment code' "$work/fresh-rejected.log" ||
+  { cat "$work/fresh-rejected.log"; fail "the refusal is not the enrollment"; }
+if [ -e /var/lib/bitacora/host_id ] || [ -e /etc/bitacora/token ]; then
+  fail "a rejected code left a host_id or a token"
+fi
+pass "a rejected code left no host_id and no token"
+assert_no_secrets "$work/fresh-rejected.log" invalidcode1234567890
+
+step "fresh install with a one-time code, retried over the rejected run"
 code=$(new_code)
 run_installer --code "$code" 2>&1 | tee "$work/fresh.log"
-grep -qF "$code" "$work/fresh.log" && fail "the installer printed the enrollment code"
-pass "installer exited 0 and did not print the enrollment code"
+pass "installer exited 0"
 
+assert_eq "bitacora-agent.service is enabled" "$(systemctl is-enabled bitacora-agent.service 2>&1 || true)" enabled
 assert_eq "bitacora-agent.service is active" "$(systemctl is-active bitacora-agent.service)" active
 pid=$(systemctl show -p MainPID --value bitacora-agent.service)
 assert_eq "bitacora-agent runs as user" "$(ps -o user= -p "$pid" | tr -d ' ')" bitacora
 host_id=$(tr -d '[:space:]' </var/lib/bitacora/host_id)
 [ -n "$host_id" ] || fail "no host_id"
-grep -qF "$(tr -d '[:space:]' </etc/bitacora/token)" "$work/fresh.log" && fail "the installer printed the token"
-pass "installer did not print the token"
+host_id_mode=$(stat -c '%U:%G %a' /var/lib/bitacora/host_id)
+assert_no_secrets "$work/fresh.log" "$code"
 
 # Reported means the hub recorded both a request authenticated by this host's
 # token and the host as seen by ingest; the enrollment alone sets neither.
@@ -264,7 +308,8 @@ mkdir -p /etc/systemd/system/bitacora-agent.service.d
 printf '[Service]\nEnvironment=INSTALL_CHECK=1\n' >/etc/systemd/system/bitacora-agent.service.d/check.conf
 dropin_sum=$(sha256sum /etc/systemd/system/bitacora-agent.service.d/check.conf | awk '{print $1}')
 systemctl disable --now bitacora-smart.timer
-run_installer --with-vpn
+run_installer --with-vpn 2>&1 | tee "$work/update.log"
+assert_no_secrets "$work/update.log" "$code"
 assert_eq "smart timer remains disabled" "$(systemctl is-enabled bitacora-smart.timer)" disabled
 assert_eq "vpn timer enabled" "$(systemctl is-enabled bitacora-vpn.timer)" enabled
 assert_eq "drop-in unchanged" "$(sha256sum /etc/systemd/system/bitacora-agent.service.d/check.conf | awk '{print $1}')" "$dropin_sum"
@@ -289,6 +334,7 @@ fi
 pass "installer exited non-zero"
 grep -q -- '--replace' "$work/noreplace.log" || fail "the refusal does not explain --replace"
 pass "the refusal explains --replace"
+assert_no_secrets "$work/noreplace.log" "$code"
 assert_eq "host_id, token, agent.env and agent binary are unchanged" "$(fingerprint)" "$before"
 assert_eq "no new backup was made" "$(find /var/backups/bitacora -mindepth 1 -maxdepth 1 | wc -l)" "$backups"
 assert_eq "bitacora-agent.service is still active" "$(systemctl is-active bitacora-agent.service)" active
@@ -323,8 +369,11 @@ if run_installer --replace --code invalidcode1234567890 >"$work/rejected.log" 2>
   fail "invalid replacement succeeded"
 fi
 grep -q 'previous enrollment is still in place' "$work/rejected.log" || fail "rollback was not reported"
+assert_no_secrets "$work/rejected.log" invalidcode1234567890
 assert_eq "host ID after rejected replacement" "$(tr -d '[:space:]' </var/lib/bitacora/host_id)" "$host_id"
+assert_eq "host ID ownership and mode after rejected replacement" "$(stat -c '%U:%G %a' /var/lib/bitacora/host_id)" "$host_id_mode"
 assert_eq "token after rejected replacement" "$(sha256sum /etc/bitacora/token | awk '{print $1}')" "$token_sum"
+assert_eq "token ownership and mode after rejected replacement" "$(stat -c '%U:%G %a' /etc/bitacora/token)" "root:bitacora 640"
 assert_eq "environment after rejected replacement" "$(sha256sum /etc/bitacora/agent.env | awk '{print $1}')" "$env_sum"
 assert_eq "agent after rejected replacement" "$(systemctl is-active bitacora-agent.service)" active
 assert_eq "outbound marker restored" "$(cat /var/lib/bitacora/spool/outbound/install-check)" old-queue
@@ -333,7 +382,7 @@ rm /var/lib/bitacora/spool/outbound/install-check
 step "valid replacement and restore"
 code=$(new_code)
 run_installer --replace --code "$code" >"$work/replace.log" 2>&1
-grep -qF "$code" "$work/replace.log" && fail "replacement printed the enrollment code"
+assert_no_secrets "$work/replace.log" "$code"
 new_id=$(tr -d '[:space:]' </var/lib/bitacora/host_id)
 [ "$new_id" != "$host_id" ] || fail "replacement kept the old host ID"
 assert_eq "agent after replacement" "$(systemctl is-active bitacora-agent.service)" active
@@ -343,15 +392,24 @@ assert_eq "backup token" "$(sha256sum "$latest/files/etc/bitacora/token" | awk '
 assert_eq "backup environment" "$(sha256sum "$latest/files/etc/bitacora/agent.env" | awk '{print $1}')" "$env_sum"
 "$latest/restore.sh"
 assert_eq "restored host ID" "$(tr -d '[:space:]' </var/lib/bitacora/host_id)" "$host_id"
+assert_eq "restored host ID ownership and mode" "$(stat -c '%U:%G %a' /var/lib/bitacora/host_id)" "$host_id_mode"
 assert_eq "restored token" "$(sha256sum /etc/bitacora/token | awk '{print $1}')" "$token_sum"
+assert_eq "restored token ownership and mode" "$(stat -c '%U:%G %a' /etc/bitacora/token)" "root:bitacora 640"
 assert_eq "agent after restore" "$(systemctl is-active bitacora-agent.service)" active
 
-step "fresh enrollment over leftovers backs them up and keeps unit enablement"
+step "fresh enrollment over leftovers backs them up and enables as on a clean machine"
+# smart was disabled by hand before the update above, and replace and
+# restore.sh kept that. Without host_id and token there is no working
+# enrollment whose choices would matter, so a fresh run enables it again.
+assert_eq "smart timer before the fresh run" "$(systemctl is-enabled bitacora-smart.timer 2>&1 || true)" disabled
+systemctl disable bitacora-agent.service
 rm /var/lib/bitacora/host_id /etc/bitacora/token
 code=$(new_code)
 run_installer --code "$code" >"$work/leftovers.log" 2>&1
-grep -qF "$code" "$work/leftovers.log" && fail "fresh enrollment printed the code"
-assert_eq "leftover smart timer remains disabled" "$(systemctl is-enabled bitacora-smart.timer)" disabled
+assert_no_secrets "$work/leftovers.log" "$code"
+assert_eq "agent enabled after the fresh run over leftovers" "$(systemctl is-enabled bitacora-agent.service 2>&1 || true)" enabled
+assert_eq "agent active after the fresh run over leftovers" "$(systemctl is-active bitacora-agent.service)" active
+assert_eq "smart timer enabled after the fresh run over leftovers" "$(systemctl is-enabled bitacora-smart.timer 2>&1 || true)" enabled
 latest=$(find /var/backups/bitacora -mindepth 1 -maxdepth 1 -type d | sort | tail -n 1)
 assert_eq "leftover environment backed up" "$(sha256sum "$latest/files/etc/bitacora/agent.env" | awk '{print $1}')" "$env_sum"
 [ -x "$latest/restore.sh" ] || fail "leftover backup has no restore script"

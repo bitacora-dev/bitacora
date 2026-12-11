@@ -398,7 +398,7 @@ func TestEnrollKeepsPrivateTokenWhenGroupChangeFails(t *testing.T) {
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("token must remain 0600: %v, %v", info, err)
 	}
-	if !strings.Contains(stderr.String(), "cannot set") {
+	if !strings.Contains(stderr.String(), syscall.EPERM.Error()) || !strings.Contains(stderr.String(), "0600") {
 		t.Fatalf("missing warning: %q", stderr.String())
 	}
 	if _, err := os.Stat(hostIDPath); err != nil {

@@ -317,6 +317,12 @@ para una tarea aparte.
   en el mismo hub usa un código fijado a ese `host_id`. Igual que una
   actualización, conserva el estado de habilitación de los helpers que ya
   existían; solo el agente se habilita siempre.
+- **Estado de habilitación por modo:** solo la actualización conserva el que
+  encuentra en todas las unidades, porque hay una instalación que funciona y
+  lo que eligió el operador cuenta. Una instalación nueva (sin `host_id` ni
+  token) aplica la tabla de arriba como en una máquina limpia aunque queden
+  unidades de un intento fallido —el agente y `bitacora-smart.timer` se
+  habilitan siempre—, y solo habilita: no deshabilita nada de lo que encuentra.
 - **Reproducible:** miembros ordenados, fechas a cero, propietarios numéricos
   0, `gzip -n` y `-trimpath`. Dos construcciones sin caché del mismo commit
   dieron el mismo fichero byte a byte. CI publica la huella como artefacto
@@ -325,10 +331,13 @@ para una tarea aparte.
 - **Prueba en CI:** el job `agent-install-systemd` construye la imagen, arranca
   el hub, completa el alta inicial por la API, empareja un dispositivo, pide
   códigos y ejecuta el instalador en el runner (Ubuntu 24.04 con systemd) como
-  lo haría la orden del panel. La validación en una máquina que ya tenga un
-  agente de otro hub no está automatizada en CI: el camino `--replace` y el
-  guion de restauración se probaron en un contenedor con un `systemctl`
-  simulado, no con systemd real.
+  lo haría la orden del panel. Desde la tarea de endurecimiento posterior,
+  el mismo job cubre también un primer intento con un código rechazado
+  seguido del bueno, `--replace` con código rechazado (vuelta atrás
+  automática) y con código válido, el `restore.sh` generado, `--with-vpn` y
+  una actualización que conserva el estado de habilitación y los *drop-ins*.
+  Lo que sigue sin automatizar es una máquina con un agente de otro hub: el
+  `--replace` de CI vuelve a dar de alta contra el mismo hub.
 
 
 Segunda parte (panel «Añadir servidor»), 2026-12-10.

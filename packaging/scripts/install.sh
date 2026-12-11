@@ -502,7 +502,9 @@ RESTORE
         if ! bash "$backup/restore.sh" "${restore_option[@]}"; then
           die "enrollment failed and automatic restoration failed" "$failed_hint"
         fi
-        [ "$was_active_executor_path" -eq 0 ] || systemctl start "$EXECUTOR_PATH_UNIT"
+        if [ "$was_active_executor_path" -eq 1 ] && ! systemctl start "$EXECUTOR_PATH_UNIT"; then
+          warn "$EXECUTOR_PATH_UNIT was active before and could not be started again; start it by hand."
+        fi
         die "the hub did not accept the enrollment code; the previous enrollment is still in place" \
           "Codes are single-use and expire after 15 minutes: generate a new command in the panel."
       fi
@@ -527,11 +529,15 @@ RESTORE
   info "Enabling units"
   for u in $ENABLE_CANDIDATES; do
     [ -e "$UNIT_DIR/$u" ] || continue
+    # Only an update keeps the enablement state it finds for every unit: a
+    # working installation exists, so what the operator chose is meaningful
+    # (never turn on a helper they turned off, never turn off one they turned
+    # on). A replace keeps it for the helpers but always enables the agent it
+    # just enrolled. A fresh run has no working enrollment, so unit files left
+    # by an earlier failed run say nothing about any choice: the table below
+    # applies as on a clean machine.
     if [ -n "${existed[$u]:-}" ] &&
-      { [ "$mode" != replace ] || [ "$u" != bitacora-agent.service ]; }; then
-      # On an existing installation keep what the operator chose: never turn
-      # on a helper they turned off, never turn off one they turned on. Only
-      # a replaced enrollment always enables the agent it just enrolled.
+      { [ "$mode" = update ] || { [ "$mode" = replace ] && [ "$u" != bitacora-agent.service ]; }; }; then
       if [ "$u" = bitacora-vpn.timer ] && [ "$with_vpn" -eq 1 ]; then
         systemctl enable --now "$u"
       fi

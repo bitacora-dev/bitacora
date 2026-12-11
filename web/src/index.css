@@ -29,6 +29,19 @@
   box-sizing: border-box;
 }
 
+/* Keep controls usable on touch screens at every viewport width. */
+button, select, summary {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+a[href] {
+  display: inline-flex;
+  align-items: center;
+  min-width: 44px;
+  min-height: 44px;
+}
+
 html {
   background: var(--bg);
 }
@@ -256,7 +269,7 @@ body {
 }
 
 .host-id-copy-button {
-  min-height: 2rem;
+  min-height: 44px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: transparent;
@@ -455,7 +468,7 @@ body {
 }
 
 .cpu-core-controls select {
-  min-height: 2rem;
+  min-height: 44px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--panel-strong);

@@ -668,12 +668,10 @@ The current baseline comes from [`index.css`](src/index.css),
   invisible to a sweep that reads `getComputedStyle().color` alone. Dim a
   state by choosing a dimmer colour, or by putting the `opacity` on the
   decoration (a bar, a track) rather than on a container that holds words.
-- Interactive controls need stable hit areas. Existing primary buttons are at
-  least `3rem` tall; icon buttons are `2rem` square on a pointer.
-  Below `760px` every interactive control — link buttons, selects, inputs,
-  disclosure summaries **and icon buttons** — is at least `44px` in both axes.
-  There is no exemption: ADR-0014 makes the phone the primary client, and a
-  `2rem` icon button is a `32px` target under a thumb. Only the hit area grows;
+- Interactive controls need stable hit areas. Buttons, links, selects and
+  disclosure summaries are at least `44px` in both axes at every width, so
+  touch screens remain usable even on a wide viewport. Existing primary
+  buttons are at least `3rem` tall. Only the icon button's hit area grows;
   the drawn glyph keeps its size.
 - Close controls draw their X from `.icon-button`'s two rotated pseudo-elements.
   No interactive control carries a unicode glyph as its icon. Disclosures inside

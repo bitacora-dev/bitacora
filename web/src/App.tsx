@@ -1,3 +1,4 @@
+import { hostIDFromURL, useNavigation } from "./navigation";
 import { fleetRefreshIsStale, showFleetOverview } from "./fleetView";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import QRCode from "qrcode";
@@ -51,17 +52,8 @@ const OVERVIEW_JOB_ROWS = 8;
 // several polling rounds is the answer to "is this server still alive?".
 const HOST_STALE_AFTER_MS = 5 * 60_000;
 
-function hostIDFromURL(): string {
-  return new URLSearchParams(window.location.search).get("host_id") ?? "";
-}
-
 function pairCodeFromURL(): string | null {
   return new URLSearchParams(window.location.search).get("pair");
-}
-
-function viewFromURL(): "summary" | "events" | "logs" {
-  const view = new URLSearchParams(window.location.search).get("view");
-  return view === "events" || view === "logs" ? view : "summary";
 }
 
 function stripPairParam(): void {
@@ -101,7 +93,7 @@ export default function App() {
   const { t, intlTag } = useTranslation();
   if (window.location.pathname === "/auth/login") return <LoginPanel />;
   if (window.location.pathname === "/auth/setup") return <SetupPanel />;
-  const [hostID, setHostID] = useState(hostIDFromURL);
+  const { hostID, setHostID, view, goToView } = useNavigation();
   const [summary, setSummary] = useState<Summary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [hosts, setHosts] = useState<Host[]>([]);
@@ -133,7 +125,6 @@ export default function App() {
   const [pairPanelOpen, setPairPanelOpen] = useState(false);
   const [addServerOpen, setAddServerOpen] = useState(false);
   const [hostIDCopyStatus, setHostIDCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
-  const [view, setView] = useState<"summary" | "events" | "logs">(viewFromURL);
   const [historyEvents, setHistoryEvents] = useState<BitacoraEvent[]>([]);
   const [historyTotal, setHistoryTotal] = useState(0);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -251,6 +242,16 @@ export default function App() {
     }
   };
 
+  useEffect(() => {
+    const onPopState = () => {
+      const id = hostIDFromURL();
+      if (id) goToHost(id);
+      else setFleetView("open");
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
   const goToHost = (value: string) => {
     setFleetView("dashboard");
     const url = new URL(window.location.href);
@@ -271,13 +272,6 @@ export default function App() {
     setShareUsers(null);
     setHostIDCopyStatus("idle");
     setAddServerOpen(false);
-  };
-
-  const goToView = (next: "summary" | "events" | "logs") => {
-    const url = new URL(window.location.href);
-    if (next === "summary") url.searchParams.delete("view"); else url.searchParams.set("view", next);
-    window.history.pushState(null, "", url);
-    setView(next);
   };
 
   // An event or a job names the exact durable block and lines it came from.
@@ -523,8 +517,8 @@ export default function App() {
         onCopyHostID={() => { void copyHostID(); }}
         onAddServer={() => setAddServerOpen((open) => !open)}
         onAddDevice={() => { void openPairPanel(); }}
-        onShowEvents={() => goToView("events")}
-        onShowLogs={() => goToView("logs")}
+        view={view}
+        onNavigate={goToView}
         onSelectHost={goToHost}
       />
 
@@ -560,7 +554,7 @@ export default function App() {
 
       {view === "events" ? (
         <article className="control-panel events-history-panel">
-          <div className="panel-title-row"><h2>{t.eventsHistoryHeading}</h2><button type="button" onClick={() => goToView("summary")} className="link-button">{t.dashboardButton}</button></div>
+          <div className="panel-title-row"><h2>{t.eventsHistoryHeading}</h2></div>
           <p>{t.eventsHistoryIntro}</p>
           <p className="events-retention-notice">{t.eventsRetentionNotice}</p>
           <div className="events-history-filters">
@@ -575,7 +569,7 @@ export default function App() {
         </article>
       ) : view === "logs" ? (
         <article className="control-panel events-history-panel">
-          <div className="panel-title-row"><h2>{t.logsHistoryHeading}</h2><button type="button" onClick={() => goToView("summary")} className="link-button">{t.dashboardButton}</button></div>
+          <div className="panel-title-row"><h2>{t.logsHistoryHeading}</h2></div>
           <p>{t.logsHistoryIntro}</p><p className="events-retention-notice">{t.logsRetentionNotice}</p>
           <div className="events-history-filters">
             <label>{t.logsFromLabel}<input type="datetime-local" value={logFrom} onChange={(e) => { setLogOffset(0); setLogFrom(e.target.value); }} /></label>

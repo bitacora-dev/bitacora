@@ -2290,6 +2290,18 @@ body {
   margin-left: auto;
 }
 
+.host-bar-navigation {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.8rem;
+}
+.host-bar-navigation [aria-current="page"] {
+  color: var(--text);
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+}
+
 .host-bar-window,
 .host-bar-system,
 .host-bar-agent,
@@ -3298,6 +3310,8 @@ body {
     margin-left: 0;
     column-gap: 0.75rem;
   }
+
+  .host-bar-navigation { grid-column: 1 / -1; }
 
   /* The ULID and its copy control share the first row: the id is readable
      at half the width and the pair belongs together. */

@@ -43,8 +43,8 @@ function render(overrides: Partial<Parameters<typeof HostBar>[0]> = {}) {
         onCopyHostID={() => {}}
         onAddServer={() => {}}
         onAddDevice={() => {}}
-        onShowEvents={() => {}}
-        onShowLogs={() => {}}
+        view="summary"
+        onNavigate={() => {}}
         onSelectHost={() => {}}
         {...overrides}
       />
@@ -53,6 +53,16 @@ function render(overrides: Partial<Parameters<typeof HostBar>[0]> = {}) {
 }
 
 describe("HostBar", () => {
+  it.each(["summary", "events", "logs"] as const)("marks only %s as the current navigation destination", (view) => {
+    const markup = render({ view });
+    expect(markup).toContain('<nav aria-label="Navegación principal"');
+    expect(markup).toContain(">Resumen</button>");
+    expect(markup).toContain(">Historial</button>");
+    expect(markup).toContain(">Logs</button>");
+    expect(markup.match(/aria-current="page"/g)).toHaveLength(1);
+    expect(markup).toMatch(new RegExp(`aria-current="page"[^>]*>${{ summary: "Resumen", events: "Historial", logs: "Logs" }[view]}</button>`));
+  });
+
   it("shows uptime, load, OS and kernel in words when the host reported them", () => {
     const markup = render({
       uptime: { days: 12, hours: 3, minutes: 4 },

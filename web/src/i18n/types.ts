@@ -388,8 +388,10 @@ export interface Dictionary {
   rowInstantAria: (instant: string) => string;
   eventLogsButton: string;
   eventLogsAria: (title: string) => string;
-  eventsHistoryButton: string;
-  dashboardButton: string;
+  navigationLabel: string;
+  summaryNav: string;
+  historyNav: string;
+  logsNav: string;
   eventsHistoryHeading: string;
   eventsHistoryIntro: string;
   eventsRetentionNotice: string;
@@ -403,7 +405,6 @@ export interface Dictionary {
   eventsPage: (start: number, end: number, total: number) => string;
   eventsHistoryEmptyHeading: string;
   eventsHistoryEmptyBody: string;
-  logsHistoryButton: string;
   logsHistoryHeading: string;
   logsHistoryIntro: string;
   logsRetentionNotice: string;

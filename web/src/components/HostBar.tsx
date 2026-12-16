@@ -3,6 +3,7 @@ import type { Host, Inventory } from "../api";
 import { useTranslation } from "../i18n";
 import { ageSeconds, formatAge } from "../relativeTime";
 import { pendingUpdateItems, type LoadAverage, type SystemIdentity, type UptimeParts } from "../overview";
+import type { View } from "../navigation";
 import { PowerChip } from "./PowerPanel";
 
 // Six collector cycles without a sample, the same threshold the processor
@@ -45,8 +46,8 @@ interface Props {
   onCopyHostID: () => void;
   onAddServer: () => void;
   onAddDevice: () => void;
-  onShowEvents: () => void;
-  onShowLogs: () => void;
+  view: View;
+  onNavigate: (view: View) => void;
   hosts: Host[];
   onSelectHost: (hostID: string) => void;
 }
@@ -68,8 +69,8 @@ export default function HostBar({
   onCopyHostID,
   onAddServer,
   onAddDevice,
-  onShowEvents,
-  onShowLogs,
+  view,
+  onNavigate,
   hosts,
   onSelectHost,
 }: Props) {
@@ -142,8 +143,11 @@ export default function HostBar({
         </span>
         <button type="button" onClick={onAddServer} className="link-button">{t.addServerButton}</button>
         <button type="button" onClick={onAddDevice} className="link-button">{t.addDeviceButton}</button>
-        <button type="button" onClick={onShowEvents} className="link-button">{t.eventsHistoryButton}</button>
-        <button type="button" onClick={onShowLogs} className="link-button">{t.logsHistoryButton}</button>
+        <nav aria-label={t.navigationLabel} className="host-bar-navigation">
+          {([ ["summary", t.summaryNav], ["events", t.historyNav], ["logs", t.logsNav] ] as const).map(([destination, label]) => (
+            <button type="button" key={destination} className="link-button" aria-current={view === destination ? "page" : undefined} onClick={() => onNavigate(destination)}>{label}</button>
+          ))}
+        </nav>
       </div>
     </header>
   );

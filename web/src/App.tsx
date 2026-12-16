@@ -1,6 +1,6 @@
-import { hostIDFromURL, useNavigation } from "./navigation";
+import { hostIDFromURL, restoreHostOnPopState, useNavigation } from "./navigation";
 import { fleetRefreshIsStale, showFleetOverview } from "./fleetView";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { claimPairing, fetchActionAvailability, fetchEventHistory, fetchFleet, fetchHosts, fetchInventory, fetchLogHistory, fetchSummary, getDeviceToken, hasInstant, setDeviceToken, startPairing, type BitacoraEvent, type FleetHost, type Host, type Inventory, type LogEntry, type SeriesPoint, type Summary } from "./api";
 import { LOG_PAGE_SIZE, logRefPageOffset, logRefRange, type LogRefTarget } from "./logrefs";
@@ -94,6 +94,8 @@ export default function App() {
   if (window.location.pathname === "/auth/login") return <LoginPanel />;
   if (window.location.pathname === "/auth/setup") return <SetupPanel />;
   const { hostID, setHostID, view, goToView } = useNavigation();
+  const hostIDRef = useRef(hostID);
+  hostIDRef.current = hostID;
   const [summary, setSummary] = useState<Summary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [hosts, setHosts] = useState<Host[]>([]);
@@ -245,19 +247,28 @@ export default function App() {
   useEffect(() => {
     const onPopState = () => {
       const id = hostIDFromURL();
-      if (id) goToHost(id);
-      else setFleetView("open");
+      resetViewState();
+      setAddServerOpen(false);
+      if (id) {
+        restoreHostOnPopState(hostIDRef.current, id, goToHost);
+        setFleetView("dashboard");
+      } else {
+        hostIDRef.current = "";
+        setFleetView("open");
+      }
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
   const goToHost = (value: string) => {
+    hostIDRef.current = value;
     setFleetView("dashboard");
     const url = new URL(window.location.href);
     url.searchParams.set("host_id", value);
     window.history.replaceState(null, "", url);
     setHostID(value);
+    resetViewState();
     setSummary(null);
     setDisks(null);
     setUpdates(null);
@@ -272,6 +283,26 @@ export default function App() {
     setShareUsers(null);
     setHostIDCopyStatus("idle");
     setAddServerOpen(false);
+  };
+
+  const resetViewState = () => {
+    const now = Date.now();
+    const from = new Date(now - 24 * 60 * 60 * 1000).toISOString().slice(0, 16);
+    const to = new Date(now).toISOString().slice(0, 16);
+    setHistoryOffset(0);
+    setHistorySeverity("");
+    setHistoryType("");
+    setHistoryFrom(from);
+    setHistoryTo(to);
+    setLogOffset(0);
+    setLogText("");
+    setLogSource("");
+    setLogUnit("");
+    setLogBlock("");
+    setLogReferencedIDs([]);
+    setLogRefSubject("");
+    setLogFrom(from);
+    setLogTo(to);
   };
 
   // An event or a job names the exact durable block and lines it came from.

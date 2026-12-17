@@ -2,14 +2,18 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"io"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/h2c"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/bitacora-dev/bitacora/internal/schema"
 	"github.com/bitacora-dev/bitacora/proto/bitacorapb"
 )
 
@@ -17,6 +21,15 @@ import (
 // ~1 MB batches; this leaves headroom for the pre-decompression, still-
 // compressed size and a safety margin, without being unbounded.
 const DefaultMaxBodyBytes = 4 << 20
+
+// DefaultMaxDecompressedBytes caps the size a request body may expand to.
+//
+// Legitimate batches are at most DefaultBackfillBatchSize items and, once
+// compressed, at most DefaultMaxBodyBytes; log and metric text compresses
+// roughly 10-20x, so 4x the compressed cap (16 MiB) is far above any real
+// batch while keeping one request's memory bounded (the decoder's measured
+// peak is a small multiple of this, and there is no concurrency limiter).
+const DefaultMaxDecompressedBytes = 16 << 20
 
 // BatchReceiver is handed every successfully authenticated, decoded,
 // non-duplicate batch. The hub wires this to real storage
@@ -42,6 +55,62 @@ type Server struct {
 	Manifests    HostManifestRecorder
 	Limiter      *PerTokenLimiter // nil disables rate limiting
 	MaxBodyBytes int64            // 0 = DefaultMaxBodyBytes
+	// MaxDecompressedBytes bounds the decompressed batch; 0 = DefaultMaxDecompressedBytes.
+	MaxDecompressedBytes int64
+
+	// ClientAddr resolves the address a request should be attributed to for
+	// failed-authentication throttling. The hub passes the resolver that only
+	// honours forwarding headers from configured trusted proxies; nil, or an
+	// empty answer, disables the per-address throttle for that request.
+	ClientAddr func(*http.Request) string
+	// FailedAuth refuses clients that keep presenting tokens that do not
+	// verify, before more Argon2id work is done for them. nil disables it.
+	FailedAuth *FailedAuthLimiter
+}
+
+// authenticate resolves the bearer token of r to its host_id, writing the
+// error response itself when it cannot. It is the single place the ingest
+// endpoints verify a token, so the failed-authentication throttle and the
+// verification-saturation answer cover all of them.
+func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (string, bool) {
+	token, ok := bearerToken(r)
+	if !ok {
+		http.Error(w, "missing bearer token", http.StatusUnauthorized)
+		return "", false
+	}
+
+	// One wait budget for the whole authentication: scanning many credentials
+	// must not multiply the wait (and the connection it holds) by their number.
+	ctx := WithVerifyWaitBudget(r.Context(), MaxTokenVerificationWait)
+
+	var client string
+	if s.FailedAuth != nil && s.ClientAddr != nil {
+		client = s.ClientAddr(r)
+	}
+	if client != "" && !s.FailedAuth.Reserve(client) {
+		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(s.FailedAuth.RetryAfter(client).Seconds())))))
+		http.Error(w, "too many failed authentications", http.StatusTooManyRequests)
+		return "", false
+	}
+
+	hostID, ok, err := s.Tokens.Lookup(ctx, token)
+	if client != "" && (ok || VerificationsCompleted(ctx) == 0) {
+		s.FailedAuth.Refund(client)
+	}
+	if AbortsVerification(err) {
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "authentication is busy, retry shortly", http.StatusServiceUnavailable)
+		return "", false
+	}
+	if err != nil {
+		http.Error(w, "auth error", http.StatusInternalServerError)
+		return "", false
+	}
+	if !ok {
+		http.Error(w, "invalid token", http.StatusUnauthorized)
+		return "", false
+	}
+	return hostID, true
 }
 
 // Handler returns the http.Handler serving /v1/ingest.
@@ -61,7 +130,7 @@ func (s *Server) NewH2CServer(addr string) *http.Server {
 	h2s := &http2.Server{}
 	return &http.Server{
 		Addr:    addr,
-		Handler: h2c.NewHandler(s.Handler(), h2s),
+		Handler: LimitH2CUpgradeBody(h2c.NewHandler(s.Handler(), h2s), DefaultMaxBodyBytes),
 	}
 }
 
@@ -71,19 +140,16 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, ok := bearerToken(r)
+	hostID, ok := s.authenticate(w, r)
 	if !ok {
-		http.Error(w, "missing bearer token", http.StatusUnauthorized)
 		return
 	}
 
-	hostID, ok, err := s.Tokens.Lookup(r.Context(), token)
-	if err != nil {
-		http.Error(w, "auth error", http.StatusInternalServerError)
-		return
-	}
-	if !ok {
-		http.Error(w, "invalid token", http.StatusUnauthorized)
+	// A token bound to an id the hub refuses everywhere else would have every
+	// item rejected at validation after the batch was already marked seen.
+	// Fail loudly instead of acknowledging data that is then dropped.
+	if err := schema.ValidateHostID(hostID); err != nil {
+		http.Error(w, "token is bound to an invalid host_id; re-enroll the host", http.StatusForbidden)
 		return
 	}
 
@@ -106,7 +172,15 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	raw, err := decompressZstd(body)
+	maxRaw := s.MaxDecompressedBytes
+	if maxRaw == 0 {
+		maxRaw = DefaultMaxDecompressedBytes
+	}
+	raw, err := decompressZstd(body, maxRaw)
+	if errors.Is(err, errDecompressedTooLarge) {
+		http.Error(w, "batch too large once decompressed", http.StatusRequestEntityTooLarge)
+		return
+	}
 	if err != nil {
 		http.Error(w, "decompressing body", http.StatusBadRequest)
 		return
@@ -123,6 +197,10 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		// el del token. Un agente comprometido no puede falsificar datos
 		// de otra máquina."
 		http.Error(w, "batch host_id does not match token", http.StatusForbidden)
+		return
+	}
+	if !itemsBelongToHost(&batch, hostID) {
+		http.Error(w, "item host_id does not match token", http.StatusForbidden)
 		return
 	}
 	if batch.GetBatchId() == "" {
@@ -165,4 +243,38 @@ func bearerToken(r *http.Request) (string, bool) {
 		return "", false
 	}
 	return strings.TrimPrefix(h, prefix), true
+}
+
+// itemsBelongToHost reports whether every item in the batch is attributed to
+// hostID. An empty item host_id means "the authenticated host" (the receiver
+// fills it in); any other value is an attempt to write on behalf of another
+// host with this host's token.
+func itemsBelongToHost(batch *bitacorapb.Batch, hostID string) bool {
+	ok := func(id string) bool { return id == "" || id == hostID }
+	for _, m := range batch.GetMetrics() {
+		if !ok(m.GetHostId()) {
+			return false
+		}
+	}
+	for _, e := range batch.GetEvents() {
+		if !ok(e.GetHostId()) {
+			return false
+		}
+	}
+	for _, l := range batch.GetLogLines() {
+		if !ok(l.GetHostId()) {
+			return false
+		}
+	}
+	for _, i := range batch.GetInventories() {
+		if !ok(i.GetHostId()) {
+			return false
+		}
+	}
+	for _, j := range batch.GetJobs() {
+		if !ok(j.GetHostId()) {
+			return false
+		}
+	}
+	return true
 }

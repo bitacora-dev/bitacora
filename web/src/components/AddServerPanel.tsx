@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { createEnrollment, fetchHosts } from "../api";
+import { createEnrollment, fetchHosts, type Host } from "../api";
 import {
   AGENT_STATUS_COMMAND,
   flowTiming,
@@ -21,6 +21,9 @@ interface AddServerPanelProps {
   onViewHost: (hostID: string) => void;
   // ADR-0024 fixes the polling cadence: the caller passes its one constant.
   pollIntervalMs: number;
+  // When set, the code is issued for this existing server: it replaces the
+  // server's credential instead of creating a new server.
+  replaceHost?: Host | null;
 }
 
 // What the panel can show after the operator asked for a command.
@@ -39,6 +42,8 @@ export interface AddServerViewProps {
   pending: boolean;
   error: string | null;
   copyStatus: CopyStatus;
+  // The display name of the server being re-enrolled, or null for a new one.
+  replaceName?: string | null;
   onNameChange: (name: string) => void;
   onGenerate: () => void;
   onCopy: () => void;
@@ -57,7 +62,7 @@ interface Issued {
 // shows one command that installs and enrolls the agent, then watches
 // GET /v1/hosts until the new server reports. The permanent ingest token is
 // never requested here: the installer redeems the code on the new machine.
-export default function AddServerPanel({ onClose, onViewHost, pollIntervalMs }: AddServerPanelProps) {
+export default function AddServerPanel({ onClose, onViewHost, pollIntervalMs, replaceHost = null }: AddServerPanelProps) {
   const { t } = useTranslation();
   const https = servedOverHTTPS(window.location.protocol);
   const hubOrigin = window.location.origin;
@@ -95,8 +100,8 @@ export default function AddServerPanel({ onClose, onViewHost, pollIntervalMs }: 
     setError(null);
     setCopyStatus("idle");
     try {
-      const trimmed = name.trim();
-      const enrollment = await createEnrollment(trimmed || undefined);
+      const trimmed = replaceHost ? (replaceHost.name || replaceHost.hostname || "") : name.trim();
+      const enrollment = await createEnrollment(trimmed || undefined, replaceHost?.id);
       // The kit is only known from this response, so a hub without it
       // spends a code that is never shown; it expires unused.
       const state = kitState(enrollment.agent_kit_available);
@@ -105,7 +110,7 @@ export default function AddServerPanel({ onClose, onViewHost, pollIntervalMs }: 
         setIssued(null);
         return;
       }
-      const command = installCommand(hubOrigin, enrollment.code);
+      const command = installCommand(hubOrigin, enrollment.code, replaceHost !== null);
       if (!command) {
         setError(t.installCodeMalformed);
         return;
@@ -147,6 +152,7 @@ export default function AddServerPanel({ onClose, onViewHost, pollIntervalMs }: 
       pending={pending}
       error={error}
       copyStatus={copyStatus}
+      replaceName={replaceHost ? (replaceHost.name || replaceHost.hostname || replaceHost.id) : null}
       onNameChange={setName}
       onGenerate={() => { void generate(); }}
       onCopy={() => { void copy(); }}
@@ -164,6 +170,7 @@ export function AddServerView({
   pending,
   error,
   copyStatus,
+  replaceName = null,
   onNameChange,
   onGenerate,
   onCopy,
@@ -179,7 +186,7 @@ export function AddServerView({
   return (
     <div className="bg-neutral-900 border border-neutral-700 rounded p-4 flex flex-col gap-4 min-w-0">
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-sm font-medium">{t.addServerHeading}</h2>
+        <h2 className="text-sm font-medium">{replaceName !== null ? t.replaceServerHeading(replaceName) : t.addServerHeading}</h2>
         {/* The X is drawn by .icon-button's two rotated pseudo-elements, not
             by a unicode glyph. This panel is reached from a phone and from a
             tablet alike, so its hit areas are 44 px at every width: only the
@@ -193,7 +200,7 @@ export function AddServerView({
           before any command is on screen. */}
       <section className="flex flex-col gap-2 min-w-0" aria-labelledby="add-server-install">
         <h3 id="add-server-install" className="text-xs font-medium uppercase tracking-wide text-neutral-400">{t.installSectionHeading}</h3>
-        {!command && <p className="text-sm text-neutral-300">{t.addServerIntro}</p>}
+        {!command && <p className="text-sm text-neutral-300">{replaceName !== null ? t.replaceServerIntro : t.addServerIntro}</p>}
         <ul className="text-sm text-neutral-300 flex flex-col gap-1 list-disc pl-5">
           <li>{t.installRequirements(MIN_GLIBC)}</li>
           <li>{t.installRunAsRoot}</li>
@@ -212,14 +219,20 @@ export function AddServerView({
 
         {https && step.kind === "form" && (
           <div className="host-form">
-            <label className="flex flex-col gap-1" htmlFor="server-name">
-              {t.serverNameLabel}
-              <input id="server-name" value={name} onChange={(event) => onNameChange(event.target.value)} placeholder={t.serverNamePlaceholder} />
-            </label>
+            {replaceName === null && (
+              <label className="flex flex-col gap-1" htmlFor="server-name">
+                {t.serverNameLabel}
+                <input id="server-name" value={name} onChange={(event) => onNameChange(event.target.value)} placeholder={t.serverNamePlaceholder} />
+              </label>
+            )}
             <button type="button" onClick={onGenerate} disabled={pending} className="primary-button px-3">
               {pending ? t.generatingInstallCommand : t.generateInstallCommand}
             </button>
           </div>
+        )}
+
+        {replaceName !== null && (
+          <div role="status" className="bg-amber-950 border border-amber-800 text-amber-200 text-sm rounded p-3">{t.replaceServerWarning}</div>
         )}
 
         {command && (
@@ -246,6 +259,7 @@ export function AddServerView({
                 </span>
               </div>
             )}
+            <p className="text-sm text-neutral-400">{t.installCodeHidden}</p>
             <p className="text-sm text-neutral-400">{t.installWithVPN}</p>
             <p className="text-sm text-neutral-400">{t.installPackageUpdatesOff}</p>
           </>

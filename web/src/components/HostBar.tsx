@@ -44,6 +44,9 @@ interface Props {
   hostIDCopyStatus: "idle" | "copied" | "failed";
   onCopyHostID: () => void;
   onAddServer: () => void;
+  // Opens the enrollment panel for this server, so it can be re-enrolled
+  // with a code issued for it. Absent when the caller cannot offer it.
+  onReplaceServer?: () => void;
   onAddDevice: () => void;
   onShowEvents: () => void;
   onShowLogs: () => void;
@@ -67,6 +70,7 @@ export default function HostBar({
   hostIDCopyStatus,
   onCopyHostID,
   onAddServer,
+  onReplaceServer,
   onAddDevice,
   onShowEvents,
   onShowLogs,
@@ -141,6 +145,7 @@ export default function HostBar({
           {hostIDCopyStatus === "copied" ? t.hostIdCopied : hostIDCopyStatus === "failed" ? t.hostIdCopyFailed : ""}
         </span>
         <button type="button" onClick={onAddServer} className="link-button">{t.addServerButton}</button>
+        {onReplaceServer && <button type="button" onClick={onReplaceServer} className="link-button">{t.replaceServerButton}</button>}
         <button type="button" onClick={onAddDevice} className="link-button">{t.addDeviceButton}</button>
         <button type="button" onClick={onShowEvents} className="link-button">{t.eventsHistoryButton}</button>
         <button type="button" onClick={onShowLogs} className="link-button">{t.logsHistoryButton}</button>

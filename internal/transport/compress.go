@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"errors"
 	"sync"
 
 	"github.com/klauspost/compress/zstd"
@@ -35,11 +36,22 @@ func compressZstd(data []byte) ([]byte, error) {
 	return enc.EncodeAll(data, nil), nil
 }
 
-func decompressZstd(data []byte) ([]byte, error) {
-	dec, err := zstd.NewReader(nil)
+// errDecompressedTooLarge reports a body whose decompressed size exceeds the
+// limit. The server maps it to 413: the compressed body is already capped, so
+// this is a decompression bomb, not a transient fault.
+var errDecompressedTooLarge = errors.New("decompressed body exceeds limit")
+
+// decompressZstd decodes data, refusing to produce more than limit bytes. The
+// library default is 64 GiB, and a few KiB of zstd can expand to gigabytes.
+func decompressZstd(data []byte, limit int64) ([]byte, error) {
+	dec, err := zstd.NewReader(nil, zstd.WithDecoderMaxMemory(uint64(limit)))
 	if err != nil {
 		return nil, err
 	}
 	defer dec.Close()
-	return dec.DecodeAll(data, nil)
+	out, err := dec.DecodeAll(data, nil)
+	if errors.Is(err, zstd.ErrDecoderSizeExceeded) || errors.Is(err, zstd.ErrWindowSizeExceeded) {
+		return nil, errDecompressedTooLarge
+	}
+	return out, err
 }

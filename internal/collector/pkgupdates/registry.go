@@ -2,12 +2,15 @@ package pkgupdates
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // registryRef is a parsed Docker image reference: which registry host to
@@ -69,6 +72,11 @@ type registryClient struct {
 	// Scheme is "https" in production; tests override it to "http" to
 	// talk to an httptest.Server without a TLS handshake.
 	Scheme string
+
+	// tlsConfig is a test hook for httptest TLS servers; nil in production.
+	tlsConfig *tls.Config
+	// proxy is a test hook; nil means http.ProxyFromEnvironment.
+	proxy func(*http.Request) (*url.URL, error)
 }
 
 const acceptManifests = "application/vnd.docker.distribution.manifest.v2+json," +
@@ -88,7 +96,19 @@ func (c *registryClient) Digest(ctx context.Context, ref registryRef) (string, b
 	}
 	manifestURL := fmt.Sprintf("%s://%s/v2/%s/manifests/%s", scheme, ref.Host, ref.Repository, ref.Reference)
 
-	digest, status, wwwAuth, ok := c.headManifest(ctx, manifestURL, "")
+	// One guarded client per check: the registry host is the trusted
+	// origin, the token realm and any redirect are not (netguard.go).
+	var timeout time.Duration
+	if c.HTTPClient != nil {
+		timeout = c.HTTPClient.Timeout
+	}
+	proxy := c.proxy
+	if proxy == nil {
+		proxy = http.ProxyFromEnvironment
+	}
+	client := newGuardedClient(ref.Host, scheme == "http", timeout, c.tlsConfig, proxy)
+
+	digest, status, wwwAuth, ok := c.headManifest(ctx, client, manifestURL, "")
 	if ok {
 		return digest, true
 	}
@@ -96,16 +116,16 @@ func (c *registryClient) Digest(ctx context.Context, ref registryRef) (string, b
 		return "", false
 	}
 
-	token, ok := c.fetchToken(ctx, wwwAuth)
+	token, ok := c.fetchToken(ctx, client, wwwAuth)
 	if !ok {
 		return "", false
 	}
 
-	digest, _, _, ok = c.headManifest(ctx, manifestURL, token)
+	digest, _, _, ok = c.headManifest(ctx, client, manifestURL, token)
 	return digest, ok
 }
 
-func (c *registryClient) headManifest(ctx context.Context, manifestURL, token string) (digest string, status int, wwwAuth string, ok bool) {
+func (c *registryClient) headManifest(ctx context.Context, client *http.Client, manifestURL, token string) (digest string, status int, wwwAuth string, ok bool) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, manifestURL, nil)
 	if err != nil {
 		return "", 0, "", false
@@ -115,8 +135,9 @@ func (c *registryClient) headManifest(ctx context.Context, manifestURL, token st
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 
-	resp, err := c.HTTPClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
+		logCheckFailure("manifest", req.URL.Host, err)
 		return "", 0, "", false
 	}
 	defer resp.Body.Close()
@@ -133,7 +154,7 @@ var bearerParamRe = regexp.MustCompile(`(\w+)="([^"]*)"`)
 // fetchToken implements the Bearer token exchange the WWW-Authenticate
 // challenge describes (the distribution spec's auth flow): realm,
 // service and scope all come from the challenge itself, never assumed.
-func (c *registryClient) fetchToken(ctx context.Context, wwwAuthenticate string) (string, bool) {
+func (c *registryClient) fetchToken(ctx context.Context, client *http.Client, wwwAuthenticate string) (string, bool) {
 	if !strings.HasPrefix(wwwAuthenticate, "Bearer ") {
 		return "", false
 	}
@@ -163,8 +184,9 @@ func (c *registryClient) fetchToken(ctx context.Context, wwwAuthenticate string)
 	if err != nil {
 		return "", false
 	}
-	resp, err := c.HTTPClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
+		logCheckFailure("token", req.URL.Host, err)
 		return "", false
 	}
 	defer resp.Body.Close()
@@ -176,7 +198,7 @@ func (c *registryClient) fetchToken(ctx context.Context, wwwAuthenticate string)
 		Token       string `json:"token"`
 		AccessToken string `json:"access_token"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxTokenBodyBytes)).Decode(&body); err != nil {
 		return "", false
 	}
 	if body.Token != "" {

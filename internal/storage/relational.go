@@ -20,6 +20,35 @@ import (
 // Job, or otherwise violates the only allowed lifecycle: running -> terminal.
 var ErrJobTransition = errors.New("invalid job state transition")
 
+// ErrRangeTooLarge is returned by ListEventPage when the requested time range
+// exceeds MaxEventPageRange.
+var ErrRangeTooLarge = errors.New("time range too large")
+
+// MaxEventPageRange bounds one event-history page query. It matches the log
+// history limit (logstore.MaxQueryRange) so both history endpoints share one
+// convention, and it keeps a single read from touching more than a few
+// monthly SQLite files.
+const MaxEventPageRange = 31 * 24 * time.Hour
+
+// MaxEventPageLimit caps the rows one ListEventPage call returns, whatever
+// the caller asks for.
+const MaxEventPageLimit = 500
+
+// checkEventPage validates and normalises ListEventPage's bounds so every
+// backend enforces them below the HTTP layer.
+func checkEventPage(from, to time.Time, limit, offset int) (int, int, error) {
+	if to.Sub(from) > MaxEventPageRange {
+		return 0, 0, ErrRangeTooLarge
+	}
+	if limit < 1 || limit > MaxEventPageLimit {
+		limit = MaxEventPageLimit
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	return limit, offset, nil
+}
+
 // Relational is the storage interface every backend implements. The
 // interface must stay backend-agnostic so a PostgreSQL implementation can
 // be added later without touching any caller (ADR-0003).
@@ -87,6 +116,9 @@ type Relational interface {
 
 	// CreateHost stores the optional operator-assigned name at enrollment.
 	CreateHost(ctx context.Context, hostID, name string) error
+
+	// HostExists reports whether a host record exists, by primary key.
+	HostExists(ctx context.Context, hostID string) (bool, error)
 
 	// RecordHostManifest updates the agent-reported identity and the time at
 	// which the hub received its authenticated manifest.

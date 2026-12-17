@@ -85,6 +85,10 @@ export interface Dictionary {
   addDeviceButton: string;
   addServerButton: string;
   addServerHeading: string;
+  replaceServerButton: string;
+  replaceServerHeading: (server: string) => string;
+  replaceServerIntro: string;
+  replaceServerWarning: string;
   addServerIntro: string;
   installRequirements: (minGlibc: string) => string;
   installRunAsRoot: string;
@@ -100,6 +104,7 @@ export interface Dictionary {
   installSteps: string[];
   installPasteAsRoot: string;
   installWithVPN: string;
+  installCodeHidden: string;
   installPackageUpdatesOff: string;
   credentialsSectionHeading: string;
   credentialsCode: string;
@@ -128,6 +133,16 @@ export interface Dictionary {
   generatingCode: string;
   qrAlt: string;
   expiresAt: (time: string) => string;
+  devicesHeading: string;
+  devicesEmpty: string;
+  devicesLoading: string;
+  deviceUnnamed: (id: number) => string;
+  deviceLastUsed: (age: string) => string;
+  deviceNeverUsed: string;
+  deviceRevoke: string;
+  deviceRevokeConfirm: string;
+  deviceRevokeCancel: string;
+  deviceRevokeHint: string;
   hubUnreachable: (error: string) => string;
   cpuUsageTitle: string;
   cpuCoresTitle: string;

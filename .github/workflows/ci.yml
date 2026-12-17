@@ -187,6 +187,21 @@ jobs:
         if: always()
         run: sudo journalctl -u bitacora-smart.service -u bitacora-vpn.service -u bitacora-dnf.service --no-pager | tail -100
 
+  hub-image-non-root:
+    # The hub image runs the hub as uid 10001 and migrates volumes written by
+    # older (root) images by itself. Unit tests cannot show that: it needs the
+    # real image, a real Docker daemon and real file ownership.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the hub image
+        run: docker build --build-arg SOURCE_COMMIT=${{ github.sha }} -t bitacora-hub:nonroot .
+
+      - name: Check the unprivileged hub and the volume migration
+        run: packaging/scripts/check-hub-non-root.sh bitacora-hub:nonroot
+
   agent-install-systemd:
     # ADR-0032: the hub image carries the agent kit and the installer, and
     # the installer must leave a working, unprivileged agent on a fresh

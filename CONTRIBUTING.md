@@ -30,7 +30,7 @@ working around it in code.
 
 ## Code
 
-- Go 1.22+ for `bitacora-agent`, `bitacora-hub`, `bita`. TypeScript/React for
+- Go 1.27+ for `bitacora-agent`, `bitacora-hub`, `bita`. TypeScript/React for
   the frontend. See [ADR-0001](docs/adr/0001-lenguajes-y-stack.md).
 - Code, identifiers and comments are in English. ADRs stay in Spanish for now
   (see [ADR-0013](docs/adr/0013-nombre-licencia-y-gobernanza.md)).

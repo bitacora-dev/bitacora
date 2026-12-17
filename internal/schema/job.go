@@ -109,8 +109,13 @@ func (j Job) Validate() error {
 	if j.JobName == "" {
 		return fmt.Errorf("job %q: job_name is required", j.ID)
 	}
-	if j.HostID == "" {
-		return fmt.Errorf("job %q: host_id is required", j.ID)
+	if err := ValidateHostID(j.HostID); err != nil {
+		return fmt.Errorf("job %q: %w", j.ID, err)
+	}
+	if j.PeerHostID != "" {
+		if err := ValidateHostID(j.PeerHostID); err != nil {
+			return fmt.Errorf("job %q: peer_host_id: %w", j.ID, err)
+		}
 	}
 	if j.StartedAt.IsZero() {
 		return fmt.Errorf("job %q: started_at is required", j.ID)

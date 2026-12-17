@@ -181,7 +181,10 @@ func (s *Store) Confirm(ctx context.Context, input ConfirmInput) error {
 	var matched *TokenRecord
 	for i := range records {
 		record := &records[i]
-		match, verifyErr := transport.VerifyToken(input.Token, record.TokenHash)
+		match, verifyErr := transport.VerifyTokenContext(ctx, input.Token, record.TokenHash)
+		if transport.AbortsVerification(verifyErr) {
+			return fmt.Errorf("verifying action token: %w", verifyErr)
+		}
 		if verifyErr != nil || !match {
 			continue
 		}

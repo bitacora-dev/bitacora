@@ -123,7 +123,8 @@ del hub por HTTPS y le pasa un **código de alta** de ADR-0027, no el token:
 - el código va dentro de la orden pegada. Queda en el historial del shell,
   pero es de un solo uso, caduca en 15 minutos y se consume segundos después;
   se acepta ese rastro a cambio de que no haya nada que teclear ni que pegar
-  por separado;
+  por separado (la enmienda de 2026-12-14, al final, cambia por dónde viaja
+  el código dentro de esa orden);
 - la orden solo se genera para un hub servido por HTTPS.
 
 ### Qué hace el instalador, y en qué orden
@@ -309,12 +310,14 @@ para una tarea aparte.
   presupuesto. Por omisión, 30 peticiones de ráfaga y 30 por minuto
   (`BITACORA_AGENT_KIT_RATE_PER_MINUTE`, `BITACORA_AGENT_KIT_RATE_BURST`).
 - **La orden:**
-  `curl -fsSL https://HUB/v1/agent/install.sh | sudo bash -s -- --hub https://HUB --code CODE`.
-  La URL del hub va como argumento porque el instalador es un fichero estático:
-  el hub no lo reescribe.
+  `curl -fsSL https://HUB/v1/agent/install.sh | sudo bash -s -- --hub https://HUB --code CODE`
+  (sustituida por la de la enmienda de 2026-12-14, que no pasa el código como
+  argumento). La URL del hub va como argumento porque el instalador es un
+  fichero estático: el hub no lo reescribe.
 - **`--replace`** guarda y retira también el `host_id`, no solo el token: un
   código sin fijar da al servidor un `host_id` nuevo. Quien quiera conservarlo
-  en el mismo hub usa un código fijado a ese `host_id`. Igual que una
+  en el mismo hub usa un código fijado a ese `host_id` (ADR-0027, enmienda
+  2026-12-14), que además revoca las credenciales anteriores del servidor. Igual que una
   actualización, conserva el estado de habilitación de los helpers que ya
   existían; solo el agente se habilita siempre.
 - **Estado de habilitación por modo:** solo la actualización conserva el que
@@ -362,3 +365,120 @@ Segunda parte (panel «Añadir servidor»), 2026-12-10.
 - Pendiente: el enlace al código fuente del commit que sirve el hub. El hub no
   expone ese commit por la API; hace falta un campo nuevo y queda para otra
   tarea.
+
+## Enmienda 2026-12-14: el código no viaja en la línea de órdenes de ningún proceso
+
+La orden original pasaba el código como `--code CODE`. Un argumento es legible
+por cualquier usuario local mientras el proceso vive (`ps`,
+`/proc/PID/cmdline`), también el de `bash`, `sudo` y el instalador. El
+instalador ya aceptaba `--code-file` y `BITACORA_ENROLL_CODE`, pero la orden
+del panel seguía usando el argumento.
+
+La orden que muestra el panel pasa a ser, en una línea:
+
+```sh
+{ printf 'export BITACORA_ENROLL_CODE=%s\n' CODE; curl -fsSL https://HUB/v1/agent/install.sh; printf '\ns=$?; [ "${BITACORA_INSTALL_STARTED-}" = 1 ] || { echo "bitacora: could not download the installer; nothing was installed" >&2; exit 1; }; exit "$s"\n'; } | sudo bash -s -- --hub https://HUB --require-code
+```
+
+`--replace` se añade al final para reinstalar un servidor que ya existe.
+
+- **Por dónde viaja el código:** `printf` es una orden interna del shell, así
+  que no se lanza ningún proceso con el código. Su salida es la primera línea
+  de la tubería que lleva el instalador hasta `bash`, que lee el guion de su
+  entrada estándar: exporta la variable y el instalador, que viene a
+  continuación, la lee una vez y la retira del entorno antes de lanzar nada.
+  `curl`, `sudo` y `bash` solo ven la URL del hub y las banderas.
+- **Alternativas descartadas:**
+  - `sudo VAR=valor bash` y `env VAR=valor bash` ponen el valor en los
+    argumentos de `sudo` y `env`.
+  - `VAR=valor sudo -E bash` o `--preserve-env=VAR` no dejan el valor en
+    ningún argumento, pero dependen de sudoers: `-E` solo se permite si
+    `setenv` está activo, el comando es `ALL` o la regla lleva `SETENV`; con
+    una regla que enumera comandos, `sudo` se niega. No se ha podido
+    comprobar en distribuciones reales, y la
+    alternativa de arriba no necesita esa condición.
+  - `bash <(curl …)` bajo `sudo`: `sudo` cierra los descriptores mayores que 2
+    y la ruta `/dev/fd/N` dejaría de existir.
+  - `bash -c "$(curl …)"` con el código por la entrada estándar: el guion
+    entero (decenas de kilobytes) pasaría a los argumentos y al registro de
+    `sudo`.
+  - Leer el código de `/dev/tty`: obliga a una segunda pegada y no funciona
+    sin terminal.
+- **El instalador no depende de la configuración de sudoers**: el código viaja
+  en la tubería, no en el entorno que `sudo` entrega. Si el código no llega
+  (por ejemplo, la orden se copió a medias o la ejecuta un shell que no
+  admite `{ …; }`, como `fish`), `--require-code` hace que el instalador se
+  detenga antes de cambiar nada y lo explique; sin esa bandera, en una
+  máquina ya instalada habría actualizado sin dar de alta.
+- **Como root y sin `sudo`:** se quita `sudo ` de la orden; la tubería es la
+  misma.
+- **Exposición residual:** la orden pegada queda en el historial del shell del
+  operador, con el código; la entrada permanece, lo que caduca es el código,
+  de un solo uso y 15 minutos (ADR-0027). No se añade nada para ocultarlo del
+  historial. Debe pegarse en un shell interactivo del propio servidor:
+  envuelta en `ssh host '<orden>'` o `bash -c '<orden>'`, el código volvería
+  a la línea de órdenes de ese proceso. Con la grabación de entrada de sudo
+  (`log_input`) activada, `sudo` registra el contenido de la tubería, código
+  incluido; su registro ordinario solo recoge su propia línea de órdenes, que
+  no lleva el código. `fish` y `csh`/`tcsh` no están soportados por la orden
+  pegada. El
+  contenido de la tubería solo lo leen los procesos que la tienen abierta. El
+  entorno de `bash` (root) contiene la variable hasta que el instalador la
+  retira; `/proc/PID/environ` solo lo lee el mismo usuario y root, y el
+  servicio del agente no la hereda porque la arranca `systemd`.
+- Se mantiene `--code` en el instalador, obsoleto y con su aviso.
+- CI ejecuta la orden tal como la genera el panel contra un `curl` y un
+  `sudo` de pruebas y comprueba que el código no aparece en la línea de
+  órdenes de ningún proceso, y que llega al instalador
+  (`packaging/scripts/check-install-command-argv.sh`, lanzado desde la
+  prueba `agentInstall.argv.test.ts`).
+- **Descarga fallida o sin instalador (enmienda 2026-12-15):** si `curl` falla,
+  o responde 200 con un cuerpo vacío o que no es el instalador, `bash` solo
+  recibiría la línea `export` (o basura) y terminaría con 0 sin decir nada, y
+  el operador creería que el servidor quedó instalado. La orden añade, tras
+  `curl`, un segundo `printf` interno, siempre, con un texto constante (sin el
+  código ni la URL del hub, sin `%` ni comillas simples). Como guion para
+  `bash`: un salto de línea, `s=$?`, y si `BITACORA_INSTALL_STARTED` no vale 1
+  imprime `bitacora: could not download the installer; nothing was installed`
+  en stderr y hace `exit 1`; si vale 1, termina con `exit "$s"`, el estado del
+  propio instalador, sin añadir el mensaje de descarga a un fallo suyo. La
+  primera instrucción de `bitacora_install_main` fija esa variable (no
+  exportada); se lee con `${VAR-}` porque el instalador deja `set -u` activo.
+  El salto de línea inicial evita pegar el texto a una línea cortada a medias.
+  El estado de la línea es el de `sudo bash`, el último elemento de la
+  tubería, en bash, zsh y dash. Una descarga cortada nunca ejecuta el
+  instalador porque `install.sh` es una sola función llamada en su última
+  línea: un corte dentro de la función es un error de sintaxis (estado
+  distinto de cero, sin el mensaje), un corte antes de la llamada solo define
+  la función y el texto añadido informa, y un corte justo tras el nombre de la
+  llamada la ejecuta sin argumentos y se detiene en «--hub is required» antes
+  de cambiar nada. Si el cuerpo es HTML de un proxy, `bash` da un error de
+  sintaxis (estado 2) sin el mensaje; con texto plano, «command not found» y
+  después el mensaje. Lo comprueba
+  `packaging/scripts/check-install-command-download-failure.sh` (escenarios
+  con `curl` simulado en bash, dash y zsh, y un barrido de prefijos del
+  `install.sh` real con un PATH que solo contiene programas que registran la
+  llamada y fallan), lanzado desde `agentInstall.download.test.ts`.
+
+## Enmienda 2026-12-17: un hub ocupado no es un código rechazado
+
+Cuando `bitacora-agent enroll` agota su plazo de reintentos con las respuestas de
+«ocupado» del propio hub (`429`/`503` con su código estable; ver la enmienda de
+ADR-0027 de la misma fecha) sale con el estado `5`. Un `429` o `503` sin ese
+código (un proxy) da `4`, resultado desconocido. El
+instalador lo trata aparte de `3`: el hub respondió antes de consumir el código,
+de modo que **no se inscribió nada y el código sigue vigente**. Antes decía que
+el hub no había aceptado el código y mandaba generar uno nuevo, lo que no era
+cierto.
+
+- **Instalación nueva:** «el hub estaba demasiado ocupado para dar de alta esta
+  máquina», con la indicación de repetir la misma orden en unos segundos. Los
+  binarios y las unidades ya instaladas no estorban: la repetición termina la
+  instalación, como tras cualquier otro fallo en este paso.
+- **`--replace`:** igual, y se avisa de que los ficheros anteriores se han
+  repuesto (la vuelta atrás es la de siempre).
+- El estado `4` (resultado desconocido) y el `3` (el hub dijo que no) no cambian
+  de significado. En una instalación nueva, `4` ya no se presenta como «código
+  rechazado»: el instalador dice que el hub pudo haberlo aceptado y que, si el
+  servidor aparece en el panel sin que el agente informe, hay que emitir un
+  código nuevo.

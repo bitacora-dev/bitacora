@@ -653,10 +653,7 @@ func TestHandleSummary_RequiresDeviceTokenWhenDevicesConfigured(t *testing.T) {
 
 func TestHandleSummary_AcceptsValidDeviceToken(t *testing.T) {
 	devices := NewDeviceTokenStore()
-	_, token, _, err := devices.Start(context.Background())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	token := pairDevice(t, devices)
 
 	srv := &Server{Metrics: &fakeMetrics{}, Events: &fakeEvents{}, Devices: devices}
 	req := httptest.NewRequest(http.MethodGet, "/v1/summary?host_id=host-a", nil)
@@ -672,10 +669,7 @@ func TestHandleSummary_AcceptsValidDeviceToken(t *testing.T) {
 
 func TestHandleEventsHistory_FiltersAndPaginatesAuthenticatedRequests(t *testing.T) {
 	devices := NewDeviceTokenStore()
-	_, token, _, err := devices.Start(context.Background())
-	if err != nil {
-		t.Fatalf("starting device token: %v", err)
-	}
+	token := pairDevice(t, devices)
 	from := time.Date(2026, time.January, 2, 10, 0, 0, 0, time.UTC)
 	events := &fakeEvents{events: []schema.Event{
 		{ID: "old", TS: from.Add(-time.Minute), HostID: "host-a", Type: "kernel.segfault", Severity: schema.SeverityError},
@@ -713,6 +707,31 @@ func TestHandleEventsHistory_RequiresExplicitRange(t *testing.T) {
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for a missing range, got %d", rec.Code)
+	}
+}
+
+func TestHandleEventsHistory_RejectsOversizedRange(t *testing.T) {
+	srv := &Server{Metrics: &fakeMetrics{}, Events: &fakeEvents{}}
+	for name, url := range map[string]string{
+		"decades":      "/v1/events?host_id=host-a&from=1990-01-01T00:00:00Z&to=2026-01-01T00:00:00Z",
+		"just over 31": "/v1/events?host_id=host-a&from=2026-01-01T00:00:00Z&to=2026-02-01T00:00:01Z",
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, url, nil))
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestHandleEventsHistory_AcceptsMaximumRange(t *testing.T) {
+	srv := &Server{Metrics: &fakeMetrics{}, Events: &fakeEvents{}}
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/events?host_id=host-a&from=2026-01-01T00:00:00Z&to=2026-02-01T00:00:00Z", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for exactly 31 days, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -799,9 +818,10 @@ func TestHandleJobPoll_ReturnsSnapshotAndIncrementalOutput(t *testing.T) {
 }
 
 func TestHandleDevicePairAndClaim(t *testing.T) {
-	srv := &Server{Metrics: &fakeMetrics{}, Events: &fakeEvents{}, Devices: NewDeviceTokenStore()}
+	srv := &Server{Metrics: &fakeMetrics{}, Events: &fakeEvents{}, Devices: NewDeviceTokenStore(), Humans: sessionHeaderHuman{}}
 
 	pairReq := httptest.NewRequest(http.MethodPost, "/v1/devices/pair", nil)
+	authorize(pairReq, asOperator)
 	pairRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(pairRec, pairReq)
 
@@ -818,7 +838,8 @@ func TestHandleDevicePairAndClaim(t *testing.T) {
 		t.Fatal("expected a non-empty pairing code")
 	}
 
-	claimReq := httptest.NewRequest(http.MethodPost, "/v1/devices/claim", strings.NewReader(`{"code":"`+pairResp.Code+`"}`))
+	claimReq := httptest.NewRequest(http.MethodPost, "/v1/devices/claim", strings.NewReader(`{"code":"`+pairResp.Code+`","label":"phone"}`))
+	authorize(claimReq, asOperator)
 	claimRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(claimRec, claimReq)
 
@@ -845,76 +866,11 @@ func TestHandleDevicePairAndClaim(t *testing.T) {
 	}
 }
 
-func TestHandleDevicePair_SecondPairingRequiresExistingDeviceToken(t *testing.T) {
-	srv := &Server{Metrics: &fakeMetrics{}, Events: &fakeEvents{}, Devices: NewDeviceTokenStore()}
-
-	// First pairing: unauthenticated, allowed — this is the bootstrap path.
-	firstReq := httptest.NewRequest(http.MethodPost, "/v1/devices/pair", nil)
-	firstRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(firstRec, firstReq)
-	if firstRec.Code != http.StatusOK {
-		t.Fatalf("expected the first pairing to succeed unauthenticated, got %d: %s", firstRec.Code, firstRec.Body.String())
-	}
-
-	// Second pairing, no token at all: must be rejected — this is the
-	// exact hole this test guards against (anyone minting themselves a
-	// device token for free once the hub is reachable over a network).
-	secondReq := httptest.NewRequest(http.MethodPost, "/v1/devices/pair", nil)
-	secondRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(secondRec, secondReq)
-	if secondRec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected a second unauthenticated pairing to be rejected with 401, got %d: %s", secondRec.Code, secondRec.Body.String())
-	}
-
-	// Second pairing, garbage token: also rejected.
-	garbageReq := httptest.NewRequest(http.MethodPost, "/v1/devices/pair", nil)
-	garbageReq.Header.Set("Authorization", "Bearer not-a-real-token")
-	garbageRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(garbageRec, garbageReq)
-	if garbageRec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected a pairing with an invalid device token to be rejected with 401, got %d: %s", garbageRec.Code, garbageRec.Body.String())
-	}
-}
-
-func TestHandleDevicePair_SecondPairingSucceedsWithValidDeviceToken(t *testing.T) {
-	srv := &Server{Metrics: &fakeMetrics{}, Events: &fakeEvents{}, Devices: NewDeviceTokenStore()}
-
-	// Pair the first device end-to-end to get a real, usable device token.
-	firstPairReq := httptest.NewRequest(http.MethodPost, "/v1/devices/pair", nil)
-	firstPairRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(firstPairRec, firstPairReq)
-	var firstPairResp struct {
-		Code string `json:"code"`
-	}
-	if err := json.Unmarshal(firstPairRec.Body.Bytes(), &firstPairResp); err != nil {
-		t.Fatalf("unexpected error decoding first pair response: %v", err)
-	}
-
-	claimReq := httptest.NewRequest(http.MethodPost, "/v1/devices/claim", strings.NewReader(`{"code":"`+firstPairResp.Code+`"}`))
-	claimRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(claimRec, claimReq)
-	var claimResp struct {
-		Token string `json:"token"`
-	}
-	if err := json.Unmarshal(claimRec.Body.Bytes(), &claimResp); err != nil {
-		t.Fatalf("unexpected error decoding claim response: %v", err)
-	}
-
-	// A second, real device token in hand: pairing a second device must
-	// now succeed.
-	secondReq := httptest.NewRequest(http.MethodPost, "/v1/devices/pair", nil)
-	secondReq.Header.Set("Authorization", "Bearer "+claimResp.Token)
-	secondRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(secondRec, secondReq)
-	if secondRec.Code != http.StatusOK {
-		t.Fatalf("expected pairing with a valid existing device token to succeed, got %d: %s", secondRec.Code, secondRec.Body.String())
-	}
-}
-
 func TestHandleDeviceClaim_RejectsUnknownCode(t *testing.T) {
-	srv := &Server{Metrics: &fakeMetrics{}, Events: &fakeEvents{}, Devices: NewDeviceTokenStore()}
+	srv := &Server{Metrics: &fakeMetrics{}, Events: &fakeEvents{}, Devices: NewDeviceTokenStore(), Humans: sessionHeaderHuman{}}
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/devices/claim", strings.NewReader(`{"code":"no-such-code"}`))
+	authorize(req, asOperator)
 	rec := httptest.NewRecorder()
 
 	srv.Handler().ServeHTTP(rec, req)
@@ -925,9 +881,10 @@ func TestHandleDeviceClaim_RejectsUnknownCode(t *testing.T) {
 }
 
 func TestHandleDevicePair_RespondsServiceUnavailableWithoutDevices(t *testing.T) {
-	srv := &Server{Metrics: &fakeMetrics{}, Events: &fakeEvents{}}
+	srv := &Server{Metrics: &fakeMetrics{}, Events: &fakeEvents{}, Humans: sessionHeaderHuman{}}
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/devices/pair", nil)
+	authorize(req, asOperator)
 	rec := httptest.NewRecorder()
 
 	srv.Handler().ServeHTTP(rec, req)

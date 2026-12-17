@@ -69,3 +69,11 @@ Las rutas de estado de credencial y clave deben ser configurables (por flags o v
 - Añadir las pantallas de instalación y canje, el reemplazo de credencial y la revocación por generación sin crear alta de usuarios ni activación remota.
 - Documentar las flags o variables de entorno de rutas y el volumen persistente obligatorio que contiene estado de credencial y clave.
 - Cubrir auditoría, expiración, uso único, invalidación del token previo, pérdida de TOTP con contraseña conocida y pérdida total con pruebas.
+
+## Enmienda 2026-12-13: el hub del contenedor corre sin privilegios
+
+La imagen del hub ejecuta ahora el proceso como el usuario `bitacora` (UID/GID fijos 10001:10001) en lugar de root. Esto no cambia ninguna decisión de este ADR, pero precisa su requisito de persistencia en contenedores:
+
+- Los volúmenes de credencial y datos deben ser propiedad de 10001:10001 o legibles y escribibles por quien ejecute el hub. Con el contenedor arrancado como root, el *entrypoint* reasigna el propietario de `/var/lib/bitacora` y `/etc/bitacora` (migración automática de volúmenes creados como root) y baja privilegios antes de lanzar el hub; con `--user`/`runAsUser` no cambia nada.
+- Un fichero de credencial, de clave o de token de instalación que existe pero no se puede leer, o un directorio de credencial al que no se puede entrar, es un **error de arranque explícito** (ruta, UID y comando de corrección), nunca equivale a «no hay credencial» ni abre la instalación inicial. Esto refuerza la cláusula de que un volumen mal montado es un error operativo que debe detectarse.
+- El control de acceso a la credencial sigue siendo el modo `0600`; no se añade comprobación de propietario, de modo que volver a una imagen anterior que corre como root sigue leyendo los ficheros.

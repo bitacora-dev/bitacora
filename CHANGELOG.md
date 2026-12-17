@@ -10,6 +10,11 @@ it ships a first tagged release.
 
 ### Added
 
+- Secrets no longer need to be process arguments: `bitacora-hub -add-token=-`
+  (stdin) and `-add-token-file=PATH`, and the installer's `--code-file PATH`
+  and `BITACORA_ENROLL_CODE`. `-add-token=<host_id>:<token>` and `--code` keep
+  working and print a deprecation warning. The panel's generated install
+  command still uses `--code` (see packaging/README.md for the safe form).
 - First-run web setup (ADR-0025): on a start without any login source the hub
   prints a single-use, expiring install token to its console/journal, and
   `/auth/setup` redeems it to create the local operator credential (username,
@@ -46,12 +51,50 @@ it ships a first tagged release.
 
 ### Changed
 
+- **Breaking:** OIDC sign-in now requires an allowlist. With OIDC enabled the
+  hub refuses to start unless `BITACORA_OIDC_ALLOWED_SUBJECTS` and/or
+  `BITACORA_OIDC_ALLOWED_EMAILS` (comma-separated) name at least one identity;
+  there is no allow-everyone default. Previously any account the provider
+  authenticated became a full operator. Subjects match exactly; emails match
+  case-insensitively and only when the id_token has `email_verified: true`.
+  Domains, wildcards and empty or malformed entries are rejected at startup.
+  A denied sign-in gets a generic 403 and no session, is logged with issuer and
+  subject, and an identity removed from the list loses its session on its next
+  request. Local password login is unchanged. Before upgrading, add your own
+  `sub` to the environment (see docs/setup/autenticacion-humana-oidc.md).
+- **Breaking:** device pairing and host administration now need a signed-in
+  person (ADR-0014). `POST /v1/devices/pair` and `POST /v1/devices/claim` no
+  longer accept an anonymous first pairing, and device tokens are read-only:
+  creating hosts, issuing enrollment codes, rotating or revoking host
+  credentials and writing unit visibility require a session. Scripts that
+  called those routes with a device token must use a session instead. Device
+  tokens now carry a label and last use, can be listed (`GET /v1/devices`) and
+  revoked (`POST /v1/devices/{id}/revoke`) from the pairing panel, and a
+  pairing that is never claimed no longer leaves a token behind.
 - **Breaking:** the hub fails closed. With neither OIDC nor a local
   credential it no longer serves the dashboard or any data, pairing or
   control route (device tokens included); it serves only the setup screen.
   Agent ingest is unaffected. Existing open installations must finish the
   web setup, run `bitacora-hub auth local init`, or configure OIDC once after
   upgrading. There is no opt-out. See `docs/setup/autenticacion-local.md`.
+- The hub container no longer runs the hub as root. The image creates the
+  `bitacora` user with the fixed uid/gid 10001; its entrypoint starts as root
+  only to hand `/var/lib/bitacora` and `/etc/bitacora` to that account (a
+  read-only scan on every start, a no-dereference `chown` limited to the
+  volume's own filesystem only for entries with a different owner) and then
+  drops privileges with `su-exec` before running the hub. Upgrading needs no
+  manual step: existing root-owned volumes, including the local credential,
+  are migrated on the first start, and the previous image can still be
+  deployed over the same volumes (root reads files owned by 10001). A
+  container started with `--user`/`runAsUser` is not touched and must already
+  own its volumes. The hub now checks at start-up that it can read the
+  credential files and write its data directory and exits with a message
+  naming the path, the uid and the `chown` fix, never falling back to
+  first-run setup. Volumes, port, flags and environment variables are
+  unchanged. A container that starts as root needs the CHOWN, SETUID and
+  SETGID capabilities (it fails closed with a message naming them under
+  `cap_drop: ALL`; `--user 10001:10001` is the alternative). See
+  `docs/setup/autenticacion-local.md`.
 - The container image declares `/etc/bitacora` as a volume; mount it (or the
   configured credential paths) persistently.
 - Document the dashboard design system and contributor-facing UI rules so
@@ -59,6 +102,38 @@ it ships a first tagged release.
 
 ### Fixed
 
+- Bounded hub memory: per-client login/pairing limiters are an LRU keyed by
+  IPv6 /64, the validation-rejection limiter has a per-host budget (one
+  aggregated line when exceeded), and alert and event-rule state is pruned
+  and capped. Events whose timestamp is more than 7 days old or 1 hour ahead of hub time
+  are kept but stored at the hub's receive time, with the agent's original
+  timestamp in `attrs.ts_original` (a client-supplied `ts_original` is always
+  dropped, so its presence means the hub clamped the event) and a rate-limited per-host
+  `ingest.clock_out_of_range` diagnostic, so a host with a wrong clock loses
+  nothing and cannot create an events database per arbitrary month. The same
+  applies to events extracted from log lines (the host gets the same
+  diagnostic), and a clamped event retried across a month boundary is stored
+  once.
+- `bita blackbox dump` validates the file header (record size, capacity,
+  file size) before decoding, so a crafted file yields an error instead of a
+  panic or a huge allocation. A ring above 16384 samples (the agent writes
+  900) is refused, which bounds the worst case to roughly 70 MB.
+- Package-update checks (registry digests, token realms, Unraid plugin
+  manifests) now bound redirects to 3, require https unless the registry was
+  configured as http, cap token responses, never forward the bearer token to
+  another host, and refuse, at dial time, token realms and redirects that
+  point to loopback, link-local, private, CGNAT or cloud-metadata addresses
+  unless the registry itself is in that same single address class (private
+  registries keep working). The registry itself is never a cloud-metadata or
+  link-local address. HTTP(S)_PROXY is honoured: the proxy is dialed
+  unrestricted and the destination policy is applied to the URL (literal
+  IPs, `localhost`, scheme, redirects); with a proxy, DNS-rebinding protection
+  is the proxy's job beyond the URL checks: non-canonical numeric hosts
+  (`2130706433`, `0x7f000001`, `127.1`) are refused in every mode, and through a
+  proxy untrusted hops are also refused by name (metadata names, single-label
+  names, special-use suffixes unless the registry shares the suffix) and by a
+  best-effort local resolution. Refused destinations leave a rate-limited
+  warning.
 - Require an existing device token when pairing an additional device, while
   preserving the authenticated first-device setup flow.
 - Persist device tokens across hub restarts, preventing previously paired

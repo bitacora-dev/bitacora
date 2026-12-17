@@ -62,6 +62,12 @@ El hub usa la dirección TCP remota como IP del cliente por defecto. Solo acepta
 de `BITACORA_TRUSTED_PROXY_CIDRS`. No configure esa variable en una instalación
 sin proxy; hacerlo permite que un cliente directo suplante su IP y su host.
 
+**Requisito:** desde cualquier par de confianza el hub da prioridad a
+`CF-Connecting-IP` sobre `X-Forwarded-For`. Un proxy que no sea Cloudflare debe
+sobrescribir o eliminar esa cabecera (y sobrescribir `X-Forwarded-For`), o un
+cliente podrá elegir su dirección, cargar los límites a la de otro o quedar sin
+límite por cliente.
+
 Para Cloudflare, copie los rangos oficiales vigentes a esa variable y mantenga
 el firewall del patrón A: confiar en una cabecera sin restringir quién llega al
 origen no protege nada. El hub no descarga ni actualiza esos rangos.
@@ -75,6 +81,22 @@ local correcto, solo los fallos desde esa misma IP avanzan el bloqueo persistido
 de cinco fallos durante quince minutos; los fallos de otra IP siguen limitados,
 pero no prolongan el bloqueo del operador. El primer inicio no tiene una IP
 conocida, así que conserva el bloqueo de ADR-0023.
+
+El alta de agentes (`POST /v1/enroll`) usa esta misma resolución para su
+presupuesto por cliente; sin la variable, detrás de un proxy privado no se
+aplica presupuesto por cliente. Si el proxy es de tipo TCP o de paso directo, o
+un túnel que no añade la cabecera de la dirección del cliente, todos los
+clientes comparten un único presupuesto y uno solo puede agotarlo para todos;
+hace falta un proxy que fije la cabecera **y** `BITACORA_TRUSTED_PROXY_CIDRS`
+(ver
+[alta-de-agentes.md](alta-de-agentes.md#varios-servidores-a-la-vez-y-el-proxy-inverso)).
+
+**Otros proxies de confianza.** Cuando el par de la conexión pertenece a
+`BITACORA_TRUSTED_PROXY_CIDRS`, el hub da prioridad a la cabecera
+`CF-Connecting-IP` sobre `X-Forwarded-For`. Cloudflare la establece siempre;
+cualquier proxy de confianza que no sea Cloudflare debe eliminarla o
+sobrescribirla al recibir la petición. Si no lo hace, un cliente puede falsificar
+su dirección enviando esa cabecera y eludir los límites por IP.
 
 ## Límites y responsabilidad
 

@@ -208,8 +208,12 @@ func (s *PostgresStore) ListLatestEvents(ctx context.Context, hostID string, lim
 // ListEventPage implements Relational with database-side filtering and
 // pagination for the event-history API.
 func (s *PostgresStore) ListEventPage(ctx context.Context, from, to time.Time, hostID, severity, eventType string, limit, offset int) ([]schema.Event, int, error) {
+	limit, offset, err := checkEventPage(from, to, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
 	var total int
-	err := s.db.QueryRowContext(ctx, `
+	err = s.db.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM events
 		WHERE ts BETWEEN $1 AND $2
 			AND ($3 = '' OR host_id = $3)
@@ -303,6 +307,15 @@ func (s *PostgresStore) CreateHost(ctx context.Context, hostID, name string) err
 		return fmt.Errorf("creating host %s: %w", hostID, err)
 	}
 	return nil
+}
+
+// HostExists implements Relational.
+func (s *PostgresStore) HostExists(ctx context.Context, hostID string) (bool, error) {
+	var exists bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM hosts WHERE id = $1)`, hostID).Scan(&exists); err != nil {
+		return false, fmt.Errorf("checking host %s: %w", hostID, err)
+	}
+	return exists, nil
 }
 
 // RecordHostManifest implements Relational.

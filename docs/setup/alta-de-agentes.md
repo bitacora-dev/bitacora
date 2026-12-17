@@ -29,31 +29,52 @@ Evita el copia-y-pega del token entre máquinas. Lo que viaja es un código que
 
 ### 1. Pide el código en el hub
 
-Desde la interfaz web («Añadir servidor») o directamente contra la API, con una
-sesión humana con permiso `operate` o con el token de dispositivo:
+Desde la interfaz web («Añadir servidor») o directamente contra la API. La
+**única credencial válida es una sesión humana con permiso `operate`**: el token de
+dispositivo es de solo lectura y esta llamada (igual que crear hosts, rotar o
+revocar credenciales) ya no lo acepta (ADR-0014). Como la sesión va en una cookie,
+el hub exige además que la petición declare su origen: sin `Origin` (o `Referer`)
+del propio hub responde 403.
 
 ```bash
 curl -s -X POST https://hub.tu-tailnet.ts.net/v1/enrollments \
-  -H "Authorization: Bearer $BITACORA_DEVICE_TOKEN" \
+  -H "Cookie: $BITACORA_SESSION_COOKIE" \
+  -H "Origin: https://hub.tu-tailnet.ts.net" \
   -H 'Content-Type: application/json' \
   -d '{"name":"vps-berlin"}'
 ```
 
 ```json
 {
-  "code": "p9F3...",
+  "code": "k7m2qx4wnb3tdfhj-6s2yw5uopb3raqzx7ke4dcvhnmgt4juf",
   "label": "vps-berlin",
   "expires_at": "2026-11-18T13:25:07Z",
   "enroll_command": "bitacora-agent enroll -hub https://hub.tu-tailnet.ts.net -code -"
 }
 ```
 
-Si la máquina **ya tiene** un `host_id` (reinstalas el agente, no el sistema),
-fija el código a ese identificador para que conserve su histórico:
+El código es una sola cadena de 49 caracteres: un identificador de 16 (`a-z`
+y `2-7`), un guion y un secreto de 32 caracteres del mismo alfabeto. Se copia
+y se pega entero. El identificador no es secreto: solo sirve para que el hub
+encuentre qué código es y no tenga que probar todos los pendientes; lo que
+autoriza el alta es el secreto. Los códigos emitidos antes de este formato
+(27 caracteres) siguen valiendo hasta que caducan.
+
+Un código normal **solo da de alta servidores que no existen**. Si la máquina
+**ya está dada de alta** (reinstalas el agente, no el sistema), el hub rechaza
+un código normal con `409` y el código de error `host_already_enrolled`, sin
+tocar el servidor. **El código queda gastado**: hace falta uno nuevo, y debe ser uno
+**fijado a ese servidor**, desde su página del panel («Reinstalar este
+servidor») o por la API:
 
 ```bash
   -d '{"name":"vps-berlin","host_id":"01JEXISTING..."}'
 ```
+
+Al canjear un código fijado, el hub emite la credencial nueva y **revoca todas
+las anteriores** de ese servidor en la misma operación; el histórico se
+conserva. También sirve para recuperar un servidor cuyas credenciales se
+revocaron. Un código fijado a un servidor no se puede canjear para otro.
 
 ### 2. Canjéalo en la máquina nueva
 
@@ -83,6 +104,111 @@ deja en `0600` y lo dice.
 > necesitas una variable, `BITACORA_ENROLL_CODE` sirve, pero el entorno de un
 > proceso también es legible por su propietario.
 
+### La orden del panel y la lista de procesos
+
+La orden que genera el panel («Añadir servidor», «Reinstalar este servidor»)
+no pasa el código como argumento de ningún proceso: lo envía `printf`, una
+orden interna del shell, como primera línea de la tubería que lleva el
+instalador hasta `bash`. No aparece en `ps` ni en `/proc/<pid>/cmdline`, y no
+depende de lo que conserve `sudo` del entorno. Como root y sin `sudo`, quita
+`sudo ` de la orden; necesita un shell POSIX. Si el código no
+llega, el instalador se detiene antes de cambiar nada y lo dice. Si la
+descarga del instalador falla (hub inaccesible, DNS, TLS, error HTTP) o llega
+vacía o cortada antes de la última línea, la orden imprime en stderr «could not
+download the installer; nothing was installed» y termina con estado distinto
+de cero, sin instalar nada; si el instalador llegó a arrancar y falla, conserva
+su propio estado y su propio mensaje. Si la respuesta es otra cosa (por
+ejemplo una página HTML de un proxy), `bash` da un error de sintaxis y termina
+con estado 2, sin ese mensaje, y tampoco instala nada. Una descarga cortada a
+medias nunca ejecuta el instalador. La orden
+pegada queda en el historial del shell con el código; es de un solo uso y
+caduca en 15 minutos (la entrada del historial permanece; lo que caduca es el
+código). Detalle en ADR-0032, enmienda de 2026-12-14.
+
+**Dónde pegarla.** En un shell interactivo del propio servidor. Envuelta en
+`ssh host '<orden>'` o en `bash -c '<orden>'`, el código vuelve a la línea de
+órdenes de ese proceso. Con la grabación de entrada de sudo (`log_input`)
+activada, `sudo` registra el contenido de la tubería, código incluido; el
+registro ordinario de `sudo` solo recoge su propia línea de órdenes, que no
+lleva el código. No sirve en `fish` ni en `csh`/`tcsh`.
+
+
+### Varios servidores a la vez y el proxy inverso
+
+Puedes pegar la orden en varios servidores al mismo tiempo (cada uno con su
+propio código). Cada cliente tiene un presupuesto de diez intentos de golpe y
+uno cada dos segundos en `POST /v1/enroll`, y el hub verifica los códigos con
+una compuerta propia de dos cálculos Argon2id simultáneos (19 MiB cada uno): si
+una ráfaga la satura, el hub responde `503` con `Retry-After` y el agente
+reintenta solo, así que diez altas simultáneas terminan, unos segundos más
+tarde las últimas, sin que tengas que hacer nada.
+
+Si el hub está detrás de un proxy inverso (Traefik, Caddy, nginx, Dokploy, un
+túnel…), configura **`BITACORA_TRUSTED_PROXY_CIDRS`** con el CIDR desde el que
+el proxy llega al hub (por ejemplo la red del contenedor o `127.0.0.1/32`):
+
+```bash
+BITACORA_TRUSTED_PROXY_CIDRS=172.18.0.0/16
+```
+
+Con eso el hub toma la dirección del cliente de `X-Forwarded-For` (leyéndola
+desde la derecha y saltando los saltos de confianza) **solo** si la conexión
+directa viene de ese CIDR; de cualquier otro origen se ignora la cabecera.
+
+> **Requisito del proxy: sobrescribir o eliminar `CF-Connecting-IP`.** Desde
+> cualquier par de confianza el hub da prioridad a `CF-Connecting-IP` sobre
+> `X-Forwarded-For` (es correcto tras Cloudflare, que la fija él mismo). Si tu
+> proxy no es Cloudflare y deja pasar esa cabecera tal como la envía el cliente,
+> ese cliente puede elegir su propia dirección, cargar el presupuesto a la de
+> otro o nombrar una dirección de confianza para quedar sin presupuesto. Tu
+> proxy debe además **sobrescribir** (o añadir al final) `X-Forwarded-For`. Solo
+> con eso no se puede falsificar una dirección para obtener un presupuesto
+> nuevo. Ver [blindaje-origen-cloudflare.md](blindaje-origen-cloudflare.md).
+
+Cada cliente queda entonces con su propio presupuesto, y uno que envía basura
+solo agota el suyo. Las direcciones IPv6 comparten presupuesto por /64.
+
+**Sin esa variable**:
+
+- Un cliente que conecta **directamente** (con una dirección pública, o desde la
+  LAN o el puente de Docker sin enviar cabeceras de reenvío) conserva su
+  presupuesto por dirección.
+- Una petición que llega con cabeceras de reenvío (`X-Forwarded-For`, `Forwarded`,
+  `X-Real-IP`, `CF-Connecting-IP`) desde una dirección de loopback, privada o de
+  enlace local se presume que viene de un proxy compartido por todos: el hub no
+  puede distinguir clientes, así que **no aplica presupuesto por cliente al
+  alta** (aplicarlo permitiría que un extraño lo agotase para todos). Eso
+  significa también que, en una red privada, un cliente directo puede escapar de
+  su presupuesto añadiendo una cabecera falsa: ahí el presupuesto solo protege de
+  inundaciones accidentales. Los presupuestos de inicio de sesión, emparejamiento
+  y descarga del agente se cargan a la dirección del proxy.
+- Quedan el tamaño máximo del cuerpo, los 160 bits del código, la compuerta de
+  verificación y el reintento del agente. Al llegar la primera petición con
+  cabeceras de reenvío el hub escribe **un** aviso en el registro.
+
+> **Proxy que no añade la cabecera de la dirección del cliente.** Un proxy en
+> modo TCP o de paso directo (passthrough) y muchos túneles no envían
+> `X-Forwarded-For` ni `CF-Connecting-IP`: el hub solo ve la dirección del
+> proxy, y el resultado depende de la variable:
+>
+> - **Sin `BITACORA_TRUSTED_PROXY_CIDRS`** y sin cabecera, todos los clientes
+>   comparten el presupuesto de la dirección del proxy (diez intentos de golpe,
+>   luego uno cada dos segundos). Un solo cliente que envíe basura puede
+>   agotarlo y los demás reciben `429` hasta que se reponga.
+> - **Con `BITACORA_TRUSTED_PROXY_CIDRS`** que incluye al proxy, pero un proxy
+>   que sigue sin enviar la cabecera, desaparece ese bloqueo compartido, pero
+>   **no hay ningún presupuesto por cliente**: la petición no puede atribuirse
+>   a nadie y no se limita por cliente.
+>
+> Para que cada cliente tenga el suyo hacen falta las dos cosas: un proxy que
+> **fije** la cabecera con la dirección que ve y `BITACORA_TRUSTED_PROXY_CIDRS`
+> con el CIDR de ese proxy. Lo que
+> acota el trabajo del hub en cualquier caso no es el presupuesto, sino la
+> compuerta de verificación, y como cada petición cuesta como mucho una
+> verificación Argon2id (y ninguna si el código no tiene el formato o el
+> identificador no existe), una ráfaga de basura ya no la satura (salvo, durante los 15 minutos siguientes
+> a actualizar el hub, con códigos antiguos aún pendientes).
+
 ### 3. Deja los permisos que pide la unidad y arranca
 
 `bitacora-agent enroll` fija el **modo**; el **propietario** lo fijas tú,
@@ -103,6 +229,27 @@ sudo systemctl enable --now bitacora-agent
 | `-token-file PATH` | `/etc/bitacora/token` | Dónde escribir el token. |
 | `-host-id-path PATH` | `/var/lib/bitacora/host_id` | Dónde vive el `host_id` persistente. |
 | `-force` | — | Sobrescribe un token existente. Sin esto, se niega. |
+
+Si el hub responde `429` (demasiados intentos desde tu dirección) o `503`
+(verificación ocupada) **con su código estable** (`enroll_rate_limited` o
+`enroll_verifier_busy` en el cuerpo JSON), el comando **repite la misma
+petición** esperando lo que indica `Retry-After` (como máximo 20 s por espera,
+60 s en total). No se gasta el código: el hub contesta antes de consumirlo. Un
+`429` o `503` sin ese código (la página de un proxy o de una CDN) puede haberse
+emitido después de que el hub confirmara el alta, así que no se reintenta y se
+trata como resultado desconocido (estado `4`).
+
+Estados de salida: `0` hecho; `1` no se envió nada al hub; `3` el hub respondió
+que no (código rechazado, ya canjeado o caducado, `host_id` ya existente): hace
+falta un código nuevo; `4` resultado desconocido (tiempo agotado, red, respuesta
+ilegible o fallo al escribir los ficheros): el hub pudo haber confirmado el alta;
+`5` hub ocupado: pasó el plazo de reintentos y todas las respuestas fueron las de
+«ocupado» del propio hub, así que **no se dio de alta nada**. El código sigue
+valiendo hasta que caduque, y basta repetir la misma orden unos segundos
+después. Con `4` en modo `--replace`, el instalador restaura los ficheros
+anteriores pero avisa de que el hub pudo haber revocado ese token; con `5` el
+token anterior sigue vigente. Un hub anterior a esta versión (sin códigos
+estables) da `4`, no `5`.
 
 Sin `-force`, un token ya existente **no se sobrescribe**: un comando mal
 teclado desconectaría un agente que funciona, y el token que reemplazó no se
@@ -174,14 +321,18 @@ sudo systemctl restart bitacora-agent
 
 | Endpoint | Auth | Qué hace |
 | --- | --- | --- |
-| `POST /v1/enrollments` | sesión humana con `operate`, o token de dispositivo | Emite un código de alta de un solo uso. |
-| `POST /v1/enroll` | solo el código | Lo canjea por `host_id` + token. Límite de tasa por IP. |
+| `POST /v1/enrollments` | sesión humana con `operate` | Emite un código de alta de un solo uso. |
+| `POST /v1/enroll` | solo el código | Lo canjea por `host_id` + token. Límite de tasa por cliente (ver «Varios servidores a la vez y el proxy inverso»); `429`/`503` llevan `Retry-After`. |
 | `GET /v1/hosts` | token de dispositivo o sesión humana | Incluye `status`, `created_at`, `token_last_seen_at` y `revoked`. |
-| `POST /v1/hosts/{id}/revoke` | igual que el alta | Revoca las credenciales del host. |
-| `POST /v1/hosts/{id}/rotate` | igual que el alta | Mina el reemplazo. `{"grace_seconds":0}` para corte inmediato. |
+| `POST /v1/hosts/{id}/revoke` | sesión humana con `operate` | Revoca las credenciales del host. |
+| `POST /v1/hosts/{id}/rotate` | sesión humana con `operate` | Mina el reemplazo. `{"grace_seconds":0}` para corte inmediato. |
 
-`POST /v1/hosts` sigue existiendo y sin cambios en su contrato: emite el token
-directamente, sin código intermedio.
+`POST /v1/hosts` sigue existiendo: emite el token directamente, sin código
+intermedio, pero **solo para un host que no existe**. Con un `host_id` que ya
+existe (con credenciales, aunque estén todas revocadas, o solo con registro de
+host) responde `409` con `host_already_enrolled` y no escribe nada. Para
+cambiar la credencial de un servidor existente, rota (`/rotate`) o usa un
+código fijado a ese servidor.
 
 Una persona con sesión necesita `operate` **sobre ese host**: ver un servidor
 no autoriza a cortarle la telemetría (ADR-0023), y un host que no puede operar
@@ -189,14 +340,21 @@ se le responde como inexistente, no como prohibido.
 
 ## Modelo de amenaza
 
-**Fuerza bruta del código.** 160 bits de entropía, caducidad de 15 minutos, un
-solo uso y presupuesto por IP en `POST /v1/enroll` (dos intentos de golpe,
-luego uno cada diez segundos). El presupuesto se cuenta por dirección, no por
-puerto de origen: abrir una conexión nueva no lo reinicia.
+**Fuerza bruta del código.** 160 bits de entropía en el secreto (más un
+identificador público de 80 bits que no suma), caducidad de 15 minutos, un
+solo uso y presupuesto por cliente en `POST /v1/enroll` (diez intentos de
+golpe, luego uno cada dos segundos). El presupuesto se cuenta por dirección de
+cliente —la que resuelve `BITACORA_TRUSTED_PROXY_CIDRS`—, no por puerto de
+origen: abrir una conexión nueva no lo reinicia. La tabla de presupuestos está
+acotada y, al llenarse, expulsa al cliente menos reciente en lugar de
+reiniciarse.
 
 **Enumeración.** Un código desconocido, uno caducado y uno ya canjeado
 responden exactamente lo mismo. No hay forma de distinguirlos, ni de saber si
-un `host_id` existe.
+un `host_id` existe sin tener un código válido. Con un código válido sin fijar,
+un `host_id` ya existente se responde con `409 host_already_enrolled`: solo
+quien tiene un código vigente puede saberlo, y esa respuesta gasta el código, así que un código no sirve
+para sondear varios identificadores.
 
 **Reutilización.** El consumo es atómico en la base de datos: dos peticiones
 con el mismo código válido compiten y gana exactamente una. Un código
@@ -222,5 +380,6 @@ en claro fuera del tailnet es un código leído por quien esté en medio.
 | Crees que un token está comprometido | `bita agent rotate <nombre> -grace 0`, instala el nuevo y reinicia el agente. |
 | Retiras una máquina | `bita agent revoke <nombre>`. La fila queda, con su fecha de revocación. |
 | Un código caducó sin usarse | Pide otro. El anterior ya no vale para nada. |
+| `bitacora-agent enroll` sale con `5` («hub ocupado») | No se dio de alta nada y el código sigue vigente: repite la misma orden unos segundos después. |
 | `no token store at ...` | `-data-dir` no apunta al directorio del hub, o el hub no ha arrancado nunca. |
 | `cannot read ... permission denied` | Te falta ejecutarlo como el usuario del hub: `sudo -u bitacora`. |

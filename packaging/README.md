@@ -38,12 +38,50 @@ Create a one-time enrollment code in the panel ("Add server", or
 `POST /v1/enrollments`) and run, as root, on the new machine:
 
 ```sh
-curl -fsSL https://HUB/v1/agent/install.sh | sudo bash -s -- --hub https://HUB --code CODE
+{ printf 'export BITACORA_ENROLL_CODE=%s\n' CODE; curl -fsSL https://HUB/v1/agent/install.sh; printf '\ns=$?; [ "${BITACORA_INSTALL_STARTED-}" = 1 ] || { echo "bitacora: could not download the installer; nothing was installed" >&2; exit 1; }; exit "$s"\n'; } | sudo bash -s -- --hub https://HUB --require-code
 ```
 
-The code is single-use and expires after 15 minutes; it stays in the shell
-history, which ADR-0032 accepts in exchange for a single command. The
-installer, in this order:
+The code is single-use and expires after 15 minutes. It is not an argument of
+any process, so it does not show in `ps` or `/proc/PID/cmdline`: `printf` is a
+shell builtin, and its output is the first line of the script that `bash`
+reads from the pipe, followed by the installer. The second `printf` (also a
+builtin, with a constant text that holds neither the code nor the hub) always
+appends a short check after whatever `curl` delivered. The first statement of
+the installer sets `BITACORA_INSTALL_STARTED`; if it is not set when the check
+runs, the installer never ran (`curl` failed: hub unreachable, DNS, TLS, an
+HTTP error; or the answer was empty, was not this script, or was cut before
+the end), and the check prints "could not download the installer; nothing was
+installed" on stderr and exits 1. If it ran, the check exits with the
+installer's own status and adds nothing, so a failed install keeps its own
+message. Either way the line does not look like a silent success. The
+installer reads
+`BITACORA_ENROLL_CODE` once and removes it from the environment before it
+starts anything (the agent service never inherits it). It does not depend on
+what `sudo` preserves, so `env_reset` and the default sudoers of
+Debian, Ubuntu and RHEL-family systems do not matter. The pasted command stays
+in your shell history with the code; what expires is the code (single use,
+15 minutes), not the history entry.
+
+- As root without `sudo`, drop `sudo ` from the command.
+- Paste it into an interactive shell on the server itself. Wrapped in
+  `ssh host '<cmd>'` or `bash -c '<cmd>'`, the code is back in that wrapper's
+  command line.
+- With sudo I/O logging (`log_input`) enabled, sudo records the pipe contents,
+  code included. The ordinary sudo log holds only sudo's own command line,
+  which carries no code.
+- It needs a POSIX shell (bash, dash, zsh). csh/tcsh and fish are not
+  supported by the pasted command (`{ ...; }` is not valid there).
+- `--require-code` makes the installer stop, before changing anything, when no
+  code arrived, instead of running as an update.
+- `--replace` is added to the end for a server that already exists.
+
+Other ways to give the code, which keep it out of the history too:
+`--code-file PATH` (a file that contains only the code, mode 0600) and
+`BITACORA_ENROLL_CODE` in the environment (`sudo -E` or `--preserve-env=` need a
+sudoers rule that allows it). `--code CODE` still works but is deprecated: an
+argument shows in the process list of every local user while the installer runs.
+
+The installer, in this order:
 
 1. checks root, systemd, x86_64, glibc and the tools it needs, and stops
    before changing anything if one is missing;
@@ -86,7 +124,26 @@ must not be used on a real machine.
   another hub): it stops the agent, backs up `host_id`, the token and
   `agent.env`, and sets the outbound queue aside, because its batches belong to
   the previous enrollment and the new hub would reject them forever. Then it
-  enrolls the machine again; an unpinned code gives it a new `host_id`.
+  enrolls the machine again. A code issued for this server (from its page in the
+  panel, "Re-enroll this server") keeps its `host_id` and revokes its previous
+  credentials; a general code gives it a new `host_id`, because the installer
+  removes the local one first and the hub no longer lets a general code take
+  over an existing host.
+  If the enrollment ends with an unknown outcome (timeout, network, or a local
+  write failing after the hub answered), the installer restores the previous
+  files but warns that the hub may already have revoked that token; issue a new
+  code for this server from its page in the panel.
+  If the hub itself stays busy for the whole retry budget (HTTP 429 or 503
+  carrying the hub's `enroll_rate_limited` / `enroll_verifier_busy` code),
+  `bitacora-agent enroll` exits with status 5: nothing was enrolled, the code
+  was not used and is still valid, and the installer says to run the same
+  command again in a few seconds (in replace mode it has put the previous files
+  back first, and the previous token is still valid). A 429 or 503 without
+  those codes (a proxy's page, an older hub) may have been emitted after the hub
+  committed, so it is status 4, the unknown outcome: in replace mode the
+  installer restores the previous files but warns that the hub may have revoked
+  that token. Exit statuses of `bitacora-agent enroll`: 1 nothing was sent, 3
+  the hub said no, 4 unknown outcome, 5 hub busy.
 
 In both update and replace it refuses to run while
 `bitacora-package-executor.service` is running, moves staged but unexecuted

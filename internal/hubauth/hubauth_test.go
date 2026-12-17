@@ -6,11 +6,13 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 
 	"github.com/bitacora-dev/bitacora/internal/hubauth"
 	"github.com/bitacora-dev/bitacora/internal/hubauth/oidctest"
+	"github.com/bitacora-dev/bitacora/internal/websecurity"
 )
 
 const testClientID = "bitacora-test"
@@ -27,12 +29,31 @@ type testHub struct {
 
 func newTestHub(t *testing.T) *testHub {
 	t.Helper()
+	return newTestHubWith(t, mustAllowlist(t, []string{"test-subject"}, nil), nil)
+}
+
+func mustAllowlist(t *testing.T, subjects, emails []string) hubauth.Allowlist {
+	t.Helper()
+	list, err := hubauth.NewAllowlist(subjects, emails)
+	if err != nil {
+		t.Fatalf("building allowlist: %v", err)
+	}
+	return list
+}
+
+// newTestHubWith lets a test choose the allowlist and tweak the fake provider
+// (its subject, email, email_verified) before the hub is built.
+func newTestHubWith(t *testing.T, allow hubauth.Allowlist, tweak func(*oidctest.Provider)) *testHub {
+	t.Helper()
 
 	provider, err := oidctest.New(testClientID)
 	if err != nil {
 		t.Fatalf("starting fake provider: %v", err)
 	}
 	t.Cleanup(provider.Close)
+	if tweak != nil {
+		tweak(provider)
+	}
 
 	// The redirect URL must be known before the Authenticator exists, and the
 	// server must exist before that URL is known, so the handler is swapped in
@@ -51,6 +72,7 @@ func newTestHub(t *testing.T) *testHub {
 		// httptest speaks plain HTTP, and a Secure cookie would never be
 		// stored by the jar.
 		InsecureCookies: true,
+		Allowlist:       allow,
 	})
 	if err != nil {
 		t.Fatalf("building authenticator: %v", err)
@@ -64,7 +86,11 @@ func newTestHub(t *testing.T) *testHub {
 	mux.Handle("/", auth.RequireSession(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("protected"))
 	})))
-	handler = mux
+	// The production wiring puts websecurity.Middleware in front; trusting
+	// loopback lets a test choose the client address with CF-Connecting-IP.
+	handler = websecurity.Middleware(mux, websecurity.Config{
+		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
+	}, auth.HasSession)
 
 	jar, err := cookiejar.New(nil)
 	if err != nil {

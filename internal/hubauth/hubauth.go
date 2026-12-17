@@ -45,7 +45,25 @@ const DefaultSessionTTL = 12 * time.Hour
 
 // pendingTTL bounds an in-flight login. A user who starts a login and never
 // finishes it must not leave state behind for long.
-const pendingTTL = 10 * time.Minute
+const pendingTTL = 5 * time.Minute
+
+// Pending logins are unauthenticated state, so they are bounded twice.
+//
+// maxPendingPerSource is the limit that normally bites: one client address
+// (websecurity.ClientThrottleKey, which honours the trusted-proxy rules) may
+// hold only a few at once, so it cannot crowd out anyone else. A person needs
+// one, perhaps a few with several tabs.
+//
+// maxPendingLogins is a memory backstop sized so the per-source limit trips
+// first (it takes thousands of distinct addresses to reach it). When it is hit
+// the oldest pending login is evicted instead of refusing the new one:
+// refusing would let one burst lock every user out for the whole TTL, whereas
+// eviction only costs the oldest in-flight logins, and only for as long as the
+// flood is sustained.
+const (
+	maxPendingLogins    = 16384
+	maxPendingPerSource = 10
+)
 
 const (
 	sessionCookie = "bitacora_session"
@@ -66,6 +84,9 @@ type Config struct {
 	// InsecureCookies drops the Secure flag from the cookies. It exists for
 	// local development over plain HTTP and must stay false in production.
 	InsecureCookies bool
+	// Allowlist is the set of identities that may sign in. It is mandatory
+	// when OIDC is enabled (see Allowlist).
+	Allowlist Allowlist
 }
 
 // Enabled reports whether the operator configured OIDC. Everything else in
@@ -81,17 +102,28 @@ type Identity struct {
 	Subject string `json:"subject"`
 	Email   string `json:"email,omitempty"`
 	Name    string `json:"name,omitempty"`
+
+	// allowed marks an OIDC identity the Authenticator has just checked
+	// against the allowlist. It is unexported so no other package can forge
+	// it; ScopeFor grants an OIDC identity nothing without it.
+	allowed bool
 }
 
 type session struct {
 	identity  Identity
 	expiresAt time.Time
+	// emailVerified is the id_token's email_verified claim, kept so the
+	// allowlist can be re-evaluated against the live session.
+	emailVerified bool
 	// localGeneration is set only for the local source. A credential rotation
 	// changes the persisted generation and invalidates every matching session.
 	localGeneration *uint64
 }
 
 type pending struct {
+	// source is the throttle key of the client that started the login, or ""
+	// when the request could not be attributed to one client.
+	source    string
 	verifier  string
 	nonce     string
 	returnTo  string
@@ -111,10 +143,14 @@ type Authenticator struct {
 	ttl      time.Duration
 	secure   bool
 	local    *LocalStore
+	issuer   string
 
-	mu       sync.Mutex
-	sessions map[string]session
-	pendings map[string]pending
+	mu                  sync.Mutex
+	allow               Allowlist
+	maxPending          int
+	maxPendingPerSource int
+	sessions            map[string]session
+	pendings            map[string]pending
 	// enrollment is the single in-flight ADR-0025 web setup, if any.
 	enrollment *setupEnrollment
 
@@ -159,6 +195,8 @@ func newAuthenticator(ctx context.Context, cfg Config, local *LocalStore) (*Auth
 	auth := &Authenticator{
 		ttl:      DefaultSessionTTL,
 		secure:   !cfg.InsecureCookies,
+		issuer:   cfg.Issuer,
+		allow:    cfg.Allowlist,
 		local:    local,
 		sessions: map[string]session{},
 		pendings: map[string]pending{},
@@ -166,6 +204,11 @@ func newAuthenticator(ctx context.Context, cfg Config, local *LocalStore) (*Auth
 	}
 	if !cfg.Enabled() {
 		return auth, nil
+	}
+	// Mandatory: with an open provider, an empty allowlist would make every
+	// account it authenticates an operator. There is no opt-out.
+	if cfg.Allowlist.Empty() {
+		return nil, fmt.Errorf("OIDC is enabled but no identity is allowed to sign in: set %s and/or %s (comma-separated); see docs/setup/autenticacion-humana-oidc.md", EnvAllowedSubjects, EnvAllowedEmails)
 	}
 
 	provider, err := oidc.NewProvider(ctx, cfg.Issuer)
@@ -193,6 +236,14 @@ func newAuthenticator(ctx context.Context, cfg Config, local *LocalStore) (*Auth
 	}
 	auth.ttl = ttl
 	return auth, nil
+}
+
+// SetAllowlist replaces the allowlist. Sessions of identities that are no
+// longer allowed stop working on their next request.
+func (a *Authenticator) SetAllowlist(list Allowlist) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.allow = list
 }
 
 // Handler serves the authentication endpoints. They are mounted as exact
@@ -238,6 +289,16 @@ func (a *Authenticator) Identity(r *http.Request) (Identity, bool) {
 	}
 	if a.now().After(s.expiresAt) {
 		return Identity{}, false
+	}
+	if s.identity.Source == sourceOIDC {
+		// Re-checked on every request, so removing an identity from the
+		// allowlist ends its session now instead of when the TTL runs out.
+		if !a.allow.Allows(s.identity.Subject, s.identity.Email, s.emailVerified) {
+			delete(a.sessions, cookie.Value)
+			slog.Warn("authentication event", "event", "auth_session_revoked", "method", "oidc", "issuer", a.issuer, "subject", s.identity.Subject, "ip", websecurity.ClientIPString(r), "reason", "no_longer_allowlisted")
+			return Identity{}, false
+		}
+		s.identity.allowed = true
 	}
 	if s.localGeneration != nil && !a.local.generationValid(*s.localGeneration) {
 		delete(a.sessions, cookie.Value)
@@ -341,8 +402,13 @@ func (a *Authenticator) handleLocalLogin(w http.ResponseWriter, r *http.Request)
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	username, password, factor, returnTo, err := localLoginInput(r)
+	username, password, factor, returnTo, err := localLoginInput(w, r)
 	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return
+		}
 		writeJSONError(w, http.StatusBadRequest, "invalid local login request")
 		return
 	}
@@ -419,7 +485,13 @@ func (a *Authenticator) handleLocalLogin(w http.ResponseWriter, r *http.Request)
 	_ = json.NewEncoder(w).Encode(Identity{Source: sourceLocal, Subject: localOperatorSubject, Name: "Local operator"})
 }
 
-func localLoginInput(r *http.Request) (username, password, factor, returnTo string, err error) {
+// maxLoginBodyBytes caps a local login request (JSON or form).
+const maxLoginBodyBytes = 16 << 10
+
+func localLoginInput(w http.ResponseWriter, r *http.Request) (username, password, factor, returnTo string, err error) {
+	// A login form is a few short fields; the cap keeps an unauthenticated
+	// caller from making the hub buffer an arbitrary body.
+	r.Body = http.MaxBytesReader(w, r.Body, maxLoginBodyBytes)
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 		var body struct {
 			Username     string `json:"username"`
@@ -479,7 +551,15 @@ func (a *Authenticator) startLogin(w http.ResponseWriter, r *http.Request, retur
 
 	a.mu.Lock()
 	a.sweepLocked()
+	source := websecurity.ThrottleGroup(websecurity.ClientThrottleKey(r))
+	if retry, refused := a.admitPendingLocked(source); refused {
+		a.mu.Unlock()
+		w.Header().Set("Retry-After", strconv.Itoa(retry))
+		writeJSONError(w, http.StatusTooManyRequests, "too many logins in progress from this address, try again later")
+		return
+	}
 	a.pendings[state] = pending{
+		source:    source,
 		verifier:  verifier,
 		nonce:     nonce,
 		returnTo:  safeReturnTo(returnTo),
@@ -495,6 +575,58 @@ func (a *Authenticator) startLogin(w http.ResponseWriter, r *http.Request, retur
 		oauth2.S256ChallengeOption(verifier),
 	)
 	http.Redirect(w, r, url, http.StatusFound)
+}
+
+// admitPendingLocked enforces the per-source limit and the global backstop
+// before a new pending login is stored, in one pass over the table. source is
+// already grouped (IPv6 by /64). It returns the Retry-After seconds and true
+// when this source is over its share.
+//
+// An unattributable source ("", for instance behind an untrusted private
+// proxy) is not limited per source, because keying on a shared peer would let
+// anyone lock everybody out; it is admitted, and counts as one bucket for
+// eviction. At the backstop the victim is the oldest login of the source
+// holding the most, so a flood mostly evicts its own entries and a light
+// source's login is never taken while a heavier source exists. The caller
+// holds a.mu.
+func (a *Authenticator) admitPendingLocked(source string) (retryAfter int, refused bool) {
+	perSource := a.maxPendingPerSource
+	if perSource <= 0 {
+		perSource = maxPendingPerSource
+	}
+	global := a.maxPending
+	if global <= 0 {
+		global = maxPendingLogins
+	}
+	type bucket struct {
+		count  int
+		oldest string
+		expiry time.Time
+	}
+	buckets := map[string]*bucket{}
+	for state, p := range a.pendings {
+		b := buckets[p.source]
+		if b == nil {
+			b = &bucket{oldest: state, expiry: p.expiresAt}
+			buckets[p.source] = b
+		} else if p.expiresAt.Before(b.expiry) {
+			b.oldest, b.expiry = state, p.expiresAt
+		}
+		b.count++
+	}
+	if own := buckets[source]; source != "" && own != nil && own.count >= perSource {
+		return max(1, int(math.Ceil(own.expiry.Sub(a.now()).Seconds()))), true
+	}
+	if len(a.pendings) >= global {
+		var heaviest *bucket
+		for _, b := range buckets {
+			if heaviest == nil || b.count > heaviest.count || (b.count == heaviest.count && b.expiry.Before(heaviest.expiry)) {
+				heaviest = b
+			}
+		}
+		delete(a.pendings, heaviest.oldest)
+	}
+	return 0, false
 }
 
 func (a *Authenticator) handleCallback(w http.ResponseWriter, r *http.Request) {
@@ -555,13 +687,45 @@ func (a *Authenticator) handleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var claims struct {
-		Email string `json:"email"`
-		Name  string `json:"name"`
+	// OIDC Core requires sub; without it there is no identity to authorize.
+	if strings.TrimSpace(idToken.Subject) == "" {
+		auditLoginDenied(r, a.issuer, idToken.Subject, "missing_subject")
+		writeForbidden(w)
+		return
 	}
-	// Missing optional claims are not a failure: the subject is what
-	// identifies the person, the rest is only there to show a name.
-	_ = idToken.Claims(&claims)
+	// Optional claims are decoded one by one: a malformed email or
+	// email_verified only disables the email match (deny by default), and a
+	// malformed name becomes empty. None of them blocks a subject match.
+	var raw map[string]json.RawMessage
+	if err := idToken.Claims(&raw); err != nil {
+		auditLoginDenied(r, a.issuer, idToken.Subject, "malformed_claims")
+		writeForbidden(w)
+		return
+	}
+	var email, name string
+	var verified bool
+	if json.Unmarshal(raw["email"], &email) != nil {
+		email = ""
+	}
+	if json.Unmarshal(raw["name"], &name) != nil {
+		name = ""
+	}
+	// Only the JSON boolean true counts.
+	if json.Unmarshal(raw["email_verified"], &verified) != nil {
+		verified = false
+	}
+	emailVerified := verified && email != ""
+	a.mu.Lock()
+	allowed := a.allow.Allows(idToken.Subject, email, emailVerified)
+	a.mu.Unlock()
+	if !allowed {
+		// Logged with issuer and subject so the operator can copy the sub
+		// into the allowlist; never with a token. The response says nothing
+		// about the list.
+		auditLoginDenied(r, a.issuer, idToken.Subject, "not_allowlisted")
+		writeForbidden(w)
+		return
+	}
 
 	sid, err := randomToken()
 	if err != nil {
@@ -572,14 +736,28 @@ func (a *Authenticator) handleCallback(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	a.sweepLocked()
 	a.sessions[sid] = session{
-		identity:  Identity{Source: sourceOIDC, Subject: idToken.Subject, Email: claims.Email, Name: claims.Name},
-		expiresAt: a.now().Add(a.ttl),
+		identity:      Identity{Source: sourceOIDC, Subject: idToken.Subject, Email: email, Name: name},
+		emailVerified: emailVerified,
+		expiresAt:     a.now().Add(a.ttl),
 	}
 	a.mu.Unlock()
 
 	slog.Info("authentication event", "event", "auth_login_success", "method", "oidc", "subject", idToken.Subject, "ip", websecurity.ClientIPString(r))
 	http.SetCookie(w, a.cookie(sessionCookie, sid, a.ttl))
 	http.Redirect(w, r, p.returnTo, http.StatusFound)
+}
+
+func auditLoginDenied(r *http.Request, issuer, subject, reason string) {
+	slog.Warn("authentication event", "event", "auth_login_denied", "method", "oidc", "issuer", issuer, "subject", subject, "ip", websecurity.ClientIPString(r), "reason", reason)
+}
+
+// writeForbidden answers a sign-in the provider accepted but this hub does
+// not. It is the same page for every denial reason and names no setting.
+func writeForbidden(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusForbidden)
+	_, _ = io.WriteString(w, `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Access denied</title></head><body><h1>Access denied</h1><p>This account is not authorized to use this hub. Ask the hub operator for access.</p></body></html>`)
 }
 
 func auditLoginFailure(r *http.Request, method, reason string) {

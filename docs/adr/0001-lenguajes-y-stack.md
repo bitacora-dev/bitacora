@@ -92,3 +92,9 @@ escritura relacional es bajo (ver ADR-0003) y la simplicidad de build compensa.
 - El agente expone sus propias métricas de consumo como cualquier otro collector
   (ver ADR-0007). La auto-observabilidad no es opcional.
 - Prohibido en el agente: cualquier dependencia que requiera CGO por defecto.
+
+## Nota (2026-12-13)
+
+La versión mínima de Go de este ADR (1.22) queda superada: `go.mod` exige hoy
+Go 1.27.5, la línea con soporte y parches de seguridad. Se conserva el texto
+original como registro histórico; la versión vigente es la de `go.mod`.

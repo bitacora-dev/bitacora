@@ -30,14 +30,13 @@ func TestUnitVisibilityRequiresAuthAndPersists(t *testing.T) {
 	}
 	defer db.Close()
 	seedSystemdTimer(t, db)
-	srv, _, _, token := newEnrollmentServer(t)
+	srv, _, _, _ := newEnrollmentServer(t)
+	token := asOperator
 	srv.Inventories = db
 	path := "/v1/unit-visibility?host_id=host-a&unit=backup.timer"
 	send := func(method, token, body string) int {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
-		if token != "" {
-			req.Header.Set("Authorization", "Bearer "+token)
-		}
+		authorize(req, token)
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, req)
 		return rec.Code
@@ -68,7 +67,8 @@ func TestUnitVisibilityRejectsInvalidAndUnknownUnits(t *testing.T) {
 	}
 	defer db.Close()
 	seedSystemdTimer(t, db)
-	srv, _, _, token := newEnrollmentServer(t)
+	srv, _, _, _ := newEnrollmentServer(t)
+	token := asOperator
 	srv.Inventories = db
 	long := strings.Repeat("a", maxVisibilityUnitLength) + ".timer"
 	tests := []struct {
@@ -86,7 +86,7 @@ func TestUnitVisibilityRejectsInvalidAndUnknownUnits(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			req := httptest.NewRequest(tt.method, "/v1/unit-visibility?host_id=host-a&unit="+tt.unit, strings.NewReader(tt.body))
-			req.Header.Set("Authorization", "Bearer "+token)
+			authorize(req, token)
 			rec := httptest.NewRecorder()
 			srv.Handler().ServeHTTP(rec, req)
 			if rec.Code != tt.want {

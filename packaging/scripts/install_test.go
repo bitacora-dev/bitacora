@@ -110,7 +110,8 @@ func TestInstallerNeverEnablesThePackageExecutor(t *testing.T) {
 func TestInstallerDoesNotEchoTheCodeOrTheToken(t *testing.T) {
 	script := readScript(t, "install.sh")
 	allowed := []string{
-		`code=$2`, `code=${1#--code=}`,
+		`code=$2`, `code=${1#--code=}`, `code=$BITACORA_ENROLL_CODE`,
+
 		`[ -n "$code" ]`, `[ -z "$code" ]`, `[[ "$code" =~`,
 		`printf '%s\n' "$code" | "${dest[bitacora-agent]}" enroll`,
 	}
@@ -157,5 +158,62 @@ func TestInstallerCarriesNoCopyOfTheUnitsOrProvisioning(t *testing.T) {
 		if !strings.Contains(build, want) {
 			t.Fatalf("build-agent-kit.sh does not copy and compare %q", want)
 		}
+	}
+}
+
+// Helpers before the key-stripping fix wrote WireGuard private and preshared
+// keys to vpn.json. The installer must remove that file on every run, whether
+// or not the VPN timer is enabled, so it is never wrapped in a condition.
+func TestInstallerRemovesStaleVPNSpoolUnconditionally(t *testing.T) {
+	lines := strings.Split(readScript(t, "install.sh"), "\n")
+	for i, line := range lines {
+		if strings.TrimSpace(line) != "rm -f /var/lib/bitacora/spool/vpn.json" {
+			continue
+		}
+		if indent := len(line) - len(strings.TrimLeft(line, " ")); indent != 2 {
+			t.Fatalf("line %d: the vpn.json removal must sit at the top level of main, not inside a conditional: %q", i+1, line)
+		}
+		return
+	}
+	t.Fatal("install.sh does not remove /var/lib/bitacora/spool/vpn.json")
+}
+
+// bitacora-agent enroll exits 5 when the hub stayed busy (429 or 503) for the
+// whole retry budget. The hub answered before consuming the code, so the
+// installer must say that nothing was enrolled and the same command can be
+// run again, in both the fresh and the replace paths, and must not claim the
+// hub rejected the code.
+func TestInstallerReportsABusyHubAccurately(t *testing.T) {
+	script := readScript(t, "install.sh")
+	if got := strings.Count(script, `[ "$enroll_status" -eq 5 ]`); got != 2 {
+		t.Fatalf("install.sh handles enroll status 5 in %d places, want 2 (fresh and replace)", got)
+	}
+	for _, want := range []string{
+		"the hub was too busy to enroll this machine; nothing was enrolled",
+		"The enrollment code was not used and stays valid until it expires",
+		"Run the same command again in a few seconds",
+	} {
+		if got := strings.Count(script, want); got != 2 {
+			t.Fatalf("%q appears %d times, want 2", want, got)
+		}
+	}
+	// Statuses 3 and 4 keep their meaning: 4 is still the unknown outcome.
+	if !strings.Contains(script, `[ "$enroll_status" -eq 4 ]`) {
+		t.Fatal("the unknown-outcome status 4 is no longer handled")
+	}
+	// The busy branch comes before the generic "did not accept" message in
+	// each path, or it would never be reached.
+	busy := strings.Index(script, `[ "$enroll_status" -eq 5 ]`)
+	if refused := strings.Index(script, `die "the hub did not accept the enrollment code; the previous`); busy < 0 || refused < 0 || busy > refused {
+		t.Fatal("status 5 is handled after the generic refusal")
+	}
+}
+
+// An unknown outcome (status 4) on a fresh install must not be reported as a
+// rejected code: the hub may have accepted it.
+func TestInstallerReportsAnUnknownFreshOutcomeAsUnknown(t *testing.T) {
+	script := readScript(t, "install.sh")
+	if !strings.Contains(script, "the enrollment did not finish and its outcome is unknown; the hub may already have accepted the code") {
+		t.Fatal("a fresh install with enroll status 4 is reported as a rejected code")
 	}
 }

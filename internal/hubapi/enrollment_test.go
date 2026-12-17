@@ -3,6 +3,7 @@ package hubapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -49,8 +50,16 @@ func (f *fakeTokenAdmin) AddLabeledToken(_ context.Context, hostID, label, plain
 	return info, nil
 }
 
-func (f *fakeTokenAdmin) AddToken(hostID, plaintext string) error {
-	_, err := f.AddLabeledToken(context.Background(), hostID, "", plaintext)
+func (f *fakeTokenAdmin) AddNewHostToken(ctx context.Context, hostID, label, plaintext string) error {
+	f.mu.Lock()
+	for _, token := range f.tokens {
+		if token.HostID == hostID {
+			f.mu.Unlock()
+			return transport.ErrHostAlreadyEnrolled
+		}
+	}
+	f.mu.Unlock()
+	_, err := f.AddLabeledToken(ctx, hostID, label, plaintext)
 	return err
 }
 
@@ -131,8 +140,12 @@ type fakeEnrollments struct {
 	mu        sync.Mutex
 	codes     map[string]transport.EnrollmentCode
 	createErr error
-	redeemErr error
-	redeems   int
+	// createTaken is how many calls answer ErrEnrollmentCodeIDTaken first.
+	createTaken int
+	createCalls int
+	redeemErr   error
+	redeems     int
+	tokens      *fakeTokenAdmin
 }
 
 func newFakeEnrollments() *fakeEnrollments {
@@ -140,28 +153,78 @@ func newFakeEnrollments() *fakeEnrollments {
 }
 
 func (f *fakeEnrollments) CreateEnrollmentCode(_ context.Context, plaintext string, code transport.EnrollmentCode) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.createCalls++
+	if f.createTaken > 0 {
+		f.createTaken--
+		return transport.ErrEnrollmentCodeIDTaken
+	}
 	if f.createErr != nil {
 		return f.createErr
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.codes[plaintext] = code
 	return nil
 }
 
-func (f *fakeEnrollments) RedeemEnrollmentCode(_ context.Context, plaintext string) (transport.EnrollmentCode, bool, error) {
+// EnrollHost mirrors the real store's contract on top of the fake token
+// admin: a generic code only creates, a bound code replaces.
+func (f *fakeEnrollments) EnrollHost(ctx context.Context, req transport.EnrollmentRequest) (transport.EnrolledHost, error) {
 	if f.redeemErr != nil {
-		return transport.EnrollmentCode{}, false, f.redeemErr
+		return transport.EnrolledHost{}, f.redeemErr
 	}
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.redeems++
-	code, ok := f.codes[plaintext]
+	code, ok := f.codes[req.Code]
+	f.mu.Unlock()
 	if !ok {
-		return transport.EnrollmentCode{}, false, nil
+		return transport.EnrolledHost{}, transport.ErrEnrollmentRejected
 	}
-	delete(f.codes, plaintext)
-	return code, true, nil
+
+	hostID := req.PresentedHostID
+	if code.ExpectedHostID != "" {
+		if hostID != "" && hostID != code.ExpectedHostID {
+			f.mu.Lock()
+			delete(f.codes, req.Code)
+			f.mu.Unlock()
+			return transport.EnrolledHost{}, transport.ErrEnrollmentRejected
+		}
+		hostID = code.ExpectedHostID
+	} else {
+		if hostID == "" {
+			hostID = req.NewHostID
+		}
+		if f.tokens != nil {
+			existing, _ := f.tokens.ListTokens(ctx)
+			for _, token := range existing {
+				if token.HostID == hostID {
+					return transport.EnrolledHost{}, transport.ErrHostAlreadyEnrolled
+				}
+			}
+		}
+		if req.HostExists != nil {
+			exists, err := req.HostExists(ctx, hostID)
+			if err != nil {
+				return transport.EnrolledHost{}, err
+			}
+			if exists {
+				return transport.EnrolledHost{}, transport.ErrHostAlreadyEnrolled
+			}
+		}
+	}
+
+	f.mu.Lock()
+	delete(f.codes, req.Code)
+	f.mu.Unlock()
+	if f.tokens != nil {
+		if code.ExpectedHostID != "" {
+			_, _ = f.tokens.RevokeHostTokens(ctx, hostID)
+		}
+		if _, err := f.tokens.AddLabeledToken(ctx, hostID, code.Label, req.Token); err != nil {
+			return transport.EnrolledHost{}, err
+		}
+	}
+	return transport.EnrolledHost{HostID: hostID, Label: code.Label}, nil
 }
 
 // newEnrollmentServer wires a hub with a paired device, the token lifecycle
@@ -169,14 +232,13 @@ func (f *fakeEnrollments) RedeemEnrollmentCode(_ context.Context, plaintext stri
 func newEnrollmentServer(t *testing.T) (*Server, *fakeTokenAdmin, *fakeEnrollments, string) {
 	t.Helper()
 	devices := NewDeviceTokenStore()
-	_, deviceToken, _, err := devices.Start(context.Background())
-	if err != nil {
-		t.Fatalf("minting device token: %v", err)
-	}
+	deviceToken := pairDevice(t, devices)
 	admin := newFakeTokenAdmin()
 	enrollments := newFakeEnrollments()
+	enrollments.tokens = admin
 	srv := &Server{
 		Devices:     devices,
+		Humans:      sessionHeaderHuman{},
 		Hosts:       admin,
 		Tokens:      admin,
 		Enrollments: enrollments,
@@ -188,18 +250,16 @@ func newEnrollmentServer(t *testing.T) (*Server, *fakeTokenAdmin, *fakeEnrollmen
 func post(t *testing.T, srv *Server, path, bearer, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
-	if bearer != "" {
-		req.Header.Set("Authorization", "Bearer "+bearer)
-	}
+	authorize(req, bearer)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 	return rec
 }
 
 func TestCreateEnrollmentReturnsAOneTimeCodeAndTheCommandToUseIt(t *testing.T) {
-	srv, _, enrollments, deviceToken := newEnrollmentServer(t)
+	srv, _, enrollments, _ := newEnrollmentServer(t)
 
-	rec := post(t, srv, "/v1/enrollments", deviceToken, `{"name":"vps-berlin"}`)
+	rec := post(t, srv, "/v1/enrollments", asOperator, `{"name":"vps-berlin"}`)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want %d (body %q)", rec.Code, http.StatusCreated, rec.Body.String())
 	}
@@ -225,6 +285,58 @@ func TestCreateEnrollmentReturnsAOneTimeCodeAndTheCommandToUseIt(t *testing.T) {
 	}
 }
 
+func TestCreateEnrollmentIssuesACodeWithALookupID(t *testing.T) {
+	srv, _, _, _ := newEnrollmentServer(t)
+	rec := post(t, srv, "/v1/enrollments", asOperator, `{"name":"vps"}`)
+	var got CreateEnrollmentResponse
+	if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if kind, _ := transport.ClassifyEnrollmentCode(got.Code); kind != transport.EnrollmentCodeIdentified {
+		t.Fatalf("issued code %q is not in the identified format", got.Code)
+	}
+}
+
+// A lookup id already in use is a collision between two random 80-bit values:
+// the operator must never see it, the hub mints another code.
+func TestCreateEnrollmentMintsAnotherCodeWhenTheLookupIDIsTaken(t *testing.T) {
+	srv, _, enrollments, _ := newEnrollmentServer(t)
+	enrollments.createTaken = 2
+	rec := post(t, srv, "/v1/enrollments", asOperator, `{"name":"vps"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want %d (body %q)", rec.Code, http.StatusCreated, rec.Body.String())
+	}
+	if enrollments.createCalls != 3 {
+		t.Fatalf("create calls = %d, want 3 (two collisions, then success)", enrollments.createCalls)
+	}
+}
+
+func TestCreateEnrollmentGivesUpWhenEveryLookupIDIsTaken(t *testing.T) {
+	srv, _, enrollments, _ := newEnrollmentServer(t)
+	enrollments.createTaken = 100
+	rec := post(t, srv, "/v1/enrollments", asOperator, `{"name":"vps"}`)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
+	}
+	if enrollments.createCalls != enrollmentCodeAttempts {
+		t.Fatalf("create calls = %d, want the bound %d", enrollments.createCalls, enrollmentCodeAttempts)
+	}
+}
+
+// Only a lookup id collision is worth another code; any other store failure is
+// reported at once rather than retried.
+func TestCreateEnrollmentDoesNotRetryOtherStoreErrors(t *testing.T) {
+	srv, _, enrollments, _ := newEnrollmentServer(t)
+	enrollments.createErr = errors.New("disk full")
+	rec := post(t, srv, "/v1/enrollments", asOperator, `{"name":"vps"}`)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
+	}
+	if enrollments.createCalls != 1 {
+		t.Fatalf("create calls = %d, want exactly 1", enrollments.createCalls)
+	}
+}
+
 type fakeAgentKit bool
 
 func (f fakeAgentKit) Available() bool { return bool(f) }
@@ -242,10 +354,10 @@ func TestCreateEnrollmentReportsWhetherTheAgentKitIsServed(t *testing.T) {
 		"not configured": {kit: nil, want: false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			srv, _, _, deviceToken := newEnrollmentServer(t)
+			srv, _, _, _ := newEnrollmentServer(t)
 			srv.AgentKit = tc.kit
 
-			rec := post(t, srv, "/v1/enrollments", deviceToken, `{"name":"vps"}`)
+			rec := post(t, srv, "/v1/enrollments", asOperator, `{"name":"vps"}`)
 			if rec.Code != http.StatusCreated {
 				t.Fatalf("status = %d, want %d (body %q)", rec.Code, http.StatusCreated, rec.Body.String())
 			}
@@ -300,9 +412,9 @@ func TestCreateEnrollmentAcceptsAHumanWithOperate(t *testing.T) {
 }
 
 func TestEnrollExchangesACodeForAHostIDAndToken(t *testing.T) {
-	srv, admin, enrollments, deviceToken := newEnrollmentServer(t)
+	srv, admin, enrollments, _ := newEnrollmentServer(t)
 
-	created := post(t, srv, "/v1/enrollments", deviceToken, `{"name":"vps-berlin"}`)
+	created := post(t, srv, "/v1/enrollments", asOperator, `{"name":"vps-berlin"}`)
 	var issued CreateEnrollmentResponse
 	if err := json.NewDecoder(created.Body).Decode(&issued); err != nil {
 		t.Fatalf("decoding issued code: %v", err)
@@ -333,11 +445,11 @@ func TestEnrollExchangesACodeForAHostIDAndToken(t *testing.T) {
 // The label the operator typed when minting the code is what names the
 // agent, so it has to reach both the credential and the host record.
 func TestEnrollCarriesTheLabelOntoTheCredentialAndTheHostRecord(t *testing.T) {
-	srv, admin, _, deviceToken := newEnrollmentServer(t)
+	srv, admin, _, _ := newEnrollmentServer(t)
 	records := &fakeHostRecords{}
 	srv.HostRecords = records
 
-	created := post(t, srv, "/v1/enrollments", deviceToken, `{"name":"vps-berlin"}`)
+	created := post(t, srv, "/v1/enrollments", asOperator, `{"name":"vps-berlin"}`)
 	var issued CreateEnrollmentResponse
 	if err := json.NewDecoder(created.Body).Decode(&issued); err != nil {
 		t.Fatalf("decoding issued code: %v", err)
@@ -361,9 +473,9 @@ func TestEnrollCarriesTheLabelOntoTheCredentialAndTheHostRecord(t *testing.T) {
 // A code pinned to a host_id is how a machine that already has an identity
 // is re-enrolled without being handed a second one.
 func TestEnrollHonoursThePinnedHostID(t *testing.T) {
-	srv, _, _, deviceToken := newEnrollmentServer(t)
+	srv, _, _, _ := newEnrollmentServer(t)
 
-	created := post(t, srv, "/v1/enrollments", deviceToken, `{"name":"vps","host_id":"01JPINNED"}`)
+	created := post(t, srv, "/v1/enrollments", asOperator, `{"name":"vps","host_id":"01JPINNED"}`)
 	var issued CreateEnrollmentResponse
 	if err := json.NewDecoder(created.Body).Decode(&issued); err != nil {
 		t.Fatalf("decoding: %v", err)
@@ -386,9 +498,9 @@ func TestEnrollHonoursThePinnedHostID(t *testing.T) {
 // able to redirect the enrollment, and must not learn that it failed for
 // that reason.
 func TestEnrollRefusesAHostIDThatContradictsTheCode(t *testing.T) {
-	srv, _, _, deviceToken := newEnrollmentServer(t)
+	srv, _, _, _ := newEnrollmentServer(t)
 
-	created := post(t, srv, "/v1/enrollments", deviceToken, `{"name":"vps","host_id":"01JPINNED"}`)
+	created := post(t, srv, "/v1/enrollments", asOperator, `{"name":"vps","host_id":"01JPINNED"}`)
 	var issued CreateEnrollmentResponse
 	if err := json.NewDecoder(created.Body).Decode(&issued); err != nil {
 		t.Fatalf("decoding: %v", err)
@@ -406,9 +518,9 @@ func TestEnrollRefusesAHostIDThatContradictsTheCode(t *testing.T) {
 // An unpinned code lets the agent keep the host_id it already generated for
 // itself, which is what makes re-enrolling an existing agent lossless.
 func TestEnrollAcceptsTheAgentsExistingHostIDWhenTheCodeIsUnpinned(t *testing.T) {
-	srv, _, _, deviceToken := newEnrollmentServer(t)
+	srv, _, _, _ := newEnrollmentServer(t)
 
-	created := post(t, srv, "/v1/enrollments", deviceToken, `{"name":"vps"}`)
+	created := post(t, srv, "/v1/enrollments", asOperator, `{"name":"vps"}`)
 	var issued CreateEnrollmentResponse
 	if err := json.NewDecoder(created.Body).Decode(&issued); err != nil {
 		t.Fatalf("decoding: %v", err)
@@ -470,7 +582,7 @@ func TestEnrollRateLimitsPerSourceAddress(t *testing.T) {
 // machine actually being enrolled. The ephemeral port is not part of the
 // key, or every new connection would get a fresh budget.
 func TestEnrollRateLimitIsPerAddressAndIgnoresThePort(t *testing.T) {
-	srv, _, _, deviceToken := newEnrollmentServer(t)
+	srv, _, _, _ := newEnrollmentServer(t)
 
 	for range enrollBurst + 2 {
 		req := httptest.NewRequest(http.MethodPost, "/v1/enroll", strings.NewReader(`{"code":"guess"}`))
@@ -486,7 +598,7 @@ func TestEnrollRateLimitIsPerAddressAndIgnoresThePort(t *testing.T) {
 		t.Fatalf("status = %d, want %d: a new source port must not reset the budget", rec.Code, http.StatusTooManyRequests)
 	}
 
-	created := post(t, srv, "/v1/enrollments", deviceToken, `{"name":"vps"}`)
+	created := post(t, srv, "/v1/enrollments", asOperator, `{"name":"vps"}`)
 	var issued CreateEnrollmentResponse
 	if err := json.NewDecoder(created.Body).Decode(&issued); err != nil {
 		t.Fatalf("decoding: %v", err)

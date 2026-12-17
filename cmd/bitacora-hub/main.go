@@ -7,7 +7,11 @@
 // for when the UI isn't reachable — for instance before any device has
 // been paired:
 //
-//	bitacora-hub -data-dir=/var/lib/bitacora -add-token=<host_id>:<token-en-texto-plano>
+//	printf '%s\n' '<host_id>:<token-en-texto-plano>' | bitacora-hub -data-dir=/var/lib/bitacora -add-token=-
+//	bitacora-hub -data-dir=/var/lib/bitacora -add-token-file=/root/token-spec
+//
+// Passing the value directly (-add-token=<host_id>:<token>) still works but is
+// deprecated: it shows in the process list.
 //
 // Both paths write the token's Argon2id hash to the same persistent
 // SQLite token store; -add-token exits without starting the server.
@@ -36,6 +40,7 @@ import (
 	"github.com/bitacora-dev/bitacora/internal/ingestreceiver"
 	"github.com/bitacora-dev/bitacora/internal/logstore"
 	"github.com/bitacora-dev/bitacora/internal/metricstore"
+	"github.com/bitacora-dev/bitacora/internal/schema"
 	"github.com/bitacora-dev/bitacora/internal/storage"
 	"github.com/bitacora-dev/bitacora/internal/transport"
 	"github.com/bitacora-dev/bitacora/internal/transport/sqlitetokenstore"
@@ -56,7 +61,8 @@ func main() {
 	alertRulesDir := flag.String("alert-rules-dir", hubpipeline.DefaultAlertRulesDir, "operator event alert rules directory")
 	notificationsPath := flag.String("notifications", hubpipeline.DefaultNotificationsPath, "notification destinations YAML file")
 	hubURL := flag.String("hub-url", "", "public hub URL used in notification deep links")
-	addToken := flag.String("add-token", "", "register an ingest token and exit, without starting the server: <host_id>:<token-en-texto-plano>")
+	addToken := flag.String("add-token", "", "register an ingest token and exit, without starting the server: <host_id>:<token-en-texto-plano>; use - to read it from stdin (typed on a terminal it is echoed: pipe it or use -add-token-file; a value on the command line is visible in the process list and deprecated)")
+	addTokenFile := flag.String("add-token-file", "", "like -add-token, reading <host_id>:<token> from this file (keep it mode 0600)")
 	agentKitDir := flag.String("agent-kit-dir", agentkit.DefaultDir, "directory holding the agent installer, archive and checksum served on /v1/agent/* (ADR-0032); when they are absent those routes answer 404")
 	setupTokenTTL := flag.Duration("setup-token-ttl", hubauth.DefaultSetupTokenTTL, "lifetime of the install token printed on a start without any login source, at most 24h (ADR-0025)")
 	flag.Parse()
@@ -64,8 +70,18 @@ func main() {
 	if err := hubauth.ValidateSetupTokenTTL(*setupTokenTTL); err != nil {
 		log.Fatal(fmt.Errorf("-setup-token-ttl: %w", err))
 	}
-	if *addToken != "" {
-		if err := runAddToken(*dataDir, *addToken); err != nil {
+	if *addToken != "" || *addTokenFile != "" {
+		spec, deprecated, err := resolveAddTokenSpec(*addToken, *addTokenFile, os.Stdin)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if *addTokenFile != "" && secretFileReadableByOthers(*addTokenFile) {
+			fmt.Fprintf(os.Stderr, "warning: %s is readable by group or others; it holds a credential (chmod 600)\n", *addTokenFile)
+		}
+		if deprecated {
+			fmt.Fprintln(os.Stderr, "warning: -add-token with a value is deprecated: the token is visible to every local user in the process list. Use -add-token=- (stdin) or -add-token-file=PATH.")
+		}
+		if err := runAddToken(*dataDir, spec); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -74,6 +90,9 @@ func main() {
 	localConfig, err := hubauth.LocalConfigFromEnv()
 	if err != nil {
 		log.Fatal(fmt.Errorf("reading local authentication configuration: %w", err))
+	}
+	if err := preflightAccess(*dataDir, localConfig); err != nil {
+		log.Fatal(err)
 	}
 	localAuth, err := hubauth.LoadLocalStore(localConfig)
 	if err != nil {
@@ -110,11 +129,14 @@ func main() {
 		log.Fatal(fmt.Errorf("reading trusted proxy configuration: %w", err))
 	}
 	hasSession := h.auth.HasSession
+	if len(securityConfig.TrustedProxies) == 0 {
+		log.Printf("warning: BITACORA_TRUSTED_PROXY_CIDRS is empty: the per-address throttles on failed agent and device token authentication and on agent enrollment are inactive for loopback, private and link-local peers (presumed to be a reverse proxy or tunnel) until trusted proxies are configured")
+	}
 
 	log.Printf("bitacora-hub listening on %s (data: %s)", *addr, *dataDir)
 	httpSrv := &http.Server{
 		Addr:    *addr,
-		Handler: h2c.NewHandler(websecurity.Middleware(h.handler, securityConfig, hasSession), &http2.Server{}),
+		Handler: newServerHandler(h.handler, securityConfig, hasSession),
 		// Header and idle deadlines bound slowloris and abandoned keep-alive
 		// connections. ReadTimeout and WriteTimeout intentionally stay unset:
 		// they cover an entire request/response and would terminate legitimate
@@ -127,12 +149,81 @@ func main() {
 	}
 }
 
+// h2cUpgradeMaxBodyBytes caps the body of an HTTP/1.1 Upgrade: h2c request.
+// The agent speaks h2c with prior knowledge and never upgrades, and nothing
+// legitimate sends a body with an upgrade, so this only has to be a safe bound
+// on what an unauthenticated caller can make the hub buffer.
+const h2cUpgradeMaxBodyBytes = 64 << 10
+
+// newServerHandler is the outermost handler of the hub listener: security
+// middleware, then h2c so agents can speak HTTP/2 cleartext.
+func newServerHandler(app http.Handler, cfg websecurity.Config, hasSession func(*http.Request) bool) http.Handler {
+	// h2c buffers an upgrade request's whole body before any handler or
+	// authentication runs, so cap it from the outside.
+	return transport.LimitH2CUpgradeBody(
+		h2c.NewHandler(websecurity.Middleware(app, cfg, hasSession), &http2.Server{}),
+		h2cUpgradeMaxBodyBytes,
+	)
+}
+
+// maxSecretInputBytes bounds what -add-token=- and -add-token-file read; more
+// is an error, never a silent truncation.
+const maxSecretInputBytes = 4096
+
+// secretFileReadableByOthers reports whether path is readable by group or
+// others, which a file holding a credential should not be.
+func secretFileReadableByOthers(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().Perm()&0o044 != 0
+}
+
+// resolveAddTokenSpec picks where <host_id>:<token> comes from. A literal
+// value on the command line still works (reported as deprecated, because it
+// is visible in the process list); "-" reads one line from stdin and a file
+// path reads its first line. The secret is never part of an error message.
+func resolveAddTokenSpec(value, file string, stdin io.Reader) (spec string, deprecated bool, err error) {
+	if value != "" && file != "" {
+		return "", false, fmt.Errorf("use only one of -add-token and -add-token-file")
+	}
+	var r io.Reader
+	switch {
+	case file != "":
+		f, openErr := os.Open(file)
+		if openErr != nil {
+			return "", false, fmt.Errorf("-add-token-file: %w", openErr)
+		}
+		defer f.Close()
+		r = f
+	case value == "-":
+		r = stdin
+	default:
+		return value, true, nil
+	}
+	data, readErr := io.ReadAll(io.LimitReader(r, maxSecretInputBytes+1))
+	if readErr != nil {
+		return "", false, fmt.Errorf("reading the token: %w", readErr)
+	}
+	if len(data) > maxSecretInputBytes {
+		return "", false, fmt.Errorf("the token input is longer than %d bytes", maxSecretInputBytes)
+	}
+	line, _, _ := strings.Cut(string(data), "\n")
+	line = strings.TrimRight(line, "\r\n \t")
+	if line == "" {
+		return "", false, fmt.Errorf("no <host_id>:<token> was provided")
+	}
+	return line, false, nil
+}
+
 // runAddToken registers an ingest token in the persistent SQLite store
 // without starting the server.
 func runAddToken(dataDir, spec string) error {
 	hostID, token, ok := strings.Cut(spec, ":")
 	if !ok || hostID == "" || token == "" {
-		return fmt.Errorf("invalid -add-token value %q: want <host_id>:<token>", spec)
+		return fmt.Errorf("invalid -add-token value: want <host_id>:<token>")
+	}
+
+	if err := schema.ValidateHostID(hostID); err != nil {
+		return fmt.Errorf("invalid -add-token host_id %q: %w", hostID, err)
 	}
 
 	store, err := sqlitetokenstore.New(tokenStorePath(dataDir))
@@ -153,11 +244,21 @@ func tokenStorePath(dataDir string) string {
 	return filepath.Join(dataDir, "tokens.db")
 }
 
+// Per-agent ingest budget: 20 requests/s sustained with a burst of 100. A
+// healthy agent needs 1 request per 15 s (DefaultFlushInterval); a backfill
+// after an outage is the worst legitimate case and is already bound by the hub
+// verifying one Argon2id per stored credential per request.
+const (
+	ingestRPS   = 20
+	ingestBurst = 100
+)
+
 // hub bundles the merged HTTP handler (read API + web UI + /v1/ingest)
 // with the stores newHub opened for it, so main and tests can build the
 // full wiring once and close it the same way.
 type hub struct {
 	handler http.Handler
+	ingest  *transport.Server
 	tokens  *sqlitetokenstore.Store
 	devices *hubapi.DeviceTokenStore
 	auth    *hubauth.Authenticator
@@ -256,6 +357,14 @@ func newHubWithOptions(dataDir string, localAuth *hubauth.LocalStore, opts hubOp
 		// Reported in the POST /v1/enrollments response, so the panel never
 		// offers an install command this hub cannot serve (ADR-0032).
 		AgentKit: kit,
+		// Same attribution and rules as the ingest throttle, with its own
+		// budget: bad bearer tokens on the device-token routes would
+		// otherwise saturate Argon2id and lock people out of the UI.
+		ClientAddr: websecurity.ClientThrottleKey,
+		// Enrollment budgets a direct client even on a private network, which
+		// the failed-authentication throttles above deliberately do not.
+		EnrollClientAddr:   websecurity.ClientBudgetKey,
+		DeviceAuthFailures: transport.NewFailedAuthLimiter(transport.DefaultFailedAuthBurst, transport.DefaultFailedAuthRefill),
 	}
 
 	ingestSrv := &transport.Server{
@@ -271,6 +380,18 @@ func newHubWithOptions(dataDir string, localAuth *hubauth.LocalStore, opts hubOp
 			ingestreceiver.WithJobInserter(relStore),
 		),
 		Manifests: relStore,
+		// ADR-0008 asks for a per-token limit. A healthy agent sends one batch
+		// every 15 s; after an outage it backfills 200-item batches back to
+		// back, bounded by the hub's own Argon2id throughput, so the limit
+		// only has to stop a runaway or hostile client, never a catch-up.
+		Limiter: transport.NewPerTokenLimiter(ingestRPS, ingestBurst),
+		// Failed authentications are throttled per client address as resolved
+		// by websecurity: the socket peer, or the nearest hop a configured
+		// trusted proxy observed. With no trusted proxies configured, a
+		// loopback/private peer is presumed to be a proxy fronting everyone
+		// and is not throttled at all (see websecurity.ClientThrottleKey).
+		ClientAddr: websecurity.ClientThrottleKey,
+		FailedAuth: transport.NewFailedAuthLimiter(transport.DefaultFailedAuthBurst, transport.DefaultFailedAuthRefill),
 	}
 
 	// ADR-0019/0023/0025: the human boundary always exists and fails closed.
@@ -278,7 +399,14 @@ func newHubWithOptions(dataDir string, localAuth *hubauth.LocalStore, opts hubOp
 	// the setup screen — never its dashboard to whoever reaches the origin
 	// first. Failing to reach a configured issuer stops the hub on purpose,
 	// for the same reason.
-	auth, err := hubauth.NewBoundary(context.Background(), hubauth.ConfigFromEnv(), localAuth)
+	authConfig, err := hubauth.ConfigFromEnv()
+	if err != nil {
+		relStore.Close()
+		metricsStore.Close()
+		tokenStore.Close()
+		return nil, err
+	}
+	auth, err := hubauth.NewBoundary(context.Background(), authConfig, localAuth)
 	if err != nil {
 		relStore.Close()
 		metricsStore.Close()
@@ -343,6 +471,7 @@ func newHubWithOptions(dataDir string, localAuth *hubauth.LocalStore, opts hubOp
 
 	return &hub{
 		handler: mux,
+		ingest:  ingestSrv,
 		tokens:  tokenStore,
 		devices: devices,
 		auth:    auth,

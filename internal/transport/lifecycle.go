@@ -101,6 +101,50 @@ type EnrollmentCode struct {
 	ExpiresAt time.Time
 }
 
+// ErrEnrollmentRejected reports that an enrollment could not proceed because
+// the code is unknown, expired, already consumed, or was issued for a
+// different host than the one presenting it. The cases are deliberately one
+// error: a caller must not be able to tell them apart.
+var ErrEnrollmentRejected = errors.New("enrollment rejected")
+
+// ErrHostAlreadyEnrolled reports that a generic (not host-bound) code was
+// presented for a host_id that already exists. Only a holder of a valid code
+// can reach it, and the code is spent by the refusal. Replacing an existing host
+// takes a code issued for that host.
+var ErrHostAlreadyEnrolled = errors.New("host is already enrolled")
+
+// EnrollmentRequest is one redemption of an enrollment code.
+type EnrollmentRequest struct {
+	// Code is the plaintext one-time code.
+	Code string
+	// PresentedHostID is the host_id the machine already holds, or "".
+	PresentedHostID string
+	// NewHostID is used when a generic code is redeemed with no presented
+	// host_id. It is minted by the caller so the store stays free of ID
+	// generation.
+	NewHostID string
+	// Token is the plaintext ingest token to bind to the enrolled host. It
+	// is hashed before anything is stored.
+	Token string
+	// HostExists lets the caller add a second definition of "this host
+	// exists" (the relational host table) to the one the token store has
+	// (any credential ever issued, revoked ones included). It is consulted
+	// only after the code has been verified, and only for a generic code.
+	HostExists func(ctx context.Context, hostID string) (bool, error)
+}
+
+// EnrolledHost is the outcome of a successful redemption.
+type EnrolledHost struct {
+	HostID string
+	Label  string
+	// Bound is true when the code was issued for a specific host.
+	Bound bool
+	// Replaced is true when a host-bound code re-enrolled a host that
+	// already had credentials; RevokedTokens counts the ones it revoked.
+	Replaced      bool
+	RevokedTokens int
+}
+
 // EnrollmentStore persists one-time enrollment codes. Like tokens, a code is
 // stored only as its Argon2id hash: the hub cannot show a code again, and a
 // stolen database yields no redeemable code.
@@ -108,10 +152,24 @@ type EnrollmentStore interface {
 	// CreateEnrollmentCode persists the hash of plaintextCode with the
 	// intent it authorizes and the instant it stops being redeemable.
 	CreateEnrollmentCode(ctx context.Context, plaintextCode string, code EnrollmentCode) error
-	// RedeemEnrollmentCode verifies plaintextCode and consumes it
-	// atomically. A code that is unknown, expired or already consumed all
-	// report ok=false with no error and no distinguishing detail: the
-	// caller must not be able to tell those three apart, or probing codes
-	// becomes an oracle for which ones exist.
-	RedeemEnrollmentCode(ctx context.Context, plaintextCode string) (EnrollmentCode, bool, error)
+	// EnrollHost redeems a code and binds the new credential in one
+	// transaction.
+	//
+	// A generic code can only create a host that does not exist: when the
+	// host_id is already known the call returns ErrHostAlreadyEnrolled, spends
+	// the code and writes nothing else, so one code yields at most one
+	// existence answer. A host-bound code
+	// replaces the host: the new credential is stored and every previously
+	// active credential of that host is revoked, or none of it happens.
+	EnrollHost(ctx context.Context, req EnrollmentRequest) (EnrolledHost, error)
+}
+
+// DeviceTokenInfo is the operator-visible description of a device token
+// (ADR-0014): who it was paired as and when it last read the hub. It carries
+// no token material. Unlike an ingest credential it is bound to no host.
+type DeviceTokenInfo struct {
+	ID         int64      `json:"id"`
+	Label      string     `json:"label"`
+	CreatedAt  time.Time  `json:"created_at"`
+	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
 }

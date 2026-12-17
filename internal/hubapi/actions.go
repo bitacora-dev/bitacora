@@ -9,6 +9,7 @@ import (
 
 	"github.com/bitacora-dev/bitacora/internal/actionconfirm"
 	"github.com/bitacora-dev/bitacora/internal/hubauth"
+	"github.com/bitacora-dev/bitacora/internal/transport"
 	"github.com/bitacora-dev/bitacora/proto/bitacorapb"
 )
 
@@ -45,7 +46,12 @@ func (s *Server) handleActionToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body actionRequest
-	if err := strictDecodeActionRequest(r, &body); err != nil {
+	if err := strictDecodeActionRequest(w, r, &body); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeBodyError(w, err)
+			return
+		}
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -83,7 +89,12 @@ func (s *Server) handleActionConfirmation(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var body actionConfirmationRequest
-	if err := strictDecodeActionRequest(r, &body); err != nil {
+	if err := strictDecodeActionRequest(w, r, &body); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeBodyError(w, err)
+			return
+		}
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -95,10 +106,14 @@ func (s *Server) handleActionConfirmation(w http.ResponseWriter, r *http.Request
 	if s.hostOutOfOperateScope(w, r, body.HostID) {
 		return
 	}
-	err := s.Actions.Confirm(r.Context(), actionconfirm.ConfirmInput{
+	err := s.Actions.Confirm(verifyContext(r).Context(), actionconfirm.ConfirmInput{
 		Subject: identity.Subject, HostID: body.HostID, Operation: operation, RequestID: body.RequestID,
 		Token: body.ActionToken, NetworkOrigin: r.RemoteAddr,
 	})
+	if transport.AbortsVerification(err) {
+		writeVerifierBusy(w)
+		return
+	}
 	if err != nil {
 		status := http.StatusInternalServerError
 		message := "confirming package operation"
@@ -133,8 +148,8 @@ func (s *Server) actionIdentity(w http.ResponseWriter, r *http.Request) (hubauth
 	return human, true
 }
 
-func strictDecodeActionRequest(r *http.Request, target any) error {
-	decoder := json.NewDecoder(r.Body)
+func strictDecodeActionRequest(w http.ResponseWriter, r *http.Request, target any) error {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBodyBytes))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil {
 		return err

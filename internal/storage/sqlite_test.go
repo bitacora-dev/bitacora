@@ -86,3 +86,104 @@ func TestSQLiteStore_MigratesLegacyTerminalJobs(t *testing.T) {
 		t.Fatalf("legacy job was not preserved: job=%+v ok=%t err=%v", job, ok, err)
 	}
 }
+
+func countMonthFiles(t *testing.T, dir string) int {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(dir, "events-*.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(files)
+}
+
+// TestSQLiteStore_ListEventPageRejectsOversizedRange pins SEC-15: a read must
+// not be able to open (and thereby create) one SQLite file per month of an
+// arbitrary range.
+func TestSQLiteStore_ListEventPageRejectsOversizedRange(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewSQLiteStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	from := time.Date(1990, 1, 1, 0, 0, 0, 0, time.UTC)
+	to := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if _, _, err := s.ListEventPage(context.Background(), from, to, "host-a", "", "", 10, 0); err == nil {
+		t.Fatal("expected an oversized range to be rejected")
+	}
+	if n := countMonthFiles(t, dir); n != 0 {
+		t.Fatalf("a rejected read must not create month files, found %d", n)
+	}
+}
+
+// TestSQLiteStore_ListEventPageDoesNotCreateEmptyMonths pins SEC-15: reading
+// months that hold no data must not create their database files.
+func TestSQLiteStore_ListEventPageDoesNotCreateEmptyMonths(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewSQLiteStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	ts := time.Date(2026, 8, 25, 1, 5, 12, 0, time.UTC)
+	if err := s.InsertEvent(context.Background(), sampleEvent("e1", ts, "host-a")); err != nil {
+		t.Fatal(err)
+	}
+	before := countMonthFiles(t, dir)
+
+	from := time.Date(2026, 8, 10, 0, 0, 0, 0, time.UTC)
+	to := time.Date(2026, 9, 9, 0, 0, 0, 0, time.UTC)
+	page, total, err := s.ListEventPage(context.Background(), from, to, "host-a", "", "", 10, 0)
+	if err != nil {
+		t.Fatalf("listing: %v", err)
+	}
+	if total != 1 || len(page) != 1 {
+		t.Fatalf("expected the one stored event, got total=%d page=%d", total, len(page))
+	}
+	if after := countMonthFiles(t, dir); after != before {
+		t.Fatalf("read created month files: before=%d after=%d", before, after)
+	}
+
+	// A range with no data at all is an empty page, not an error.
+	page, total, err = s.ListEventPage(context.Background(), time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 1, 20, 0, 0, 0, 0, time.UTC), "host-a", "", "", 10, 0)
+	if err != nil || total != 0 || len(page) != 0 {
+		t.Fatalf("expected an empty page, got total=%d page=%d err=%v", total, len(page), err)
+	}
+	if after := countMonthFiles(t, dir); after != before {
+		t.Fatalf("empty read created month files: before=%d after=%d", before, after)
+	}
+}
+
+func TestMonthsBetween_MonthEndStartsDoNotSkipMonths(t *testing.T) {
+	day := func(y int, m time.Month, d int) time.Time { return time.Date(y, m, d, 0, 0, 0, 0, time.UTC) }
+	cases := []struct {
+		name string
+		from time.Time
+		to   time.Time
+		want []string
+	}{
+		{"jan31", day(2026, 1, 31), day(2026, 1, 31).Add(31 * 24 * time.Hour), []string{"2026-01", "2026-02", "2026-03"}},
+		{"jan30", day(2026, 1, 30), day(2026, 1, 30).Add(31 * 24 * time.Hour), []string{"2026-01", "2026-02", "2026-03"}},
+		{"jan29", day(2026, 1, 29), day(2026, 1, 29).Add(31 * 24 * time.Hour), []string{"2026-01", "2026-02", "2026-03"}},
+		{"leap jan31", day(2028, 1, 31), day(2028, 1, 31).Add(31 * 24 * time.Hour), []string{"2028-01", "2028-02", "2028-03"}},
+		{"leap jan29 ends on Feb 29", day(2028, 1, 29), day(2028, 1, 29).Add(31 * 24 * time.Hour), []string{"2028-01", "2028-02"}},
+		{"leap jan29 to mar 1", day(2028, 1, 29), day(2028, 3, 1), []string{"2028-01", "2028-02", "2028-03"}},
+		{"same month", day(2026, 5, 3), day(2026, 5, 20), []string{"2026-05"}},
+		{"year end", day(2026, 12, 31), day(2026, 12, 31).Add(31 * 24 * time.Hour), []string{"2026-12", "2027-01"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := monthsBetween(tc.from, tc.to)
+			if len(got) != len(tc.want) {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Fatalf("got %v, want %v", got, tc.want)
+				}
+			}
+		})
+	}
+}

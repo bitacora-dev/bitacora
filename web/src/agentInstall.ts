@@ -28,7 +28,8 @@ export const ENROLLED_GRACE_MS = 10 * 60_000;
 // How long an unredeemed code is still polled for after it expired.
 const EXPIRED_GRACE_MS = 60_000;
 
-// The hub mints codes as base64url without padding. The command is pasted
+// The hub mints codes of base32 (a-z, 2-7) and '-' (older ones were base64url
+// without padding); both sit inside [A-Za-z0-9_-]. The command is pasted
 // into a root shell, so a value outside that alphabet is refused rather than
 // quoted: it would mean the response is not what this hub sends.
 const CODE_PATTERN = /^[A-Za-z0-9_-]+$/;
@@ -51,11 +52,71 @@ export function kitState(agentKitAvailable: boolean | undefined): KitState {
   return "unknown";
 }
 
+// shellQuote renders a value as one word for a POSIX shell. A value made only
+// of characters that mean nothing to the shell is returned as it is, so the
+// common command stays readable; anything else is single-quoted.
+export function shellQuote(value: string): string {
+  if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(value)) return value;
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+// The text bash receives after whatever curl delivered, written as a printf
+// call so that it is a builtin with a constant format (no %, no single quote,
+// no code, no URL). As script text it keeps the installer's exit status and
+// reports only when the installer never started, which install.sh records in
+// BITACORA_INSTALL_STARTED as its first statement. The \\n are printf's, and
+// \${ is the template literal's escape for bash's ${.
+const DOWNLOAD_CHECK = `printf '\\ns=$?; [ "\${BITACORA_INSTALL_STARTED-}" = 1 ] || { echo "bitacora: could not download the installer; nothing was installed" >&2; exit 1; }; exit "$s"\\n'`;
+
 // installCommand renders the one line of ADR-0032's implementation notes.
+//
+// The enrollment code never appears in the argument list of any process
+// (ps and /proc/PID/cmdline show them to every local user). The shape is
+//
+//   { printf 'export BITACORA_ENROLL_CODE=%s\n' CODE; curl -fsSL URL; printf '\n<check>\n'; } | sudo bash -s -- --hub URL --require-code
+//
+// printf is a shell builtin, so no process is started with the code. Its
+// output goes first into the pipe that carries the installer to bash, which
+// reads its script from that pipe: the first line exports the variable and
+// the installer, which follows, reads it once and unsets it. sudo, bash and
+// curl only ever see the URL. Nothing depends on sudoers (env_reset, setenv):
+// the code travels in the pipe, not in the environment sudo hands over.
+//
+// If curl fails (hub unreachable, DNS, TLS, an HTTP error: -f), or answers 200
+// with nothing or with something that is not the installer, bash would
+// receive no installer, exit 0 and print nothing, and the operator would think
+// the server was enrolled. So the left side of the pipe always appends a fixed
+// tail to whatever curl delivered (the second printf, the builtin as the
+// first). It starts with a newline, which keeps it off a line cut half way,
+// and as script text it saves $?, checks whether the installer started, and
+// either reports on stderr and exits 1, or exits with the installer's own
+// status (a failed install keeps its own status and message). The status of
+// the whole line is that of `sudo bash`, the last element of the pipeline.
+// install.sh is one function called on its last line, so a cut inside it is a
+// syntax error, a cut before the call only defines it (never started, the tail
+// reports), and the body is unreachable otherwise; a cut right after the name
+// of the call runs it without arguments, which stops at "--hub is required"
+// by itself. packaging/scripts/check-install-command-download-failure.sh runs
+// all of this, including every prefix of the real install.sh.
+//
+// The code becomes text of the script that root executes, so it must be
+// inert there: CODE_PATTERN refuses everything but [A-Za-z0-9_-], and the value
+// also goes through shellQuote, as the URLs do, in case that ever changes.
+//
+// The code is written into the script text that root executes, so it must be
+// inert there: CODE_PATTERN refuses everything but [A-Za-z0-9_-]. It is also
+// passed through shellQuote, as the hub URL is, in case that ever changes.
+//
 // The hub URL is an argument because install.sh is a static file the hub
-// does not rewrite. Returns null for anything but an https:// origin and a
-// well-formed code, so the caller has nothing to display in those cases.
-export function installCommand(origin: string, code: string): string | null {
+// does not rewrite. --require-code makes the installer stop with an
+// explanation if no code arrives, instead of updating an existing
+// installation without enrolling it. Returns null for anything but an
+// https:// origin and a well-formed code, so the caller has nothing to
+// display in those cases.
+//
+// replace adds --replace, which is what a machine that already has an agent
+// needs; on a machine with none the installer treats it as a fresh install.
+export function installCommand(origin: string, code: string, replace = false): string | null {
   let hub: URL;
   try {
     hub = new URL(origin);
@@ -63,8 +124,9 @@ export function installCommand(origin: string, code: string): string | null {
     return null;
   }
   if (!servedOverHTTPS(hub.protocol) || !CODE_PATTERN.test(code)) return null;
-  const base = hub.origin;
-  return `curl -fsSL ${base}/v1/agent/install.sh | sudo bash -s -- --hub ${base} --code ${code}`;
+  const base = shellQuote(hub.origin);
+  const source = shellQuote(`${hub.origin}/v1/agent/install.sh`);
+  return `{ printf 'export BITACORA_ENROLL_CODE=%s\\n' ${shellQuote(code)}; curl -fsSL ${source}; ${DOWNLOAD_CHECK}; } | sudo bash -s -- --hub ${base} --require-code${replace ? " --replace" : ""}`;
 }
 
 // The command to look at the agent on the new machine when it does not

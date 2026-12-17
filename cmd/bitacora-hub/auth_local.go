@@ -221,9 +221,11 @@ type localAuthOwnerDependencies struct {
 	warn        func(string, ...any)
 }
 
-// Packaging creates the bitacora system user. The official container does not:
-// its root-owned volume needs private modes but has no service account to own
-// it. Systemd installations still require that account and retain the chown.
+// Packaging and the official container image both create the bitacora account
+// (the image uses uid/gid 10001), so run as root this hands the credential
+// files to it. The container fallback below (keep them root-owned, mode 0600)
+// only applies to other images that have no such account. Systemd
+// installations still require the account and retain the chown.
 func ensureLocalAuthOwner(paths ...string) error {
 	return ensureLocalAuthOwnerForPaths(paths, localAuthOwnerDependencies{
 		euid:   os.Geteuid,

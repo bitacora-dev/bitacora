@@ -1,6 +1,6 @@
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { restoreHostOnPopState, useNavigation } from "./navigation";
+import { useNavigation } from "./navigation";
 
 describe("URL navigation", () => {
   let renderer: ReactTestRenderer;
@@ -52,16 +52,7 @@ describe("URL navigation", () => {
     expect(page.replaceState).toHaveBeenCalledOnce();
     expect(page.url().searchParams.has("view")).toBe(false);
   });
-  it("keeps loaded host data on same-host popstate and resets it for another host", () => {
-    const data = { summary: "loaded" as string | null };
-    const selectHost = vi.fn(() => { data.summary = null; });
-    restoreHostOnPopState("one", "one", selectHost);
-    expect(data.summary).toBe("loaded");
-    expect(selectHost).not.toHaveBeenCalled();
-    restoreHostOnPopState("one", "two", selectHost);
-    expect(selectHost).toHaveBeenCalledWith("two");
-    expect(data.summary).toBeNull();
-  });
+
 });
 
 describe("navigation translations", () => {

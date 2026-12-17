@@ -1,4 +1,4 @@
-import { hostIDFromURL, restoreHostOnPopState, useNavigation } from "./navigation";
+import { hostIDFromURL, restoreNavigationOnPopState, useNavigation } from "./navigation";
 import { fleetRefreshIsStale, showFleetOverview } from "./fleetView";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import QRCode from "qrcode";
@@ -29,6 +29,7 @@ import ContainerPanel from "./components/ContainerPanel";
 import VirtualMachinePanel from "./components/VirtualMachinePanel";
 import { loadAverage, newestSampleAt, systemIdentity, uptimeParts } from "./overview";
 import { startPolling } from "./polling";
+import { settleIfCurrent } from "./requestGuard";
 import { hostReporting, selectAccessibleHost } from "./serverSelection";
 import { formatBytes } from "./bytes";
 import { useTranslation } from "./i18n";
@@ -93,7 +94,8 @@ export default function App() {
   const { t, intlTag } = useTranslation();
   if (window.location.pathname === "/auth/login") return <LoginPanel />;
   if (window.location.pathname === "/auth/setup") return <SetupPanel />;
-  const { hostID, setHostID, view, goToView } = useNavigation();
+  const popStateHandler = useRef<(() => void) | null>(null);
+  const { hostID, setHostID, view, setView, goToView } = useNavigation(popStateHandler);
   const hostIDRef = useRef(hostID);
   hostIDRef.current = hostID;
   const [summary, setSummary] = useState<Summary | null>(null);
@@ -192,7 +194,7 @@ export default function App() {
   const hostStale = lastSeenAt !== null && Date.now() - new Date(lastSeenAt).getTime() > HOST_STALE_AFTER_MS;
   const sampleAt = newestSampleAt(summary);
 
-  const refreshInventories = useCallback(async () => {
+  const refreshInventories = useCallback(async (alive: () => boolean = () => true) => {
     // The UPS reports every minute and the VPN helper every thirty seconds:
     // both describe the server's current state, so they poll with the rest of
     // the live dashboard rather than on the slow inventory cadence.
@@ -213,6 +215,7 @@ export default function App() {
       // show a VM as shut off while it is visibly burning CPU.
       fetchInventory(hostID, "vm"),
     ]);
+    if (!alive() || hostIDRef.current !== hostID) return nextUpdates;
     setDisks(nextDisks);
     setUpdates(nextUpdates);
     setHardwareIdentity(nextHardwareIdentity);
@@ -224,12 +227,13 @@ export default function App() {
     return nextUpdates;
   }, [hostID]);
 
-  const refreshShareInventories = useCallback(async () => {
+  const refreshShareInventories = useCallback(async (alive: () => boolean = () => true) => {
     const [nextShares, nextUsage, nextUsers] = await Promise.all([
       fetchInventory(hostID, "share"),
       fetchInventory(hostID, "share_usage"),
       fetchInventory(hostID, "user"),
     ]);
+    if (!alive() || hostIDRef.current !== hostID) return;
     setShares(nextShares);
     setShareUsage(nextUsage);
     setShareUsers(nextUsers);
@@ -244,32 +248,32 @@ export default function App() {
     }
   };
 
-  useEffect(() => {
-    const onPopState = () => {
-      const id = hostIDFromURL();
-      resetViewState();
-      setAddServerOpen(false);
-      if (id) {
-        restoreHostOnPopState(hostIDRef.current, id, goToHost);
-        setFleetView("dashboard");
-      } else {
-        hostIDRef.current = "";
-        setFleetView("open");
-      }
-    };
-    window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
-  }, []);
+  popStateHandler.current = () => restoreNavigationOnPopState(hostIDRef.current, {
+    setView,
+    setHostID,
+    changeHost: goToHost,
+    closeAddServer: () => setAddServerOpen(false),
+    setFleetView,
+  });
 
   const goToHost = (value: string) => {
+    const changed = hostIDRef.current !== value;
     hostIDRef.current = value;
-    setFleetView("dashboard");
+    setFleetView(value ? "dashboard" : "open");
     const url = new URL(window.location.href);
-    url.searchParams.set("host_id", value);
+    if (value) url.searchParams.set("host_id", value); else url.searchParams.delete("host_id");
     window.history.replaceState(null, "", url);
     setHostID(value);
+    setAddServerOpen(false);
+    if (!changed) return;
     resetViewState();
     setSummary(null);
+    setHistoryEvents([]);
+    setHistoryTotal(0);
+    setHistoryError(null);
+    setLogEntries([]);
+    setLogTotal(0);
+    setLogError(null);
     setDisks(null);
     setUpdates(null);
     setHardwareIdentity(null);
@@ -377,24 +381,35 @@ export default function App() {
     if (!accessibleHost || fleetView !== "dashboard" || view !== "events") return;
     const from = new Date(historyFrom).toISOString();
     const to = new Date(historyTo).toISOString();
-    fetchEventHistory(hostID, { from, to, severity: historySeverity, type: historyType, limit: 50, offset: historyOffset })
-      .then((page) => { setHistoryEvents(page.events); setHistoryTotal(page.total); setHistoryError(null); })
-      .catch((err) => setHistoryError(err instanceof Error ? err.message : String(err)));
+    let cancelled = false;
+    void settleIfCurrent(
+      fetchEventHistory(hostID, { from, to, severity: historySeverity, type: historyType, limit: 50, offset: historyOffset }),
+      () => !cancelled,
+      (page) => { setHistoryEvents(page.events); setHistoryTotal(page.total); setHistoryError(null); },
+      (err) => setHistoryError(err instanceof Error ? err.message : String(err)),
+    );
+    return () => { cancelled = true; };
   }, [hostID, token, accessibleHost, fleetView, view, historyFrom, historyTo, historySeverity, historyType, historyOffset]);
 
   useEffect(() => {
     if (!accessibleHost || fleetView !== "dashboard" || view !== "logs") return;
-    fetchLogHistory(hostID, { from: new Date(logFrom).toISOString(), to: new Date(logTo).toISOString(), text: logText, source: logSource, unit: logUnit, block: logBlock, limit: LOG_PAGE_SIZE, offset: logOffset })
-      .then((page) => { setLogEntries(page.entries); setLogTotal(page.total); setLogError(null); })
-      .catch((err) => setLogError(err instanceof Error ? err.message : String(err)));
+    let cancelled = false;
+    void settleIfCurrent(
+      fetchLogHistory(hostID, { from: new Date(logFrom).toISOString(), to: new Date(logTo).toISOString(), text: logText, source: logSource, unit: logUnit, block: logBlock, limit: LOG_PAGE_SIZE, offset: logOffset }),
+      () => !cancelled,
+      (page) => { setLogEntries(page.entries); setLogTotal(page.total); setLogError(null); },
+      (err) => setLogError(err instanceof Error ? err.message : String(err)),
+    );
+    return () => { cancelled = true; };
   }, [hostID, token, accessibleHost, fleetView, view, logFrom, logTo, logText, logSource, logUnit, logBlock, logOffset]);
 
   useEffect(() => {
     if (!accessibleHost || fleetView !== "dashboard") return;
 
+    let cancelled = false;
     const poll = async () => {
       try {
-        await refreshInventories();
+        await refreshInventories(() => !cancelled);
       } catch {
         // Inventory is optional. Keep the latest readable snapshot while a
         // collector or its dedicated endpoint is temporarily unavailable.
@@ -403,15 +418,16 @@ export default function App() {
 
     poll();
     const id = setInterval(poll, POLL_INTERVAL_MS);
-    return () => clearInterval(id);
+    return () => { cancelled = true; clearInterval(id); };
   }, [hostID, token, accessibleHost, fleetView, refreshInventories]);
 
   useEffect(() => {
     if (!accessibleHost || fleetView !== "dashboard") return;
 
+    let cancelled = false;
     const poll = async () => {
       try {
-        await refreshShareInventories();
+        await refreshShareInventories(() => !cancelled);
       } catch {
         // Same contract as the fast inventories: an optional collector that
         // is momentarily unreachable keeps its last readable snapshot.
@@ -420,7 +436,7 @@ export default function App() {
 
     poll();
     const id = setInterval(poll, SLOW_INVENTORY_POLL_INTERVAL_MS);
-    return () => clearInterval(id);
+    return () => { cancelled = true; clearInterval(id); };
   }, [hostID, token, accessibleHost, fleetView, refreshShareInventories]);
 
   useEffect(() => {

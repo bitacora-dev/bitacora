@@ -24,6 +24,27 @@ serves the files; it never runs them. The routes share a per-client budget
 (`BITACORA_AGENT_KIT_RATE_PER_MINUTE`, default 30, and
 `BITACORA_AGENT_KIT_RATE_BURST`, default 30).
 
+### Building the hub image on arm64
+
+A plain `docker build .` produces a hub image for the builder's target
+platform, including arm64. The pure Go hub is built with CGO disabled, while
+its embedded agent kit remains Linux amd64. The kit's AlmaLinux 8 stage and
+its Go toolchain run as amd64 to preserve the glibc 2.28 baseline.
+
+An arm64 Linux builder needs amd64 emulation available to BuildKit, for
+example QEMU user-mode emulation registered with binfmt; Docker Desktop
+normally supplies it. If the build fails with `exec format error` while
+starting the amd64 `gotoolchain` or `agentkit` stage, register QEMU/binfmt for
+linux/amd64 on the builder host, then retry. `docker buildx inspect --bootstrap`
+lists the platforms the builder can run. The base images are pinned by
+multi-platform index digests, so `--platform=linux/amd64` resolves to the same
+amd64 images an amd64 builder uses.
+
+The standalone kit script also requires an amd64 compiler and matching
+libraries: `build-agent-kit.sh` fails early with an explicit message when the C
+compiler does not target linux/amd64. Use the container stage rather than a
+native arm64 GCC.
+
 ### Requirements
 
 Linux on x86_64 (amd64) with systemd as init and **glibc 2.28 or newer**:

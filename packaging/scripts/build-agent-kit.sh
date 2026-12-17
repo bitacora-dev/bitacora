@@ -50,6 +50,16 @@ for tool in go gcc objdump tar gzip sha256sum; do
   command -v "$tool" >/dev/null 2>&1 || fail "$tool is required"
 done
 
+# CGO must use an amd64 compiler even when this script runs on another host.
+# CC may include flags (as supported by Go), including a Clang --target flag.
+read -r -a compiler <<< "${CC:-gcc}"
+command -v "${compiler[0]}" >/dev/null 2>&1 || fail "C compiler ${compiler[0]} is required"
+target=$("${compiler[@]}" -dumpmachine) || fail "cannot determine C compiler target; use an amd64 compiler and matching libsystemd"
+case "$target" in
+  x86_64*-linux*|amd64*-linux*) ;;
+  *) fail "compiler must target linux/amd64 (got $target); use the Docker agentkit stage or set CC to an amd64 cross compiler with matching libsystemd and glibc 2.28" ;;
+esac
+
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 kit="$work/kit"

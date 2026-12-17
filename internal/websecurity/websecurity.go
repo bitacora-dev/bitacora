@@ -47,6 +47,11 @@ type Config struct {
 	// routes per client address (ADR-0032). Zero means the default.
 	AgentKitRate  rate.Limit
 	AgentKitBurst int
+
+	// now is the clock the budgets are charged and refilled at. Nil means
+	// time.Now; tests in this package freeze it so a slow run cannot pass
+	// for a refill.
+	now func() time.Time
 }
 
 // ConfigFromEnv reads the hub's reverse-proxy and request-rate settings.
@@ -380,6 +385,10 @@ func Middleware(next http.Handler, cfg Config, hasSession func(*http.Request) bo
 	for _, route := range agentkit.Routes() {
 		agentKitRoutes[route] = true
 	}
+	now := cfg.now
+	if now == nil {
+		now = time.Now
+	}
 	var warnUnconfiguredProxy sync.Once
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		forwarded, isForwarded := hasForwardingHeader(r)
@@ -428,7 +437,7 @@ func Middleware(next http.Handler, cfg Config, hasSession func(*http.Request) bo
 			}
 		}
 		if limiter != nil {
-			if ok, retry := limiter.allow(ip, time.Now()); !ok {
+			if ok, retry := limiter.allow(ip, now()); !ok {
 				w.Header().Set("Retry-After", retryAfter(retry))
 				slog.Warn("authentication event", "event", "auth_rate_limit", "ip", ip.String(), "path", r.URL.Path)
 				http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)

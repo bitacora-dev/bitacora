@@ -190,6 +190,10 @@ type Server struct {
 	// constructor because callers build this struct as a literal.
 	enrollLimiterOnce  sync.Once
 	enrollLimiterValue *websecurity.ClientLimiter
+	// enrollBudgetClock is the time the POST /v1/enroll budget is charged
+	// and refilled at. Nil means time.Now; tests freeze it so a slow run
+	// cannot pass for a refill.
+	enrollBudgetClock func() time.Time
 }
 
 // Handler returns the http.Handler serving /v1/summary (device-token

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"golang.org/x/time/rate"
+	"sync"
 	"testing"
 )
 
@@ -56,7 +57,7 @@ func TestMiddlewareOriginAndBearerRules(t *testing.T) {
 }
 
 func TestMiddlewareRateLimitAndSecurityHeaders(t *testing.T) {
-	h := Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }), Config{LoginRate: 1, LoginBurst: 1, PairRate: 1, PairBurst: 1}, nil)
+	h := Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }), Config{LoginRate: 1, LoginBurst: 1, PairRate: 1, PairBurst: 1, now: frozenClock}, nil)
 	request := func() *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodPost, "https://hub/auth/local/login", nil)
 		w := httptest.NewRecorder()
@@ -74,7 +75,7 @@ func TestMiddlewareRateLimitAndSecurityHeaders(t *testing.T) {
 // The ADR-0025 setup steps take a secret without a session, so they share the
 // login budget instead of getting an unthrottled path of their own.
 func TestMiddlewareRateLimitsTheSetupSteps(t *testing.T) {
-	h := Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }), Config{LoginRate: 1, LoginBurst: 1, PairRate: 1, PairBurst: 1}, nil)
+	h := Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }), Config{LoginRate: 1, LoginBurst: 1, PairRate: 1, PairBurst: 1, now: frozenClock}, nil)
 	for _, path := range []string{"/auth/setup/begin", "/auth/setup/complete"} {
 		t.Run(path, func(t *testing.T) {
 			request := func() int {
@@ -101,7 +102,7 @@ func TestMiddlewareRateLimitsTheSetupSteps(t *testing.T) {
 // a per-address budget like the other unauthenticated routes. It is keyed on
 // the client address, and other routes never spend it.
 func TestMiddlewareBudgetsTheAgentKitRoutesPerAddress(t *testing.T) {
-	h := Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }), Config{AgentKitRate: 1.0 / 60, AgentKitBurst: 3}, nil)
+	h := Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }), Config{AgentKitRate: 1.0 / 60, AgentKitBurst: 3, now: frozenClock}, nil)
 	request := func(method, path, remote string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, "https://hub"+path, nil)
 		r.RemoteAddr = remote
@@ -323,5 +324,40 @@ func TestPerIPLimiter_IPv6SharesOneBucketPerSlash64(t *testing.T) {
 	}
 	if ok, _ := l.allow(netip.MustParseAddr("2001:db8:1:2:ffff::9"), now); ok {
 		t.Fatal("addresses in one /64 must share a bucket")
+	}
+}
+
+// frozenClock stops the Middleware's budgets: nothing is refilled, so a test
+// asserting a 429 does not depend on how fast the machine runs it.
+func frozenClock() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) }
+
+// The Middleware's budgets refill on its clock and not before, which is what
+// makes freezing it in the other tests meaningful.
+func TestMiddlewareBudgetRefillsOnItsClock(t *testing.T) {
+	var mu sync.Mutex
+	now := frozenClock()
+	clock := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	h := Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }), Config{LoginRate: 1, LoginBurst: 1, now: clock}, nil)
+	request := func() int {
+		r := httptest.NewRequest(http.MethodPost, "https://hub/auth/local/login", nil)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	if got := request(); got != http.StatusNoContent {
+		t.Fatalf("first login = %d", got)
+	}
+	if got := request(); got != http.StatusTooManyRequests {
+		t.Fatalf("second login = %d, want 429", got)
+	}
+	mu.Lock()
+	now = now.Add(time.Second)
+	mu.Unlock()
+	if got := request(); got != http.StatusNoContent {
+		t.Fatalf("after one refill interval = %d, want it let through: the budget does not read its clock", got)
 	}
 }

@@ -8,11 +8,42 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/bitacora-dev/bitacora/internal/transport"
 	"github.com/bitacora-dev/bitacora/internal/websecurity"
 )
+
+// budgetClock is a settable clock for the POST /v1/enroll budget. The budget
+// refills one attempt every two seconds, so any test that asserts a 429 on
+// the wall clock is really asserting that the machine was fast: a slow or
+// loaded run (-race on a CI runner) legitimately hands the client a token back.
+type budgetClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *budgetClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *budgetClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+// freezeEnrollBudget stops the enrollment budget's clock: no attempt is
+// refilled until the test advances it.
+func freezeEnrollBudget(srv *Server) *budgetClock {
+	clock := &budgetClock{now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	srv.enrollBudgetClock = clock.Now
+	return clock
+}
 
 // enrollFrom posts to /v1/enroll as if the socket peer were remote.
 func enrollFrom(srv http.Handler, remote, body string, headers map[string]string) *httptest.ResponseRecorder {
@@ -41,6 +72,7 @@ func issueCode(t *testing.T, srv *Server) string {
 // stop guessing, and a 160-bit code is not guessable at any rate.
 func TestEnrollBudgetCoversTenServersEnrollingAtOnceFromOneAddress(t *testing.T) {
 	srv, _, _, _ := newEnrollmentServer(t)
+	freezeEnrollBudget(srv)
 	codes := make([]string, 10)
 	for i := range codes {
 		codes[i] = issueCode(t, srv)
@@ -56,6 +88,7 @@ func TestEnrollBudgetCoversTenServersEnrollingAtOnceFromOneAddress(t *testing.T)
 // A refused attempt tells the client when to come back: the agent honours it.
 func TestEnrollRateLimitAnswersWithRetryAfter(t *testing.T) {
 	srv, _, _, _ := newEnrollmentServer(t)
+	freezeEnrollBudget(srv)
 	var last *httptest.ResponseRecorder
 	for range enrollBurst + 1 {
 		last = enrollFrom(srv.Handler(), "203.0.113.7:1", `{"code":"guess"}`, nil)
@@ -73,6 +106,7 @@ func TestEnrollRateLimitAnswersWithRetryAfter(t *testing.T) {
 // not to the socket peer: behind a proxy every client shares the peer.
 func TestEnrollBudgetIsChargedToTheResolvedClientNotThePeer(t *testing.T) {
 	srv, _, _, _ := newEnrollmentServer(t)
+	freezeEnrollBudget(srv)
 	srv.ClientAddr = func(r *http.Request) string { return r.Header.Get("X-Test-Client") }
 	proxy := "10.0.0.5:4242"
 
@@ -94,6 +128,7 @@ func TestEnrollBudgetIsChargedToTheResolvedClientNotThePeer(t *testing.T) {
 // everybody: one stranger could lock the route for all. It is not applied.
 func TestEnrollIsNotThrottledOnAnAddressSharedByEveryone(t *testing.T) {
 	srv, _, _, _ := newEnrollmentServer(t)
+	freezeEnrollBudget(srv)
 	srv.ClientAddr = func(*http.Request) string { return "" }
 
 	for i := range 10 * enrollBurst {
@@ -109,9 +144,12 @@ func TestEnrollIsNotThrottledOnAnAddressSharedByEveryone(t *testing.T) {
 
 // Filling the budget table used to replace it wholesale, which handed every
 // exhausted source a fresh budget. One source flooding with many addresses
-// must not be able to do that to the others.
+// must not be able to do that to the others. The budget clock is frozen, so
+// the victim cannot earn a token back however long the flood takes: a non-429
+// at the end can only mean its entry was dropped.
 func TestEnrollFullBudgetTableDoesNotForgiveOtherSources(t *testing.T) {
 	srv, _, _, _ := newEnrollmentServer(t)
+	freezeEnrollBudget(srv)
 	victim := "203.0.113.7:1"
 	for range enrollBurst + 1 {
 		enrollFrom(srv.Handler(), victim, `{"code":"guess"}`, nil)
@@ -128,10 +166,34 @@ func TestEnrollFullBudgetTableDoesNotForgiveOtherSources(t *testing.T) {
 	}
 }
 
+// The budget refills on the hub's clock: an exhausted source is let back in
+// once enough time has passed, and not before. This is what makes freezing
+// the clock in the other tests meaningful.
+func TestEnrollBudgetRefillsOnTheBudgetClock(t *testing.T) {
+	srv, _, _, _ := newEnrollmentServer(t)
+	clock := freezeEnrollBudget(srv)
+	source := "203.0.113.7:1"
+	for range enrollBurst {
+		enrollFrom(srv.Handler(), source, `{"code":"guess"}`, nil)
+	}
+	if rec := enrollFrom(srv.Handler(), source, `{"code":"guess"}`, nil); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("exhausted source: status = %d, want 429", rec.Code)
+	}
+	clock.Advance(time.Second)
+	if rec := enrollFrom(srv.Handler(), source, `{"code":"guess"}`, nil); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("after half a refill interval: status = %d, want 429", rec.Code)
+	}
+	clock.Advance(time.Second)
+	if rec := enrollFrom(srv.Handler(), source, `{"code":"guess"}`, nil); rec.Code == http.StatusTooManyRequests {
+		t.Fatal("after a full refill interval the source is still refused: the budget does not read its clock")
+	}
+}
+
 // End to end with the real middleware and the hub's own wiring: trusted
 // proxies configured, and the header honoured only from them.
 func TestEnrollBehindATrustedProxyOnlyChargesTheOffender(t *testing.T) {
 	srv, _, _, _ := newEnrollmentServer(t)
+	freezeEnrollBudget(srv)
 	srv.EnrollClientAddr = websecurity.ClientBudgetKey
 	handler := websecurity.Middleware(srv.Handler(), websecurity.Config{
 		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
@@ -161,6 +223,7 @@ func TestEnrollBehindATrustedProxyOnlyChargesTheOffender(t *testing.T) {
 // could mint a fresh budget per request.
 func TestEnrollIgnoresForwardingHeadersFromAnUntrustedPeer(t *testing.T) {
 	srv, _, _, _ := newEnrollmentServer(t)
+	freezeEnrollBudget(srv)
 	srv.EnrollClientAddr = websecurity.ClientBudgetKey
 	handler := websecurity.Middleware(srv.Handler(), websecurity.Config{
 		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
@@ -180,6 +243,7 @@ func TestEnrollIgnoresForwardingHeadersFromAnUntrustedPeer(t *testing.T) {
 // proxy: the hub does not budget it as one client.
 func TestEnrollWithoutTrustedProxiesDoesNotBudgetAPrivatePeer(t *testing.T) {
 	srv, _, _, _ := newEnrollmentServer(t)
+	freezeEnrollBudget(srv)
 	srv.EnrollClientAddr = websecurity.ClientBudgetKey
 	handler := websecurity.Middleware(srv.Handler(), websecurity.Config{}, nil)
 	for i := range 5 * enrollBurst {
@@ -213,6 +277,7 @@ func TestEnrollNotConfiguredIsDistinguishableFromBusy(t *testing.T) {
 // the peer unattributable.
 func TestEnrollBudgetsADirectPrivatePeerByItsOwnAddress(t *testing.T) {
 	srv, _, _, _ := newEnrollmentServer(t)
+	freezeEnrollBudget(srv)
 	srv.EnrollClientAddr = websecurity.ClientBudgetKey
 	handler := websecurity.Middleware(srv.Handler(), websecurity.Config{}, nil)
 
@@ -233,6 +298,7 @@ func TestEnrollBudgetsADirectPrivatePeerByItsOwnAddress(t *testing.T) {
 // means a direct client can escape its own budget by adding a header.
 func TestEnrollDoesNotBudgetAForwardedRequestFromAnUnconfiguredPrivatePeer(t *testing.T) {
 	srv, _, _, _ := newEnrollmentServer(t)
+	freezeEnrollBudget(srv)
 	srv.EnrollClientAddr = websecurity.ClientBudgetKey
 	handler := websecurity.Middleware(srv.Handler(), websecurity.Config{}, nil)
 	for i := range 5 * enrollBurst {
@@ -254,6 +320,7 @@ func TestEnrollBusyAnswersCarryStableCodes(t *testing.T) {
 	}
 
 	srv, _, _, _ = newEnrollmentServer(t)
+	freezeEnrollBudget(srv)
 	var last *httptest.ResponseRecorder
 	for range enrollBurst + 1 {
 		last = enrollFrom(srv.Handler(), "203.0.113.7:1", `{"code":"guess"}`, nil)

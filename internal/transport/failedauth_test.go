@@ -178,13 +178,13 @@ func TestIngestFailedAuthBudgetHoldsUnderParallelRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	var verified atomic.Int32
-	orig := argon2Key
-	argon2Key = func(p, s []byte, tm, m uint32, th uint8, k uint32) []byte {
+	orig := deriveArgon2id
+	deriveArgon2id = func(p, s []byte, tm, m uint32, th uint8, k uint32) []byte {
 		verified.Add(1)
 		time.Sleep(30 * time.Millisecond) // widen the window a racy implementation would lose
 		return orig(p, s, tm, m, th, k)
 	}
-	defer func() { argon2Key = orig }()
+	defer func() { deriveArgon2id = orig }()
 	srv := &Server{Tokens: tokens, Idempotency: NewMemoryIdempotencyStore(), Receiver: &recordingReceiver{},
 		ClientAddr: func(*http.Request) string { return "9.9.9.9" }, FailedAuth: NewFailedAuthLimiter(3, time.Hour)}
 	var wg sync.WaitGroup
@@ -212,12 +212,12 @@ func TestIngestDoesNotRefundWhenCancelledAfterAComparisonCompleted(t *testing.T)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	orig := argon2Key
-	argon2Key = func(p, s []byte, tm, m uint32, th uint8, k uint32) []byte {
+	orig := deriveArgon2id
+	deriveArgon2id = func(p, s []byte, tm, m uint32, th uint8, k uint32) []byte {
 		defer cancel() // the client hangs up once the first comparison ran
 		return orig(p, s, tm, m, th, k)
 	}
-	defer func() { argon2Key = orig }()
+	defer func() { deriveArgon2id = orig }()
 
 	srv := &Server{Tokens: tokens, Idempotency: NewMemoryIdempotencyStore(), Receiver: &recordingReceiver{},
 		ClientAddr: func(*http.Request) string { return "9.9.9.9" }, FailedAuth: NewFailedAuthLimiter(1, time.Hour)}

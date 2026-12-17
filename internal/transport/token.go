@@ -166,8 +166,8 @@ var (
 	enrollmentVerifier = newVerifyGate(MaxConcurrentEnrollmentVerifications, MaxTokenVerificationWait)
 )
 
-// argon2Key is argon2.IDKey, replaceable by tests that observe concurrency.
-var argon2Key = argon2.IDKey
+// deriveArgon2id is argon2.IDKey, replaceable by tests that observe concurrency.
+var deriveArgon2id = argon2.IDKey
 
 // hashCost is what HashToken uses; tests lower it through
 // UseCheapHashingForTests.
@@ -266,12 +266,12 @@ func CountKeyDerivationsForTest(t testing.TB) *atomic.Int64 {
 	}
 	t.Helper()
 	var n atomic.Int64
-	orig := argon2Key
-	argon2Key = func(password, salt []byte, time, memory uint32, threads uint8, keyLen uint32) []byte {
+	orig := deriveArgon2id
+	deriveArgon2id = func(password, salt []byte, time, memory uint32, threads uint8, keyLen uint32) []byte {
 		n.Add(1)
 		return orig(password, salt, time, memory, threads, keyLen)
 	}
-	t.Cleanup(func() { argon2Key = orig })
+	t.Cleanup(func() { deriveArgon2id = orig })
 	return &n
 }
 
@@ -284,7 +284,7 @@ func HashToken(token string) (string, error) {
 	if _, err := rand.Read(salt); err != nil {
 		return "", fmt.Errorf("generating salt: %w", err)
 	}
-	hash := argon2Key([]byte(token), salt, hashCost.time, hashCost.memory, hashCost.threads, argon2KeyLen)
+	hash := deriveArgon2id([]byte(token), salt, hashCost.time, hashCost.memory, hashCost.threads, argon2KeyLen)
 
 	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s",
 		argon2.Version, hashCost.memory, hashCost.time, hashCost.threads,
@@ -350,7 +350,7 @@ func verifyThrough(ctx context.Context, gate *verifyGate, token, encodedHash str
 	}
 	defer gate.release()
 
-	gotHash := argon2Key([]byte(token), salt, params.time, params.memory, params.threads, uint32(len(wantHash)))
+	gotHash := deriveArgon2id([]byte(token), salt, params.time, params.memory, params.threads, uint32(len(wantHash)))
 	if budget, _ := ctx.Value(waitBudgetKey{}).(*waitBudget); budget != nil {
 		budget.mu.Lock()
 		budget.completed++

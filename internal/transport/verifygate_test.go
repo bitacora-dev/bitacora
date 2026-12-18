@@ -18,8 +18,8 @@ func TestTokenVerificationConcurrencyIsBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	var running, peak atomic.Int32
-	orig := argon2Key
-	argon2Key = func(password, salt []byte, time, memory uint32, threads uint8, keyLen uint32) []byte {
+	orig := deriveArgon2id
+	deriveArgon2id = func(password, salt []byte, time, memory uint32, threads uint8, keyLen uint32) []byte {
 		n := running.Add(1)
 		for {
 			p := peak.Load()
@@ -31,7 +31,7 @@ func TestTokenVerificationConcurrencyIsBounded(t *testing.T) {
 		timeSleep(20)
 		return orig(password, salt, time, memory, threads, keyLen)
 	}
-	defer func() { argon2Key = orig }()
+	defer func() { deriveArgon2id = orig }()
 
 	var wg sync.WaitGroup
 	for range 16 {
@@ -122,14 +122,14 @@ func TestVerificationWaitIsOneBudgetPerRequest(t *testing.T) {
 	}
 	orig := agentVerifier
 	agentVerifier = newVerifyGate(1, time.Minute)
-	origKey := argon2Key
+	origKey := deriveArgon2id
 	// Computation is not what is being measured, only the waiting for slots.
 	// It holds the slot just long enough for the competitor to queue behind it.
-	argon2Key = func(_, _ []byte, _, _ uint32, _ uint8, keyLen uint32) []byte {
+	deriveArgon2id = func(_, _ []byte, _, _ uint32, _ uint8, keyLen uint32) []byte {
 		time.Sleep(5 * time.Millisecond)
 		return make([]byte, keyLen)
 	}
-	defer func() { agentVerifier, argon2Key = orig, origKey }()
+	defer func() { agentVerifier, deriveArgon2id = orig, origKey }()
 	// A competitor that keeps the only slot busy in 60ms stints: every single
 	// wait is short and succeeds, so only a budget shared by the whole request
 	// can stop the scan from taking the sum of them.
@@ -195,8 +195,8 @@ func TestEnrollmentVerificationConcurrencyIsBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	var running, peak atomic.Int32
-	orig := argon2Key
-	argon2Key = func(password, salt []byte, time, memory uint32, threads uint8, keyLen uint32) []byte {
+	orig := deriveArgon2id
+	deriveArgon2id = func(password, salt []byte, time, memory uint32, threads uint8, keyLen uint32) []byte {
 		n := running.Add(1)
 		for {
 			p := peak.Load()
@@ -208,7 +208,7 @@ func TestEnrollmentVerificationConcurrencyIsBounded(t *testing.T) {
 		timeSleep(20)
 		return orig(password, salt, time, memory, threads, keyLen)
 	}
-	defer func() { argon2Key = orig }()
+	defer func() { deriveArgon2id = orig }()
 
 	var wg sync.WaitGroup
 	for range 16 {
@@ -241,8 +241,8 @@ func TestTotalVerificationSlotsAreBounded(t *testing.T) {
 // bound on Argon2id memory does not hold.
 func TestHashingANewCredentialForEnrollmentIsBoundedByTheEnrollmentGate(t *testing.T) {
 	var running, peak atomic.Int32
-	orig := argon2Key
-	argon2Key = func(password, salt []byte, time, memory uint32, threads uint8, keyLen uint32) []byte {
+	orig := deriveArgon2id
+	deriveArgon2id = func(password, salt []byte, time, memory uint32, threads uint8, keyLen uint32) []byte {
 		n := running.Add(1)
 		for {
 			p := peak.Load()
@@ -254,7 +254,7 @@ func TestHashingANewCredentialForEnrollmentIsBoundedByTheEnrollmentGate(t *testi
 		timeSleep(20)
 		return orig(password, salt, time, memory, threads, keyLen)
 	}
-	defer func() { argon2Key = orig }()
+	defer func() { deriveArgon2id = orig }()
 
 	var wg sync.WaitGroup
 	for range 16 {

@@ -173,7 +173,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	// bounds the work is the enrollment verification gate, which answers 503
 	// and the agent retries.
 	if key := s.enrollClientKey(r); key != "" {
-		if ok, wait := s.enrollLimiter().Allow(key, time.Now()); !ok {
+		if ok, wait := s.enrollLimiter().Allow(key, s.enrollBudgetNow()); !ok {
 			w.Header().Set("Retry-After", retryAfterSeconds(wait))
 			writeJSONErrorCode(w, http.StatusTooManyRequests, EnrollErrorRateLimited, "too many enrollment attempts")
 			return
@@ -381,6 +381,14 @@ func (s *Server) enrollClientKey(r *http.Request) string {
 		return r.RemoteAddr
 	}
 	return host
+}
+
+// enrollBudgetNow is the clock of the POST /v1/enroll budget.
+func (s *Server) enrollBudgetNow() time.Time {
+	if s.enrollBudgetClock != nil {
+		return s.enrollBudgetClock()
+	}
+	return time.Now()
 }
 
 func (s *Server) enrollLimiter() *websecurity.ClientLimiter {

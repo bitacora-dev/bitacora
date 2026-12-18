@@ -1,28 +1,23 @@
 # Deploying immutable development images with Dokploy
 
-Each merge into `development` publishes `ghcr.io/bitacora-dev/bitacora-hub` with the full Git commit SHA and deploys that exact image to Dokploy. The service specification therefore changes on every deployment; Docker Swarm replaces the task instead of retaining the digest previously resolved for `:latest`.
+Each merge into `development` runs the `Publish development image` workflow (`.github/workflows/publish-development-image.yml`). GitHub does not deploy anything: the workflow verifies the commit, publishes `ghcr.io/bitacora-dev/bitacora-hub` under the full Git commit SHA and under `latest`, and keeps the checksum of the agent kit that image serves. Deploying to Dokploy is configured in Dokploy, not in this repository (the workflow's former Dokploy step never had its secrets and was removed in PR #123).
 
-## One-time setup
+## What the workflow does
 
-1. In Dokploy, create or update the development application with source type **Docker** and configure GHCR as its registry. The application must use `ghcr.io/bitacora-dev/bitacora-hub`.
-2. Create a Dokploy API key with permission to update and deploy that application.
-3. Add these repository Action secrets:
+1. Verifies the commit with the same checks as CI: `go build ./...`, `go vet ./...`, `go test ./... -race -count=1` (with a PostgreSQL 16 service for the storage tests), `scripts/ci/check-no-exec.sh` and `scripts/ci/check-license-boundary.sh`.
+2. Scans the tree for secrets: `gitleaks detect --source . --config .gitleaks.toml --no-git` (gitleaks v8.30.1).
+3. Builds the image with `SOURCE_COMMIT` set to the commit and pushes two tags to GHCR with the workflow's `GITHUB_TOKEN`: the immutable `ghcr.io/bitacora-dev/bitacora-hub:<sha>` and the moving `ghcr.io/bitacora-dev/bitacora-hub:latest`.
+4. Extracts `linux-amd64.tar.gz.sha256` of the agent kit from the published image and uploads it, with the commit, as the `agent-kit-linux-amd64-sha256` artifact of the run (ADR-0032), so the value a hub serves can be compared with one that does not come from a hub.
 
-   | Secret | Value |
-   | --- | --- |
-   | `DOKPLOY_URL` | Dokploy base URL, without a trailing slash |
-   | `DOKPLOY_API_KEY` | API key created in Dokploy |
-   | `DOKPLOY_APPLICATION_ID` | Development application ID from Dokploy |
-   | `DOKPLOY_REGISTRY_USERNAME` | GHCR username with pull access |
-   | `DOKPLOY_REGISTRY_PASSWORD` | GHCR token with pull access |
+If any step fails, nothing after it runs: a commit that does not pass the checks is not published.
 
-4. Make the GHCR package public, or grant the configured GHCR credential pull access. For a multi-node Swarm, confirm the Dokploy deployment shares registry authentication with nodes.
+## Using an immutable tag in Dokploy
 
-The workflow first runs the same build, vet, test, read-only execution, and license-boundary checks as CI. It then publishes both the immutable SHA tag and `latest`, changes Dokploy's Docker image to the SHA tag through `application.saveDockerProvider`, and calls `application.deploy`.
+To run an exact, auditable revision, set the Dokploy application's source type to **Docker** with GHCR as its registry and the image `ghcr.io/bitacora-dev/bitacora-hub:<sha>`. Because the image reference changes with every revision, Docker Swarm replaces the task instead of retaining the digest it previously resolved for `:latest`. Make the GHCR package public, or give Dokploy a GHCR credential with pull access; for a multi-node Swarm, confirm the deployment shares registry authentication with the nodes.
 
 ## Verify a deployment
 
-After merging a change to `development`, wait for the `Publish development image` workflow and its Dokploy deployment to finish. On the deployment server, confirm both the service image and the served frontend asset:
+After the `Publish development image` workflow for a commit has finished and Dokploy has deployed that image, confirm on the deployment server both the service image and the served frontend asset:
 
 ```sh
 docker service ls --format '{{.Name}}\t{{.Image}}' | grep bitacora
@@ -30,7 +25,7 @@ curl -sSk -H 'Host: <development-host>' https://127.0.0.1/ \
   | grep -oE 'index-[A-Za-z0-9_-]+\.js'
 ```
 
-The service image must end in the merge commit SHA, not `:latest`. Compare the asset fingerprint with `internal/webui/dist/index.html` at that same commit. This verifies the deployed binary serves the frontend built into the selected image without using Dokploy's `Stop` action.
+When the application uses an immutable tag, the service image must end in the commit SHA. Compare the asset fingerprint with `internal/webui/dist/index.html` at that same commit. This verifies the deployed binary serves the frontend built into the selected image without using Dokploy's `Stop` action.
 
 ## Roll back
 
@@ -47,4 +42,4 @@ The image starts as root only long enough for its entrypoint to give `/var/lib/b
 
 ## Deliberately out of scope
 
-This repository does not store Dokploy credentials, application IDs, or deployment hostnames. They belong in Dokploy and GitHub Actions secrets. The first real merge after the one-time setup must be verified on the deployment server using the commands above.
+This repository does not store Dokploy credentials, application IDs, or deployment hostnames, and its workflows do not call Dokploy. They belong in Dokploy.

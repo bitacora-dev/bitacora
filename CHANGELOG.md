@@ -14,7 +14,8 @@ it ships a first tagged release.
   (stdin) and `-add-token-file=PATH`, and the installer's `--code-file PATH`
   and `BITACORA_ENROLL_CODE`. `-add-token=<host_id>:<token>` and `--code` keep
   working and print a deprecation warning. The panel's generated install
-  command still uses `--code` (see packaging/README.md for the safe form).
+  command no longer uses `--code`: it sends the code on the pipe, ahead of the
+  installer, and passes `--require-code` (see packaging/README.md).
 - First-run web setup (ADR-0025): on a start without any login source the hub
   prints a single-use, expiring install token to its console/journal, and
   `/auth/setup` redeems it to create the local operator credential (username,

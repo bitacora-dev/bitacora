@@ -36,14 +36,22 @@ example QEMU user-mode emulation registered with binfmt; Docker Desktop
 normally supplies it. If the build fails with `exec format error` while
 starting the amd64 `gotoolchain` or `agentkit` stage, register QEMU/binfmt for
 linux/amd64 on the builder host, then retry. `docker buildx inspect --bootstrap`
-lists the platforms the builder can run. The base images are pinned by
-multi-platform index digests, so `--platform=linux/amd64` resolves to the same
-amd64 images an amd64 builder uses.
+lists the platforms the builder can run. Every base image is pinned by the
+digest of a multi-platform index that lists both linux/amd64 and linux/arm64
+(`docker buildx imagetools inspect <image>@<digest>` shows them), so
+`--platform=linux/amd64` resolves to the same amd64 images an amd64 builder
+uses.
 
 The standalone kit script also requires an amd64 compiler and matching
-libraries: `build-agent-kit.sh` fails early with an explicit message when the C
-compiler does not target linux/amd64. Use the container stage rather than a
-native arm64 GCC.
+libraries. Right after validating its arguments, and before checking for its
+other tools, `build-agent-kit.sh` fails with an explicit message when the C
+compiler does not target linux/amd64, when `CC` is set but blank, or when the
+compiler is missing. It inspects only the `CC` environment variable (default
+`gcc`): to build outside the container, set `CC` to an amd64 cross compiler,
+for example `CC=x86_64-linux-gnu-gcc`, with a matching libsystemd and a sysroot
+no newer than glibc 2.28; the script still rejects an agent that needs a newer
+glibc. The container stage is the supported path; a native arm64 GCC is
+rejected.
 
 ### Requirements
 

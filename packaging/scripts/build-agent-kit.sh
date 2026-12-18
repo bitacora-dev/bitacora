@@ -46,7 +46,24 @@ case "$commit" in
   *) [[ "$commit" =~ ^[0-9a-f]{7,40}$ ]] || fail "commit must be a hex git revision or 'unknown', got '$commit'" ;;
 esac
 
-for tool in go gcc objdump tar gzip sha256sum; do
+# CGO must use an amd64 compiler even when this script runs on another host.
+# It is checked right after the arguments and before the other tools, so a
+# native run on a non-amd64 machine gets this message rather than a later tool
+# or gcc error. CC may include flags (as Go allows), such as a Clang --target
+# flag. Only the CC environment variable is inspected, split on whitespace,
+# with gcc as the fallback. Go also honours a CC stored with "go env -w", falls back to the
+# default compiled into its toolchain, and accepts quoted words in CC; none of
+# that is seen here, so pass a cross compiler through CC itself.
+read -r -a compiler <<< "${CC:-gcc}"
+[ "${#compiler[@]}" -gt 0 ] || fail "CC is set but names no compiler"
+command -v "${compiler[0]}" >/dev/null 2>&1 || fail "C compiler ${compiler[0]} is required"
+target=$("${compiler[@]}" -dumpmachine) || fail "cannot determine C compiler target; use an amd64 compiler and matching libsystemd"
+case "$target" in
+  x86_64*-linux*|amd64*-linux*) ;;
+  *) fail "compiler must target linux/amd64 (got $target); use the Docker agentkit stage or set CC to an amd64 cross compiler with matching libsystemd and glibc 2.28" ;;
+esac
+
+for tool in go objdump tar gzip sha256sum; do
   command -v "$tool" >/dev/null 2>&1 || fail "$tool is required"
 done
 

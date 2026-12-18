@@ -1,3 +1,4 @@
+# check=skip=FromPlatformFlagConstDisallowed
 # bitacora-hub container image (ADR-0002). The web UI is embedded into the
 # binary via go:embed (internal/webui/dist/, already built and committed),
 # so this is a plain Go build — no separate frontend build stage needed.
@@ -9,7 +10,13 @@
 # statically linked and runs on the older glibc base of the agentkit stage.
 # Base images are pinned by digest; the tag is kept for readability and
 # Dependabot rewrites both together.
-FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS gotoolchain
+# This stage and agentkit are pinned to linux/amd64: the kit is amd64-only and
+# its agent is built with cgo by the stage's native gcc, which cannot target
+# amd64 from another architecture. On a non-amd64 builder these two stages run
+# under amd64 emulation (binfmt/QEMU, see packaging/README.md); the hub binary
+# and final stages stay native. The constant platform is intentional, hence
+# the FromPlatformFlagConstDisallowed skip on the first line.
+FROM --platform=linux/amd64 golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS gotoolchain
 
 # ADR-0020/0032: bitacora-agent needs cgo and libsystemd for journald, so it
 # cannot be built in the Alpine stage. It is built on AlmaLinux 8 because the
@@ -19,7 +26,7 @@ FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120
 # 22.04 2.35). libsystemd is loaded at run time, so the systemd version of
 # this stage does not limit the target. build-agent-kit.sh fails if the agent
 # ends up needing a newer glibc than install.sh checks for.
-FROM almalinux:8.10@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342 AS agentkit
+FROM --platform=linux/amd64 almalinux:8.10@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342 AS agentkit
 RUN dnf -y install gcc systemd-devel binutils tar gzip findutils diffutils \
     && dnf clean all
 COPY --from=gotoolchain /usr/local/go /usr/local/go

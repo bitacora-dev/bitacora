@@ -14,6 +14,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
+	"github.com/bitacora-dev/bitacora/internal/schema"
 	"github.com/bitacora-dev/bitacora/internal/transport"
 )
 
@@ -39,6 +40,9 @@ type Store struct {
 	// durable: losing it on restart costs at most one extra write.
 	lastSeenMu     sync.Mutex
 	lastSeenWrites map[int64]time.Time
+	// deviceUseWrites is the same throttle for device_tokens.last_used_at,
+	// kept apart because device and ingest ids are independent sequences.
+	deviceUseWrites map[int64]time.Time
 }
 
 var (
@@ -54,6 +58,7 @@ var migrations = []string{
 		token_hash TEXT NOT NULL,
 		created_at INTEGER NOT NULL
 	)`,
+	`CREATE INDEX IF NOT EXISTS ingest_tokens_host_id ON ingest_tokens (host_id)`,
 	`CREATE TABLE IF NOT EXISTS device_tokens (
 		id         INTEGER PRIMARY KEY AUTOINCREMENT,
 		token_hash TEXT NOT NULL,
@@ -88,6 +93,25 @@ var columnAdditions = []struct{ table, column, definition string }{
 	{"ingest_tokens", "revoked_at", "INTEGER"},
 	{"ingest_tokens", "expires_at", "INTEGER"},
 	{"ingest_tokens", "rotated_from", "INTEGER"},
+	// Device tokens (ADR-0014) gain the same kind of lifecycle: a name to
+	// recognise the device by, a last-use time and a revocation. Existing
+	// rows keep working: no label, never used, not revoked.
+	{"device_tokens", "label", "TEXT NOT NULL DEFAULT ''"},
+	{"device_tokens", "last_used_at", "INTEGER"},
+	{"device_tokens", "revoked_at", "INTEGER"},
+	// Enrollment codes (ADR-0027) gain the non-secret lookup id that lets a
+	// presented code select its row. NULL marks a code issued before the
+	// column existed (the legacy format).
+	{"enrollment_codes", "lookup_id", "TEXT"},
+}
+
+// indexes are created after addMissingColumns, because an index over a column
+// that an older database does not have yet cannot be created before it. The
+// unique index bounds how many rows can share a lookup id to one; legacy rows
+// (NULL) are outside it.
+var indexes = []string{
+	`CREATE UNIQUE INDEX IF NOT EXISTS enrollment_codes_lookup_id
+	 ON enrollment_codes (lookup_id) WHERE lookup_id IS NOT NULL`,
 }
 
 // New opens path, creates parent directories when needed, and applies
@@ -97,7 +121,7 @@ func New(path string) (*Store, error) {
 		return nil, fmt.Errorf("creating token store dir: %w", err)
 	}
 
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		return nil, fmt.Errorf("opening token store: %w", err)
 	}
@@ -122,6 +146,12 @@ func New(path string) (*Store, error) {
 	if err := addMissingColumns(db); err != nil {
 		db.Close()
 		return nil, err
+	}
+	for _, stmt := range indexes {
+		if _, err := db.Exec(stmt); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("indexing token store: %w", err)
+		}
 	}
 	if err := restrictMode(path); err != nil {
 		db.Close()
@@ -230,6 +260,41 @@ func (s *Store) AddToken(hostID, plaintextToken string) error {
 	return err
 }
 
+// AddNewHostToken binds a token to hostID only if the host has never had a
+// credential, revoked ones included. The check and the insert are one
+// statement, so two concurrent callers for the same new host_id cannot both
+// succeed; the loser gets transport.ErrHostAlreadyEnrolled and nothing is
+// written. AddToken and AddLabeledToken are unchanged: they stay the
+// unconditional writers for the local CLI.
+func (s *Store) AddNewHostToken(ctx context.Context, hostID, label, plaintextToken string) error {
+	if err := schema.ValidateHostID(hostID); err != nil {
+		return fmt.Errorf("refusing to bind a token to an invalid host_id: %w", err)
+	}
+	if plaintextToken == "" {
+		return errors.New("refusing to store an empty ingest token")
+	}
+	hash, err := transport.HashToken(plaintextToken)
+	if err != nil {
+		return fmt.Errorf("hashing token: %w", err)
+	}
+	result, err := s.db.ExecContext(ctx, `
+		INSERT INTO ingest_tokens (host_id, token_hash, created_at, label)
+		SELECT ?, ?, ?, ?
+		WHERE NOT EXISTS (SELECT 1 FROM ingest_tokens WHERE host_id = ?)
+	`, hostID, hash, s.clock().UTC().UnixMilli(), label, hostID)
+	if err != nil {
+		return fmt.Errorf("storing token for host %s: %w", hostID, err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("confirming token for host %s: %w", hostID, err)
+	}
+	if affected == 0 {
+		return transport.ErrHostAlreadyEnrolled
+	}
+	return nil
+}
+
 // AddLabeledToken implements transport.TokenAdmin.
 func (s *Store) AddLabeledToken(ctx context.Context, hostID, label, plaintextToken string) (transport.TokenInfo, error) {
 	return s.insertToken(ctx, hostID, label, plaintextToken, 0)
@@ -239,6 +304,9 @@ func (s *Store) AddLabeledToken(ctx context.Context, hostID, label, plaintextTok
 // hashing and the "plaintext is never persisted" guarantee live in one
 // place. rotatedFrom is 0 for a fresh credential.
 func (s *Store) insertToken(ctx context.Context, hostID, label, plaintextToken string, rotatedFrom int64) (transport.TokenInfo, error) {
+	if err := schema.ValidateHostID(hostID); err != nil {
+		return transport.TokenInfo{}, fmt.Errorf("refusing to bind a token to an invalid host_id: %w", err)
+	}
 	if plaintextToken == "" {
 		return transport.TokenInfo{}, errors.New("refusing to store an empty ingest token")
 	}
@@ -282,35 +350,37 @@ func (s *Store) clock() time.Time {
 // AddDeviceToken hashes plaintextToken with Argon2id and persists it for a
 // reading device. Device tokens deliberately have no host_id: unlike ingest
 // credentials, they authorize a browser or PWA to read the hub (ADR-0014).
-func (s *Store) AddDeviceToken(plaintextToken string) error {
+// It is called only when a pairing is claimed, so no row exists for a token
+// that was never handed out.
+func (s *Store) AddDeviceToken(ctx context.Context, label, plaintextToken string) (int64, error) {
 	hash, err := transport.HashToken(plaintextToken)
 	if err != nil {
-		return fmt.Errorf("hashing device token: %w", err)
+		return 0, fmt.Errorf("hashing device token: %w", err)
 	}
 
-	if _, err := s.db.Exec(`
-		INSERT INTO device_tokens (token_hash, created_at)
-		VALUES (?, ?)
-	`, hash, time.Now().UTC().UnixMilli()); err != nil {
-		return fmt.Errorf("storing device token: %w", err)
+	result, err := s.db.ExecContext(ctx, `
+		INSERT INTO device_tokens (token_hash, created_at, label)
+		VALUES (?, ?, ?)
+	`, hash, s.clock().UTC().UnixMilli(), label)
+	if err != nil {
+		return 0, fmt.Errorf("storing device token: %w", err)
 	}
-	return nil
+	id, err := result.LastInsertId()
+	if err != nil {
+		return 0, fmt.Errorf("reading stored device token id: %w", err)
+	}
+	return id, nil
 }
 
-// HasAnyDeviceToken reports whether at least one device token exists.
-func (s *Store) HasAnyDeviceToken(ctx context.Context) (bool, error) {
-	var exists bool
-	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM device_tokens)`).Scan(&exists); err != nil {
-		return false, fmt.Errorf("checking device tokens: %w", err)
-	}
-	return exists, nil
-}
-
-// LookupDeviceToken verifies token against the persisted device-token hashes.
+// LookupDeviceToken verifies token against the active (not revoked)
+// device-token hashes. Revocation is excluded by the query itself and
+// re-checked after a match, with no cache in between, so it takes effect on
+// the very next request.
 func (s *Store) LookupDeviceToken(ctx context.Context, token string) (bool, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT token_hash
+		SELECT id, token_hash
 		FROM device_tokens
+		WHERE revoked_at IS NULL
 		ORDER BY id ASC
 	`)
 	if err != nil {
@@ -323,22 +393,126 @@ func (s *Store) LookupDeviceToken(ctx context.Context, token string) (bool, erro
 			return false, err
 		}
 
-		var hash string
-		if err := rows.Scan(&hash); err != nil {
+		var (
+			id   int64
+			hash string
+		)
+		if err := rows.Scan(&id, &hash); err != nil {
 			return false, fmt.Errorf("scanning device token hash: %w", err)
 		}
-		match, err := transport.VerifyToken(token, hash)
+		match, err := transport.VerifyTokenContext(ctx, token, hash)
 		if err != nil {
+			if transport.AbortsVerification(err) {
+				return false, err
+			}
 			continue
 		}
 		if match {
-			return true, nil
+			// Close the cursor before touching the table: SQLite will not
+			// take the write lock while this read is still open.
+			rows.Close()
+			return s.noteDeviceUse(ctx, id)
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return false, fmt.Errorf("iterating device token hashes: %w", err)
 	}
 	return false, nil
+}
+
+// noteDeviceUse confirms the matched token was not revoked while its hash
+// was being verified, then records the use. The two concerns are kept apart:
+// the revocation check fails closed (any error, including a cancelled
+// caller, denies and is returned so the caller can answer 5xx), while the
+// last_used_at write is best effort and never decides authentication.
+func (s *Store) noteDeviceUse(ctx context.Context, id int64) (bool, error) {
+	var active bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM device_tokens WHERE id = ? AND revoked_at IS NULL)`, id).Scan(&active); err != nil {
+		return false, fmt.Errorf("checking device token %d revocation: %w", id, err)
+	}
+	if active {
+		s.touchDeviceUse(ctx, id)
+	}
+	return active, nil
+}
+
+// touchDeviceUse records last_used_at at most once per lastSeenWriteInterval.
+// A failed write only makes the listing staler.
+func (s *Store) touchDeviceUse(ctx context.Context, id int64) {
+	now := s.clock().UTC()
+
+	s.lastSeenMu.Lock()
+	if s.deviceUseWrites == nil {
+		s.deviceUseWrites = make(map[int64]time.Time)
+	}
+	last, seen := s.deviceUseWrites[id]
+	if seen && now.Sub(last) < lastSeenWriteInterval {
+		s.lastSeenMu.Unlock()
+		return
+	}
+	s.deviceUseWrites[id] = now
+	s.lastSeenMu.Unlock()
+
+	if _, err := s.db.ExecContext(ctx, `
+		UPDATE device_tokens SET last_used_at = ? WHERE id = ? AND revoked_at IS NULL
+	`, now.UnixMilli(), id); err != nil {
+		s.lastSeenMu.Lock()
+		delete(s.deviceUseWrites, id)
+		s.lastSeenMu.Unlock()
+	}
+}
+
+// ListDeviceTokens returns the active device tokens, oldest first.
+func (s *Store) ListDeviceTokens(ctx context.Context) ([]transport.DeviceTokenInfo, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, label, created_at, last_used_at
+		FROM device_tokens
+		WHERE revoked_at IS NULL
+		ORDER BY id ASC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("listing device tokens: %w", err)
+	}
+	defer rows.Close()
+
+	var out []transport.DeviceTokenInfo
+	for rows.Next() {
+		var (
+			info     transport.DeviceTokenInfo
+			created  int64
+			lastUsed sql.NullInt64
+		)
+		if err := rows.Scan(&info.ID, &info.Label, &created, &lastUsed); err != nil {
+			return nil, fmt.Errorf("scanning device token: %w", err)
+		}
+		info.CreatedAt = time.UnixMilli(created).UTC()
+		if lastUsed.Valid {
+			t := time.UnixMilli(lastUsed.Int64).UTC()
+			info.LastUsedAt = &t
+		}
+		out = append(out, info)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating device tokens: %w", err)
+	}
+	return out, nil
+}
+
+// RevokeDeviceToken retires a device token. The row is kept, with its
+// revocation time, rather than deleted. It reports false when no active
+// token has that id, which makes a repeated revocation harmless.
+func (s *Store) RevokeDeviceToken(ctx context.Context, id int64) (bool, error) {
+	result, err := s.db.ExecContext(ctx, `
+		UPDATE device_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL
+	`, s.clock().UTC().UnixMilli(), id)
+	if err != nil {
+		return false, fmt.Errorf("revoking device token %d: %w", id, err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("reading revocation result for device token %d: %w", id, err)
+	}
+	return affected > 0, nil
 }
 
 // Lookup implements transport.TokenStore.
@@ -378,8 +552,11 @@ func (s *Store) Lookup(ctx context.Context, token string) (string, bool, error) 
 			return "", false, fmt.Errorf("scanning token hash: %w", err)
 		}
 
-		match, err := transport.VerifyToken(token, hash)
+		match, err := transport.VerifyAgentTokenContext(ctx, token, hash)
 		if err != nil {
+			if transport.AbortsVerification(err) {
+				return "", false, err
+			}
 			continue
 		}
 		if match {

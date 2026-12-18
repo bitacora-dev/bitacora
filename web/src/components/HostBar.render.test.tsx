@@ -52,6 +52,13 @@ function render(overrides: Partial<Parameters<typeof HostBar>[0]> = {}) {
   );
 }
 
+describe("HostBar re-enroll action", () => {
+  it("offers it only when the caller can handle it", () => {
+    expect(render()).not.toContain(es.replaceServerButton);
+    expect(render({ onReplaceServer: () => {} })).toContain(es.replaceServerButton);
+  });
+});
+
 describe("HostBar", () => {
   it.each(["summary", "events", "logs"] as const)("marks only %s as the current navigation destination", (view) => {
     const markup = render({ view });

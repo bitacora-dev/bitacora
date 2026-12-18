@@ -14,7 +14,10 @@ const vps: Host = { id: "01JNEWHOST000000000000000A", name: "vps-nuevo", created
 
 // Text a permanent-token flow would put on screen. None of it may appear in
 // any state of the panel: the token stays on the new server (ADR-0032).
-const TOKEN_TRACES = ["/etc/bitacora/token", "-token-file", "printf", "Token de ingesta"];
+const TOKEN_TRACES = ["/etc/bitacora/token", "-token-file", "Token de ingesta"];
+
+// The command is rendered as text, so React escapes it (it holds quotes).
+const COMMAND_HTML = COMMAND.replace(/&/g, "&amp;").replace(/'/g, "&#x27;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 function commandStep(report: ReportState, elapsedMs: number): InstallStep {
   return { kind: "command", command: COMMAND, report, timing: flowTiming(report, RECEIVED, RECEIVED + elapsedMs) };
@@ -42,6 +45,23 @@ function render(overrides: Partial<AddServerViewProps> = {}): string {
     </LocaleProvider>,
   );
 }
+
+describe("AddServerView re-enrolling an existing server", () => {
+  it("names the server, hides the name field and warns that its credentials are revoked", () => {
+    const html = render({ replaceName: "garza" });
+    expect(html).toContain(es.replaceServerHeading("garza"));
+    expect(html).toContain(es.replaceServerIntro);
+    expect(html).toContain(es.replaceServerWarning);
+    expect(html).not.toContain('id="server-name"');
+    expect(html).not.toContain(es.addServerHeading);
+  });
+
+  it("keeps the new-server form for a new server", () => {
+    const html = render();
+    expect(html).toContain('id="server-name"');
+    expect(html).not.toContain(es.replaceServerWarning);
+  });
+});
 
 describe("AddServerView before a command exists", () => {
   it("states supported systems, root and the code rules before offering a command", () => {
@@ -79,14 +99,16 @@ describe("AddServerView before a command exists", () => {
 describe("AddServerView with a command", () => {
   it("shows installation first and credentials second, with one copyable command", () => {
     const html = render({ step: commandStep({ kind: "waiting" }, 60_000) });
-    expect(html).toContain(COMMAND);
+    expect(html).toContain(COMMAND_HTML);
     expect(html.match(/<pre/g)).toHaveLength(1);
     expect(html).toContain(es.copyCommand);
     expect(html).toContain(es.installWithVPN);
+    expect(html).toContain(es.installCodeHidden);
+    expect(html).not.toContain("--code ");
     expect(html).toContain(es.installPackageUpdatesOff);
     expect(html).toContain(es.codeExpiresIn(14));
-    expect(html.indexOf(es.installSectionHeading)).toBeLessThan(html.indexOf(COMMAND));
-    expect(html.indexOf(COMMAND)).toBeLessThan(html.indexOf(es.credentialsSectionHeading));
+    expect(html.indexOf(es.installSectionHeading)).toBeLessThan(html.indexOf(COMMAND_HTML));
+    expect(html.indexOf(COMMAND_HTML)).toBeLessThan(html.indexOf(es.credentialsSectionHeading));
     expect(html).toContain(es.reportWaiting);
     expect(html).not.toContain(es.reportChecksHeading);
   });
@@ -147,6 +169,9 @@ describe("AddServerView never shows the permanent token", () => {
     for (const trace of TOKEN_TRACES) {
       expect(html).not.toContain(trace);
     }
+    // The two printf are the command's: one sends the single-use code, the
+    // other the constant text that checks the installer started.
+    expect(html.replace(/printf &#x27;(?:export BITACORA_ENROLL_CODE=|\\ns=)/g, "")).not.toContain("printf");
     // The only secret on screen is the single-use code, inside the command.
     expect(html.split(CODE).length - 1).toBeLessThanOrEqual(1);
   });

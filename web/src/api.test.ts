@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createEnrollment, fetchEventHistory, fetchHosts, fetchInventory, fetchLogHistory, hasInstant } from "./api";
+import { claimPairing, createEnrollment, describeThisDevice, fetchDevices, fetchEventHistory, fetchHosts, fetchInventory, fetchLogHistory, hasInstant, revokeDevice } from "./api";
 
 describe("fetchHosts", () => {
   afterEach(() => {
@@ -86,7 +86,7 @@ describe("hasInstant", () => {
 describe("createEnrollment", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it("asks for a single-use code, never for a host token", async () => {
+  it("asks for a single-use code with the session, never a device token or a host token", async () => {
     vi.stubGlobal("localStorage", { getItem: vi.fn().mockReturnValue("device-token") });
     const body = { code: "abc", label: "vps", expires_at: "2026-12-10T10:15:00Z", enroll_command: "x", agent_kit_available: true };
     const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status: 201 }));
@@ -96,8 +96,21 @@ describe("createEnrollment", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(fetch).toHaveBeenCalledWith("/v1/enrollments", {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: "Bearer device-token" },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name: "vps" }),
+    });
+  });
+
+  it("issues a code for one existing server when given its host_id", async () => {
+    vi.stubGlobal("localStorage", { getItem: vi.fn().mockReturnValue(null) });
+    const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ code: "abc" }), { status: 201 }));
+    vi.stubGlobal("fetch", fetch);
+
+    await createEnrollment("vps", "01JEXISTING");
+    expect(fetch).toHaveBeenCalledWith("/v1/enrollments", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "vps", host_id: "01JEXISTING" }),
     });
   });
 
@@ -106,5 +119,41 @@ describe("createEnrollment", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("forbidden", { status: 403 })));
 
     await expect(createEnrollment()).rejects.toThrow("POST /v1/enrollments -> 403: forbidden");
+  });
+});
+
+describe("device pairing and revocation", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("claims a pairing with the code and a label, using the session only", async () => {
+    const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ token: "t" }), { status: 200 }));
+    vi.stubGlobal("fetch", fetch);
+
+    await expect(claimPairing("abcd1234", "iPhone")).resolves.toEqual({ token: "t" });
+    expect(fetch).toHaveBeenCalledWith("/v1/devices/claim", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: "abcd1234", label: "iPhone" }),
+    });
+  });
+
+  it("lists devices and treats a null body as none", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("null", { status: 200 })));
+    await expect(fetchDevices()).resolves.toEqual([]);
+  });
+
+  it("revokes one device by id and reports the hub's refusal", async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(new Response("{}", { status: 200 })).mockResolvedValueOnce(new Response("nope", { status: 404 }));
+    vi.stubGlobal("fetch", fetch);
+
+    await expect(revokeDevice(7)).resolves.toBeUndefined();
+    expect(fetch).toHaveBeenCalledWith("/v1/devices/7/revoke", { method: "POST" });
+    await expect(revokeDevice(8)).rejects.toThrow("POST /v1/devices/8/revoke -> 404: nope");
+  });
+
+  it("names a browser briefly", () => {
+    expect(describeThisDevice("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1")).toBe("iPhone · Safari");
+    expect(describeThisDevice("Mozilla/5.0 (X11; Linux x86_64; rv:120.0) Gecko/20100101 Firefox/120.0")).toBe("Linux · Firefox");
+    expect(describeThisDevice("")).toBe("");
   });
 });

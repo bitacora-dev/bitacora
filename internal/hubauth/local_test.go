@@ -312,3 +312,34 @@ func totpCode(secret []byte, at time.Time) string {
 	code := (uint32(sum[offset]&0x7f)<<24 | uint32(sum[offset+1])<<16 | uint32(sum[offset+2])<<8 | uint32(sum[offset+3])) % 1_000_000
 	return fmt.Sprintf("%06d", code)
 }
+
+func TestLocalLoginRejectsOversizedBodies(t *testing.T) {
+	store := newLocalStoreForTest(t)
+	if _, _, err := store.Initialize("password"); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	auth, err := NewWithLocal(context.Background(), Config{InsecureCookies: true}, store)
+	if err != nil {
+		t.Fatalf("NewWithLocal: %v", err)
+	}
+	for name, contentType := range map[string]string{
+		"json": "application/json",
+		"form": "application/x-www-form-urlencoded",
+	} {
+		t.Run(name, func(t *testing.T) {
+			var payload string
+			if name == "json" {
+				payload = `{"password":"` + strings.Repeat("a", 1<<20) + `","totp":"000000"}`
+			} else {
+				payload = "password=" + strings.Repeat("a", 1<<20) + "&totp=000000"
+			}
+			req := httptest.NewRequest(http.MethodPost, "/auth/local/login", strings.NewReader(payload))
+			req.Header.Set("Content-Type", contentType)
+			resp := httptest.NewRecorder()
+			auth.Handler().ServeHTTP(resp, req)
+			if resp.Code != http.StatusRequestEntityTooLarge {
+				t.Fatalf("status = %d, want %d: %s", resp.Code, http.StatusRequestEntityTooLarge, resp.Body.String())
+			}
+		})
+	}
+}

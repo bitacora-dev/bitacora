@@ -36,7 +36,11 @@ func (s *Server) handleUnitVisibility(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "host_id and a timer or service unit are required", http.StatusBadRequest)
 		return
 	}
-	if !s.authorizeHostMutation(w, r, host) {
+	if r.Method == http.MethodGet {
+		if !s.authorizeUnitVisibilityRead(w, r, host) {
+			return
+		}
+	} else if !s.authorizeHostMutation(w, r, host) {
 		return
 	}
 	store, ok := s.Inventories.(unitVisibilityStore)
@@ -97,4 +101,32 @@ func (s *Server) systemdUnitKnown(r *http.Request, host, unit string) (bool, err
 		}
 	}
 	return false, nil
+}
+
+// authorizeUnitVisibilityRead guards the read side of the override API. It
+// keeps accepting a device token — reading is what device tokens are for —
+// where PUT and DELETE need a session.
+func (s *Server) authorizeUnitVisibilityRead(w http.ResponseWriter, r *http.Request, host string) bool {
+	if s.Humans != nil {
+		if _, ok := s.Humans.Identity(r); ok {
+			return !s.hostOutOfOperateScope(w, r, host)
+		}
+	}
+	if s.Devices == nil {
+		return true
+	}
+	token, ok := bearerToken(r)
+	if !ok {
+		writeJSONError(w, http.StatusUnauthorized, "missing bearer token")
+		return false
+	}
+	valid, err, handled := s.lookupDeviceToken(w, r, token)
+	if handled {
+		return false
+	}
+	if err != nil || !valid {
+		writeJSONError(w, http.StatusUnauthorized, "invalid device token")
+		return false
+	}
+	return true
 }

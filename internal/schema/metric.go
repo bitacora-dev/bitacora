@@ -37,8 +37,8 @@ type Metric struct {
 // not enforce the cross-metric cardinality budget — see CardinalityTracker
 // for that, since it depends on every other series already seen for a host.
 func (m Metric) Validate() error {
-	if m.HostID == "" {
-		return fmt.Errorf("metric %q: host_id is required", m.Name)
+	if err := ValidateHostID(m.HostID); err != nil {
+		return fmt.Errorf("metric %q: %w", m.Name, err)
 	}
 	if !strings.HasPrefix(m.Name, requiredPrefix) {
 		return fmt.Errorf("metric %q: name must start with %q", m.Name, requiredPrefix)

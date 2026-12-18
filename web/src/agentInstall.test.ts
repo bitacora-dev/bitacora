@@ -11,6 +11,7 @@ import {
   REPORT_WAIT_MS,
   servedOverHTTPS,
   serverLabel,
+  shellQuote,
 } from "./agentInstall";
 
 const CODE = "Zm9vYmFyYmF6cXV4LXF1dXg_MDEyMzQ";
@@ -23,11 +24,70 @@ describe("servedOverHTTPS", () => {
   });
 });
 
+describe("shellQuote", () => {
+  it("leaves a word with nothing special for the shell as it is", () => {
+    expect(shellQuote("https://hub.example:8443/v1/agent/install.sh")).toBe("https://hub.example:8443/v1/agent/install.sh");
+    expect(shellQuote(CODE)).toBe(CODE);
+  });
+
+  it("single-quotes everything else, including quotes, $, backticks and spaces", () => {
+    expect(shellQuote("a b")).toBe("'a b'");
+    expect(shellQuote("$(id)")).toBe("'$(id)'");
+    expect(shellQuote("`id`")).toBe("'`id`'");
+    expect(shellQuote("it's")).toBe("'it'\\''s'");
+    expect(shellQuote("https://[::1]:8443")).toBe("'https://[::1]:8443'");
+  });
+});
+
 describe("installCommand", () => {
-  it("is the one line of ADR-0032, pointing both downloads at this hub", () => {
+  it("never passes the code as an argument of any command", () => {
+    for (const replace of [false, true]) {
+      const command = installCommand("https://hub.example", CODE, replace)!;
+      expect(command).not.toMatch(/--code\b/);
+      // The only place the code appears is the argument of the printf builtin.
+      expect(command.split(CODE)).toHaveLength(2);
+      expect(command).toContain(`printf 'export BITACORA_ENROLL_CODE=%s\\n' ${CODE};`);
+    }
+  });
+
+  it("starts with the printf builtin and names no path or wrapper that would start a process with the code", () => {
+    for (const replace of [false, true]) {
+      const command = installCommand("https://hub.example", CODE, replace)!;
+      expect(command.startsWith("{ printf ")).toBe(true);
+      expect(command).not.toContain("/printf");
+      expect(command).not.toMatch(/\b(command|env|exec|builtin|xargs)\s/);
+      expect(command).not.toContain("\n");
+    }
+  });
+
+  it("is one line that sends the code, then the installer, into the pipe that feeds bash", () => {
     expect(installCommand("https://hub.example:8443", CODE)).toBe(
-      `curl -fsSL https://hub.example:8443/v1/agent/install.sh | sudo bash -s -- --hub https://hub.example:8443 --code ${CODE}`,
+      `{ printf 'export BITACORA_ENROLL_CODE=%s\\n' ${CODE}; curl -fsSL https://hub.example:8443/v1/agent/install.sh; printf '\\ns=$?; [ "\${BITACORA_INSTALL_STARTED-}" = 1 ] || { echo "bitacora: could not download the installer; nothing was installed" >&2; exit 1; }; exit "$s"\\n'; } | sudo bash -s -- --hub https://hub.example:8443 --require-code`,
     );
+  });
+
+  it("adds --replace when the code was issued for an existing server", () => {
+    expect(installCommand("https://hub.example", CODE, true)).toBe(
+      `{ printf 'export BITACORA_ENROLL_CODE=%s\\n' ${CODE}; curl -fsSL https://hub.example/v1/agent/install.sh; printf '\\ns=$?; [ "\${BITACORA_INSTALL_STARTED-}" = 1 ] || { echo "bitacora: could not download the installer; nothing was installed" >&2; exit 1; }; exit "$s"\\n'; } | sudo bash -s -- --hub https://hub.example --require-code --replace`,
+    );
+  });
+
+  it("appends a constant tail that holds neither the code nor the hub", () => {
+    const command = installCommand("https://hub.example:8443", CODE)!;
+    const start = command.indexOf("; printf '\\n") + 2;
+    const tail = command.slice(start, command.indexOf("; } |"));
+    // A second builtin printf with a constant format and no argument at all.
+    expect(tail).toMatch(/^printf '[^'%]*'$/);
+    expect(tail).not.toContain(CODE);
+    expect(tail).not.toContain("hub.example");
+    expect(tail).toContain("could not download the installer; nothing was installed");
+    expect(tail).toContain("BITACORA_INSTALL_STARTED");
+    expect(tail).toContain('exit "$s"');
+    // The text starts on a line of its own, whatever curl delivered last.
+    expect(tail.startsWith("printf '\\n")).toBe(true);
+    // echo is allowed only here, in what the receiving bash runs, never before
+    // the tail, where it could start a process with the code.
+    expect(command.slice(0, start)).not.toMatch(/\becho\b/);
   });
 
   it("is never generated for a hub served over plain HTTP", () => {
@@ -35,10 +95,22 @@ describe("installCommand", () => {
     expect(installCommand("http://127.0.0.1:8080", CODE)).toBeNull();
   });
 
-  it("refuses a code that would need shell quoting instead of pasting it into a root shell", () => {
-    expect(installCommand("https://hub.example", "abc; rm -rf /")).toBeNull();
-    expect(installCommand("https://hub.example", "abc$(id)")).toBeNull();
-    expect(installCommand("https://hub.example", "")).toBeNull();
+  it("refuses any code that is not base64url instead of quoting it into a root shell", () => {
+    for (const bad of ["abc; rm -rf /", "abc$(id)", "a'b", 'a"b', "a`id`b", "a b", "a\nb", "a\\b", ""]) {
+      expect(installCommand("https://hub.example", bad)).toBeNull();
+      expect(installCommand("https://hub.example", bad, true)).toBeNull();
+    }
+  });
+
+  it("quotes a hub URL that is not plain, so it cannot break out of the command", () => {
+    const command = installCommand("https://[::1]:8443", CODE)!;
+    expect(command).toContain("curl -fsSL 'https://[::1]:8443/v1/agent/install.sh'");
+    expect(command).toContain("--hub 'https://[::1]:8443' --require-code");
+    // Credentials and a path are not part of an origin, whatever was given.
+    const origin = installCommand("https://user:p%24w@hub.example/path'x?q=$(id)", CODE)!;
+    expect(origin).not.toContain("user");
+    expect(origin).not.toContain("$(id)");
+    expect(origin).toContain("--hub https://hub.example --require-code");
   });
 
   it("refuses an origin that is not a URL", () => {

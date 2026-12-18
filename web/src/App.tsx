@@ -2,12 +2,13 @@ import { hostIDFromURL, restoreNavigationOnPopState, useNavigation } from "./nav
 import { fleetRefreshIsStale, showFleetOverview } from "./fleetView";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import QRCode from "qrcode";
-import { claimPairing, fetchActionAvailability, fetchEventHistory, fetchFleet, fetchHosts, fetchInventory, fetchLogHistory, fetchSummary, getDeviceToken, hasInstant, setDeviceToken, startPairing, type BitacoraEvent, type FleetHost, type Host, type Inventory, type LogEntry, type SeriesPoint, type Summary } from "./api";
+import { claimPairing, describeThisDevice, fetchActionAvailability, fetchEventHistory, fetchFleet, fetchHosts, fetchInventory, fetchLogHistory, fetchSummary, getDeviceToken, hasInstant, setDeviceToken, startPairing, type BitacoraEvent, type FleetHost, type Host, type Inventory, type LogEntry, type SeriesPoint, type Summary } from "./api";
 import { LOG_PAGE_SIZE, logRefPageOffset, logRefRange, type LogRefTarget } from "./logrefs";
 import TimeSeriesChart from "./components/TimeSeriesChart";
 import EventsList, { FoldedEventsList } from "./components/EventsList";
 import LogsList from "./components/LogsList";
 import AddServerPanel from "./components/AddServerPanel";
+import DevicesPanel from "./components/DevicesPanel";
 import ScheduledJobsPanel from "./components/ScheduledJobsPanel";
 import { RunnersPanel, ServicesPanel } from "./components/SystemdPanels";
 import UnitVisibilityPanel from "./components/UnitVisibilityPanel";
@@ -128,6 +129,8 @@ export default function App() {
   const [pairPanelError, setPairPanelError] = useState<string | null>(null);
   const [pairPanelOpen, setPairPanelOpen] = useState(false);
   const [addServerOpen, setAddServerOpen] = useState(false);
+  // The server the enrollment panel is re-enrolling, or null for a new one.
+  const [replaceHost, setReplaceHost] = useState<Host | null>(null);
   const [hostIDCopyStatus, setHostIDCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
   const [historyEvents, setHistoryEvents] = useState<BitacoraEvent[]>([]);
   const [historyTotal, setHistoryTotal] = useState(0);
@@ -287,6 +290,7 @@ export default function App() {
     setShareUsers(null);
     setHostIDCopyStatus("idle");
     setAddServerOpen(false);
+    setReplaceHost(null);
   };
 
   const resetViewState = () => {
@@ -339,7 +343,7 @@ export default function App() {
     const code = pairCodeFromURL();
     if (!code) return;
 
-    claimPairing(code)
+    claimPairing(code, describeThisDevice(navigator.userAgent))
       .then(({ token: claimed }) => {
         setDeviceToken(claimed);
         setToken(claimed);
@@ -562,14 +566,15 @@ export default function App() {
         system={systemIdentity(hardwareIdentity)}
         hostIDCopyStatus={hostIDCopyStatus}
         onCopyHostID={() => { void copyHostID(); }}
-        onAddServer={() => setAddServerOpen((open) => !open)}
+        onAddServer={() => { setReplaceHost(null); setAddServerOpen((open) => !open || replaceHost !== null); }}
+        onReplaceServer={hostID ? () => { setReplaceHost(selectedHost ?? { id: hostID }); setAddServerOpen(true); } : undefined}
         onAddDevice={() => { void openPairPanel(); }}
         view={view}
         onNavigate={goToView}
         onSelectHost={goToHost}
       />
 
-      {addServerOpen && <AddServerPanel pollIntervalMs={POLL_INTERVAL_MS} onClose={() => setAddServerOpen(false)} onViewHost={(id) => { void fetchHosts().then((next) => { setHosts(next); goToHost(id); }); }} />}
+      {addServerOpen && <AddServerPanel key={replaceHost?.id ?? "new"} replaceHost={replaceHost} pollIntervalMs={POLL_INTERVAL_MS} onClose={() => { setAddServerOpen(false); setReplaceHost(null); }} onViewHost={(id) => { void fetchHosts().then((next) => { setHosts(next); goToHost(id); }); }} />}
 
       {pairPanelOpen && (
         <section className="control-panel pair-panel">
@@ -586,6 +591,7 @@ export default function App() {
               <p>{pairPanel.url}</p>
             </div>
           )}
+          <DevicesPanel />
         </section>
       )}
 

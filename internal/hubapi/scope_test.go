@@ -268,10 +268,7 @@ func TestViewDoesNotAuthorizeAnOperation(t *testing.T) {
 // never acquires the human capability to operate a host.
 func TestDeviceTokensGainNoHumanScope(t *testing.T) {
 	devices := NewDeviceTokenStore()
-	_, token, _, err := devices.Start(context.Background())
-	if err != nil {
-		t.Fatalf("minting a device token: %v", err)
-	}
+	token := pairDevice(t, devices)
 	// An identity that would see nothing if a device token could borrow it.
 	humans := fakeHumanIdentity{}
 	srv := scopedTestServer(humans, assignedScopes{})

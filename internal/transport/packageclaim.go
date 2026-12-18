@@ -21,18 +21,8 @@ func (s *Server) handlePackageClaim(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	token, ok := bearerToken(r)
+	host, ok := s.authenticate(w, r)
 	if !ok {
-		http.Error(w, "missing bearer token", http.StatusUnauthorized)
-		return
-	}
-	host, ok, err := s.Tokens.Lookup(r.Context(), token)
-	if err != nil {
-		http.Error(w, "auth error", http.StatusInternalServerError)
-		return
-	}
-	if !ok {
-		http.Error(w, "invalid token", http.StatusUnauthorized)
 		return
 	}
 	var input struct {

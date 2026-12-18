@@ -142,6 +142,24 @@ Si prefieres un único volumen, apunta `BITACORA_LOCAL_AUTH_PATH` y `BITACORA_LO
 
 Para la recuperación en un contenedor: `docker exec <contenedor> bitacora-hub auth local recover`.
 
+### El hub no corre como root en el contenedor
+
+La imagen ejecuta el proceso del hub como el usuario `bitacora`, con UID y GID fijos **10001:10001**. El contenedor arranca como root solo el instante necesario: su *entrypoint* entrega `/var/lib/bitacora` y `/etc/bitacora` a ese usuario y deja los privilegios de forma irreversible (`su-exec`) antes de lanzar el hub. Los `VOLUME`, el puerto, las flags y las variables de entorno no cambian.
+
+**Actualizar no requiere ningún paso manual.** Los volúmenes creados por imágenes anteriores son de root (directorios `0700`/`0750`, credencial `0600`). En el primer arranque con la imagen nueva se reasigna su propietario a 10001:10001 y la credencial local sigue funcionando; el hub no vuelve a modo instalación. En los arranques siguientes solo se hace una lectura de metadatos (sin escribir) para comprobar que todo pertenece ya a 10001; si queda algo a medias (una migración interrumpida, o ficheros creados por root tras una vuelta atrás) se completa en ese arranque. Nunca se siguen enlaces simbólicos fuera del volumen ni se cruzan sistemas de ficheros.
+
+Casos que conviene conocer:
+
+- **`--user` / `runAsUser` / Docker rootless.** Si el contenedor ya arranca sin privilegios, el *entrypoint* no cambia nada: el volumen debe ser ya del usuario con el que arrancas. Un volumen **nuevo** con nombre hereda el propietario de la imagen (10001) y funciona sin más (`--user 10001:10001`). Un volumen que viene de una versión anterior es de root: el hub se niega a arrancar con un error que indica la ruta, el UID y el comando de corrección, en vez de caer a la instalación inicial. Corrígelo una vez con `chown -R 10001:10001 <ruta-del-volumen>` (en Kubernetes, `fsGroup: 10001` o un *initContainer*).
+- **Bind mounts.** Funcionan igual que los volúmenes con nombre si el contenedor arranca como root: el directorio del host pasa a ser de 10001:10001. Si prefieres otro propietario, arranca con `--user` y prepara tú el directorio.
+- **`/etc/bitacora` en solo lectura.** El *entrypoint* no puede cambiar el propietario; avisa y sigue. Si los ficheros ya son de 10001 (o la credencial está en otra ruta legible), el hub arranca. Si siguen siendo de root, el hub se detiene nombrando el fichero ilegible. Cambia el propietario una vez en el host (`chown -R 10001:10001`) o quita el modo solo lectura (recuerda lo dicho arriba: el hub necesita escribir ahí el estado de bloqueos y de instalación).
+- **Rutas propias** (`BITACORA_LOCAL_AUTH_PATH`, `BITACORA_LOCAL_AUTH_KEY_PATH`) fuera de `/var/lib/bitacora` y `/etc/bitacora`: el *entrypoint* no toca esos directorios; hazlos legibles y escribibles por 10001. Dentro de los dos volúmenes se migran con ellos.
+- **Capacidades (`cap_drop: ALL`).** Si el contenedor arranca como root, necesita las capacidades `CHOWN`, `SETUID` y `SETGID` para migrar y bajar privilegios. Sin ellas el *entrypoint* se detiene con un mensaje que las nombra y **nunca** ejecuta el hub como root. Añádelas (`cap_add: [CHOWN, SETUID, SETGID]`) o arranca con `--user 10001:10001` sobre volúmenes que ya sean de 10001.
+- **Sin directorios ajenos que cuenten.** El hub solo exige poder escribir en lo que usa dentro de `/var/lib/bitacora` (`db`, `metrics`, `logs`, `tokens.db`); otros directorios (por ejemplo `lost+found`) se ignoran.
+- **`docker exec <contenedor> bitacora-hub auth local ...`** sigue ejecutándose como root y deja los ficheros de la credencial a nombre de `bitacora`.
+
+**Volver a la imagen anterior (rollback).** Basta con desplegar la imagen anterior sobre los mismos volúmenes: la imagen antigua corre como root, y root lee los ficheros que ahora son de 10001. El hub no comprueba el propietario de la credencial, solo que el modo sea `0600`, y la migración no cambia modos. Los ficheros que cree entonces root se vuelven a entregar a 10001 la próxima vez que arranque la imagen nueva.
+
 ## Sesiones en memoria
 
 Las sesiones se guardan en memoria (ADR-0003). **Reiniciar o redesplegar el hub cierra la sesión de todo el mundo**; hay que volver a entrar con usuario, contraseña y TOTP. La credencial y el bloqueo, en cambio, sí persisten.

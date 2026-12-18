@@ -438,11 +438,11 @@ export async function fetchUnitVisibility(hostID: string): Promise<Record<string
   return response.json();
 }
 
+// Writes need the signed-in session (the cookie): device tokens are read-only.
 export async function setUnitVisibility(hostID: string, unit: string, visible: boolean | null): Promise<void> {
-  const token = getDeviceToken();
   const response = await fetch(`/v1/unit-visibility?${new URLSearchParams({host_id: hostID, unit})}`, {
     method: visible === null ? "DELETE" : "PUT",
-    headers: {...(token ? {Authorization: `Bearer ${token}`} : {}), ...(visible === null ? {} : {"Content-Type": "application/json"})},
+    headers: visible === null ? undefined : {"Content-Type": "application/json"},
     ...(visible === null ? {} : {body: JSON.stringify({visible})}),
   });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -559,15 +559,16 @@ export async function fetchHosts(): Promise<Host[]> {
 // Mints a single-use enrollment code for a new server. It replaces handing
 // out the permanent ingest token: the installer redeems the code on the new
 // machine, and the token never reaches this browser.
-export async function createEnrollment(name?: string): Promise<CreateEnrollmentResponse> {
-  const token = getDeviceToken();
+// It needs the signed-in session (the cookie): device tokens are read-only.
+//
+// With hostID the code is issued for that existing server: redeeming it
+// replaces the server's credential and revokes the previous ones. Without it
+// the code can only create a server that does not exist yet.
+export async function createEnrollment(name?: string, hostID?: string): Promise<CreateEnrollmentResponse> {
   const res = await fetch("/v1/enrollments", {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-    body: JSON.stringify(name ? { name } : {}),
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...(name ? { name } : {}), ...(hostID ? { host_id: hostID } : {}) }),
   });
   if (!res.ok) {
     const body = await res.text();
@@ -576,6 +577,8 @@ export async function createEnrollment(name?: string): Promise<CreateEnrollmentR
   return res.json();
 }
 
+// Both pairing calls need the signed-in session (the cookie); the hub refuses
+// them otherwise, including for the very first device.
 export async function startPairing(): Promise<PairResponse> {
   const res = await fetch("/v1/devices/pair", { method: "POST" });
   if (!res.ok) {
@@ -585,15 +588,60 @@ export async function startPairing(): Promise<PairResponse> {
   return res.json();
 }
 
-export async function claimPairing(code: string): Promise<{ token: string }> {
+export async function claimPairing(code: string, label = ""): Promise<{ token: string }> {
   const res = await fetch("/v1/devices/claim", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ code }),
+    body: JSON.stringify({ code, label }),
   });
   if (!res.ok) {
     const body = await res.text();
     throw new Error(`POST /v1/devices/claim -> ${res.status}: ${body}`);
   }
   return res.json();
+}
+
+// A paired device as GET /v1/devices reports it. Token material never leaves
+// the hub, so there is nothing here that could be copied or replayed.
+export interface PairedDevice {
+  id: number;
+  label: string;
+  created_at: string;
+  last_used_at?: string;
+}
+
+export async function fetchDevices(): Promise<PairedDevice[]> {
+  const res = await fetch("/v1/devices");
+  if (!res.ok) {
+    const body = await res.text();
+    throw new Error(`GET /v1/devices -> ${res.status}: ${body}`);
+  }
+  const devices: unknown = await res.json();
+  return Array.isArray(devices) ? devices : [];
+}
+
+export async function revokeDevice(id: number): Promise<void> {
+  const res = await fetch(`/v1/devices/${encodeURIComponent(String(id))}/revoke`, { method: "POST" });
+  if (!res.ok) {
+    const body = await res.text();
+    throw new Error(`POST /v1/devices/${id}/revoke -> ${res.status}: ${body}`);
+  }
+}
+
+// A short, human name for the browser claiming a pairing, so the device list
+// is recognisable ("iPhone · Safari"). It is a convenience, never an identity.
+export function describeThisDevice(userAgent: string): string {
+  const system = /iPhone/.test(userAgent) ? "iPhone"
+    : /iPad/.test(userAgent) ? "iPad"
+    : /Android/.test(userAgent) ? "Android"
+    : /Macintosh|Mac OS X/.test(userAgent) ? "Mac"
+    : /Windows/.test(userAgent) ? "Windows"
+    : /Linux/.test(userAgent) ? "Linux"
+    : "";
+  const browser = /Edg\//.test(userAgent) ? "Edge"
+    : /Firefox|FxiOS/.test(userAgent) ? "Firefox"
+    : /Chrome|CriOS/.test(userAgent) ? "Chrome"
+    : /Safari/.test(userAgent) ? "Safari"
+    : "";
+  return [system, browser].filter(Boolean).join(" · ");
 }

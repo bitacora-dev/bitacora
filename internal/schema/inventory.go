@@ -101,8 +101,8 @@ type Inventory struct {
 // share list on a host with no shares configured is a valid, meaningful
 // snapshot, not an error.
 func (inv Inventory) Validate() error {
-	if inv.HostID == "" {
-		return fmt.Errorf("inventory: host_id is required")
+	if err := ValidateHostID(inv.HostID); err != nil {
+		return fmt.Errorf("inventory: %w", err)
 	}
 	if inv.Kind == "" {
 		return fmt.Errorf("inventory %q: kind is required", inv.HostID)

@@ -4,9 +4,16 @@
 # one-line command runs it, leaves a working, unprivileged agent behind.
 #
 # It starts the hub image under Docker, completes the ADR-0025 first-run setup
-# through the HTTP API, pairs a device to mint enrollment codes, and then
-# drives the installer on this machine:
+# through the HTTP API, signs in the way an operator does (local login with
+# password and TOTP; the session cookie is kept in a jar and every
+# state-changing request carries the hub's own Origin), mints enrollment codes
+# with that session, pairs a device to read GET /v1/hosts with its token, and
+# then drives the installer on this machine. Codes reach the installer the way
+# the panel's command sends them (on the pipe, ahead of the installer, with
+# --require-code), and every other supported way is exercised at least once:
+# --code (deprecated), BITACORA_ENROLL_CODE and --code-file.
 #
+#   0. --require-code with no code stops before anything is installed;
 #   1. a kit with one byte flipped, a kit with a modified member under a
 #      correct outer checksum, and kits with a '..' or an absolute member
 #      name are refused before anything is installed;
@@ -105,41 +112,112 @@ assert_eq "served archive matches the served checksum" "$served" "$(curl -fsS "$
 assert_eq "kit COMMIT is the commit under test" \
   "$(curl -fsS "$HUB/v1/agent/linux-amd64.tar.gz" | tar -xzOf - COMMIT)" "$COMMIT"
 
-step "complete first-run setup and pair a device through the API"
+step "complete first-run setup, sign in and pair a device through the API"
 install_token=$(docker logs "$CONTAINER" 2>&1 | grep -A1 'one-time install token' | tail -n 1 | awk '{print $2}')
 [ -n "$install_token" ] || fail "no install token in the hub log"
 password=$(head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')
 begin=$(curl -fsS -H 'Content-Type: application/json' \
   -d "{\"token\":\"$install_token\",\"username\":\"ci\",\"password\":\"$password\"}" "$HUB/auth/setup/begin")
 enrollment_id=$(json 'd["enrollment_id"]' <<<"$begin")
-totp=$(json 'd["totp_secret"]' <<<"$begin" | python3 -c '
+totp_secret=$(json 'd["totp_secret"]' <<<"$begin")
+totp() { # the current TOTP code for $totp_secret (RFC 6238, SHA-1, 30 s, 6 digits)
+  python3 -c '
 import base64, hashlib, hmac, struct, sys, time
-secret = sys.stdin.read().strip()
+secret = sys.argv[1]
 key = base64.b32decode(secret + "=" * (-len(secret) % 8), casefold=True)
 digest = hmac.new(key, struct.pack(">Q", int(time.time()) // 30), hashlib.sha1).digest()
 offset = digest[-1] & 15
-print("%06d" % ((struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF) % 1000000))')
+print("%06d" % ((struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF) % 1000000))' "$totp_secret"
+}
 curl -fsS -o /dev/null -H 'Content-Type: application/json' \
-  -d "{\"token\":\"$install_token\",\"enrollment_id\":\"$enrollment_id\",\"totp\":\"$totp\"}" "$HUB/auth/setup/complete" ||
+  -d "{\"token\":\"$install_token\",\"enrollment_id\":\"$enrollment_id\",\"totp\":\"$(totp)\"}" "$HUB/auth/setup/complete" ||
   fail "setup could not be completed"
-pair_code=$(curl -fsS -X POST "$HUB/v1/devices/pair" | json 'd["code"]')
-device_token=$(curl -fsS -H 'Content-Type: application/json' -d "{\"code\":\"$pair_code\"}" "$HUB/v1/devices/claim" | json 'd["token"]')
-[ -n "$device_token" ] || fail "no device token"
-pass "hub configured and a device paired"
+pass "first-run setup completed"
 
+# Since the hardening of ADR-0014/0027, minting pairing and enrollment codes
+# takes a signed-in person: neither an anonymous caller nor a device token
+# can do it.
+assert_eq "anonymous POST /v1/devices/pair is refused" \
+  "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$HUB/v1/devices/pair")" 401
+
+# Sign in as an operator does: local login with password and TOTP. The session
+# is a cookie, kept in a jar for every request below.
+JAR=$work/session.jar
+curl -fsS -o /dev/null -c "$JAR" -H 'Content-Type: application/json' \
+  -d "{\"username\":\"ci\",\"password\":\"$password\",\"totp\":\"$(totp)\"}" "$HUB/auth/local/login" ||
+  fail "local login with password and TOTP failed"
+assert_eq "GET /v1/auth/session reports the signed-in session" \
+  "$(curl -fsS -b "$JAR" "$HUB/v1/auth/session" | json 'd["authenticated"]')" True
+
+# session_post is a state-changing request with the session. A browser sends
+# the page's Origin; the hub refuses a cookie-authenticated write without one.
+session_post() { # curl arguments...
+  curl -fsS -b "$JAR" -H "Origin: $HUB" -H 'Content-Type: application/json' "$@"
+}
+assert_eq "a session POST without Origin is refused" \
+  "$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -X POST "$HUB/v1/devices/pair")" 403
+
+pair_code=$(session_post -X POST "$HUB/v1/devices/pair" | json 'd["code"]')
+device_token=$(session_post -d "{\"code\":\"$pair_code\"}" "$HUB/v1/devices/claim" | json 'd["token"]')
+[ -n "$device_token" ] || fail "no device token"
+pass "hub configured, operator signed in and a device paired"
+status=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $device_token" -H 'Content-Type: application/json' \
+  -d '{"name":"ci-install-check"}' "$HUB/v1/enrollments")
+case $status in
+  401 | 403) pass "a device token cannot mint an enrollment code ($status)" ;;
+  *) fail "POST /v1/enrollments with a device token answered $status, want 401 or 403" ;;
+esac
+
+# new_code mints a one-time enrollment code with the operator's session, as the
+# panel's "Add server" does, and checks it is in the format the hub issues
+# (transport.NewEnrollmentCode): a 16-character lookup id and a 32-character
+# secret, both lowercase base32, joined by '-'.
 new_code() {
-  local response
-  response=$(curl -fsS -H "Authorization: Bearer $device_token" -H 'Content-Type: application/json' \
-    -d '{"name":"ci-install-check"}' "$HUB/v1/enrollments") || fail "POST /v1/enrollments failed"
+  local response code
+  response=$(session_post -d '{"name":"ci-install-check"}' "$HUB/v1/enrollments") || fail "POST /v1/enrollments failed"
   [ "$(json 'd["agent_kit_available"]' <<<"$response")" = True ] ||
     fail "POST /v1/enrollments reports agent_kit_available=false on a hub that serves the kit"
-  json 'd["code"]' <<<"$response"
+  code=$(json 'd["code"]' <<<"$response")
+  [[ "$code" =~ ^[a-z2-7]{16}-[a-z2-7]{32}$ ]] || fail "POST /v1/enrollments returned a code that is not <16 base32>-<32 base32>"
+  printf '%s\n' "$code"
 }
 
-# The panel's one-line command, with the loopback test override: the hub here
-# speaks plain HTTP on 127.0.0.1.
+# run_installer runs the installer with no code at all, as an update does.
+# The hub here speaks plain HTTP on 127.0.0.1, hence the loopback test
+# override on every run.
 run_installer() { # extra installer arguments...
   curl -fsSL "$HUB/v1/agent/install.sh" | bash -s -- --hub "$HUB" "$TEST_HTTP" "$@"
+}
+
+# run_panel_command runs the command the panel renders (web/src/agentInstall.ts,
+# installCommand), minus sudo: this script already runs as root. The code
+# travels on the pipe as the first line of the script bash reads, never in an
+# argument; --require-code makes a lost code an error; the trailing printf is
+# the panel's check that the installer was downloaded at all.
+run_panel_command() { # code extra installer arguments...
+  local code=$1
+  shift
+  # shellcheck disable=SC2016 # the text is for the bash that reads the pipe
+  { printf 'export BITACORA_ENROLL_CODE=%s\n' "$code"; curl -fsSL "$HUB/v1/agent/install.sh"; printf '\ns=$?; [ "${BITACORA_INSTALL_STARTED-}" = 1 ] || { echo "bitacora: could not download the installer; nothing was installed" >&2; exit 1; }; exit "$s"\n'; } |
+    bash -s -- --hub "$HUB" "$TEST_HTTP" --require-code "$@"
+}
+
+# The other documented ways of passing the code (install.sh --help).
+run_installer_with_env() { # code extra installer arguments...
+  local code=$1
+  shift
+  curl -fsSL "$HUB/v1/agent/install.sh" | BITACORA_ENROLL_CODE=$code bash -s -- --hub "$HUB" "$TEST_HTTP" "$@"
+}
+run_installer_with_code_file() { # code extra installer arguments...
+  local code=$1 file
+  shift
+  file=$(mktemp "$work/code.XXXXXX")
+  chmod 600 "$file"
+  printf '%s\n' "$code" >"$file"
+  run_installer --code-file "$file" "$@"
+  local status=$?
+  rm -f "$file"
+  return "$status"
 }
 
 # assert_no_secrets fails if the log holds any of the given codes or the
@@ -172,6 +250,15 @@ restore_kit() {
   docker exec "$CONTAINER" cp /tmp/original.tar.gz.sha256 "$KIT_DIR/linux-amd64.tar.gz.sha256"
 }
 
+step "the panel's --require-code stops before anything is installed when no code arrives"
+if run_installer --require-code >"$work/nocode.log" 2>&1; then
+  cat "$work/nocode.log"
+  fail "the installer ran with --require-code and no code"
+fi
+grep -q 'no enrollment code arrived' "$work/nocode.log" || { cat "$work/nocode.log"; fail "the refusal is not the missing code"; }
+pass "--require-code without a code refused"
+assert_nothing_installed "after --require-code without a code"
+
 step "a kit with one byte flipped is refused before anything is installed"
 curl -fsS -o "$work/kit.tar.gz" "$HUB/v1/agent/linux-amd64.tar.gz"
 python3 - "$work/kit.tar.gz" "$work/flipped.tar.gz" <<'PY'
@@ -182,7 +269,7 @@ open(sys.argv[2], "wb").write(data)
 PY
 docker cp "$work/flipped.tar.gz" "$CONTAINER:$KIT_DIR/linux-amd64.tar.gz"
 code=$(new_code)
-if run_installer --code "$code" >"$work/flipped.log" 2>&1; then
+if run_panel_command "$code" >"$work/flipped.log" 2>&1; then
   cat "$work/flipped.log"
   fail "the installer accepted an archive with a flipped byte"
 fi
@@ -198,7 +285,7 @@ printf 'x' >>"$work/member/bin/bitacora-run"
 (cd "$work" && sha256sum member.tar.gz | sed 's/member.tar.gz/linux-amd64.tar.gz/' >member.tar.gz.sha256)
 docker cp "$work/member.tar.gz" "$CONTAINER:$KIT_DIR/linux-amd64.tar.gz"
 docker cp "$work/member.tar.gz.sha256" "$CONTAINER:$KIT_DIR/linux-amd64.tar.gz.sha256"
-if run_installer --code "$code" >"$work/member.log" 2>&1; then
+if run_panel_command "$code" >"$work/member.log" 2>&1; then
   cat "$work/member.log"
   fail "the installer accepted a kit whose member does not match SHA256SUMS"
 fi
@@ -219,7 +306,7 @@ PYTAR
   (cd "$work" && sha256sum unsafe.tar.gz | sed 's/unsafe.tar.gz/linux-amd64.tar.gz/' >unsafe.tar.gz.sha256)
   docker cp "$work/unsafe.tar.gz" "$CONTAINER:$KIT_DIR/linux-amd64.tar.gz"
   docker cp "$work/unsafe.tar.gz.sha256" "$CONTAINER:$KIT_DIR/linux-amd64.tar.gz.sha256"
-  if run_installer --code "$code" >"$work/unsafe.log" 2>&1; then
+  if run_panel_command "$code" >"$work/unsafe.log" 2>&1; then
     fail "installer accepted unsafe member $unsafe"
   fi
   grep -q 'unsafe archive member' "$work/unsafe.log" || fail "installer did not reject $unsafe in its member check"
@@ -231,6 +318,7 @@ step "a fresh run with a rejected code fails at enrollment"
 # The units, binaries and agent.env are installed before the code is
 # redeemed, so this leaves them behind with nothing enabled: the retry below
 # must still end as a complete fresh install.
+# --code, deprecated but still supported: it also has to say so.
 if run_installer --code invalidcode1234567890 >"$work/fresh-rejected.log" 2>&1; then
   cat "$work/fresh-rejected.log"
   fail "the installer accepted an invalid enrollment code"
@@ -242,11 +330,14 @@ if [ -e /var/lib/bitacora/host_id ] || [ -e /etc/bitacora/token ]; then
   fail "a rejected code left a host_id or a token"
 fi
 pass "a rejected code left no host_id and no token"
+grep -q -- '--code is deprecated' "$work/fresh-rejected.log" ||
+  { cat "$work/fresh-rejected.log"; fail "--code ran without its deprecation warning"; }
+pass "--code warns that it is deprecated"
 assert_no_secrets "$work/fresh-rejected.log" invalidcode1234567890
 
 step "fresh install with a one-time code, retried over the rejected run"
 code=$(new_code)
-run_installer --code "$code" 2>&1 | tee "$work/fresh.log"
+run_panel_command "$code" 2>&1 | tee "$work/fresh.log"
 pass "installer exited 0"
 
 assert_eq "bitacora-agent.service is enabled" "$(systemctl is-enabled bitacora-agent.service 2>&1 || true)" enabled
@@ -327,7 +418,7 @@ pass "the update backed up what it replaced and wrote $latest/restore.sh"
 
 step "a fresh code without --replace changes nothing"
 code=$(new_code)
-if run_installer --code "$code" >"$work/noreplace.log" 2>&1; then
+if run_panel_command "$code" >"$work/noreplace.log" 2>&1; then
   cat "$work/noreplace.log"
   fail "the installer accepted a code on an installed machine without --replace"
 fi
@@ -365,7 +456,8 @@ mkdir -p /var/lib/bitacora/spool/outbound
 # The buffer processes only .wal and .wal.zst files; this marker is ignored
 # by the running agent while still proving that the directory is restored.
 printf 'old-queue' >/var/lib/bitacora/spool/outbound/install-check
-if run_installer --replace --code invalidcode1234567890 >"$work/rejected.log" 2>&1; then
+# The code from the environment (BITACORA_ENROLL_CODE).
+if run_installer_with_env invalidcode1234567890 --replace >"$work/rejected.log" 2>&1; then
   fail "invalid replacement succeeded"
 fi
 grep -q 'previous enrollment is still in place' "$work/rejected.log" || fail "rollback was not reported"
@@ -381,7 +473,7 @@ rm /var/lib/bitacora/spool/outbound/install-check
 
 step "valid replacement and restore"
 code=$(new_code)
-run_installer --replace --code "$code" >"$work/replace.log" 2>&1
+run_panel_command "$code" --replace >"$work/replace.log" 2>&1
 assert_no_secrets "$work/replace.log" "$code"
 new_id=$(tr -d '[:space:]' </var/lib/bitacora/host_id)
 [ "$new_id" != "$host_id" ] || fail "replacement kept the old host ID"
@@ -405,7 +497,8 @@ assert_eq "smart timer before the fresh run" "$(systemctl is-enabled bitacora-sm
 systemctl disable bitacora-agent.service
 rm /var/lib/bitacora/host_id /etc/bitacora/token
 code=$(new_code)
-run_installer --code "$code" >"$work/leftovers.log" 2>&1
+# The code from a file (--code-file).
+run_installer_with_code_file "$code" >"$work/leftovers.log" 2>&1
 assert_no_secrets "$work/leftovers.log" "$code"
 assert_eq "agent enabled after the fresh run over leftovers" "$(systemctl is-enabled bitacora-agent.service 2>&1 || true)" enabled
 assert_eq "agent active after the fresh run over leftovers" "$(systemctl is-active bitacora-agent.service)" active
@@ -419,7 +512,7 @@ docker exec "$CONTAINER" rm -f "$KIT_DIR/install.sh" "$KIT_DIR/linux-amd64.tar.g
 for route in install.sh linux-amd64.tar.gz linux-amd64.tar.gz.sha256; do
   assert_eq "GET /v1/agent/$route without the kit" "$(curl -s -o /dev/null -w '%{http_code}' "$HUB/v1/agent/$route")" 404
 done
-response=$(curl -fsS -H "Authorization: Bearer $device_token" -H 'Content-Type: application/json' -d '{}' "$HUB/v1/enrollments")
+response=$(session_post -d '{}' "$HUB/v1/enrollments")
 assert_eq "POST /v1/enrollments agent_kit_available without the kit" "$(json 'd["agent_kit_available"]' <<<"$response")" False
 
 echo

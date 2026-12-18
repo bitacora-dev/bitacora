@@ -3475,3 +3475,15 @@ body {
 .systemd-panel summary { cursor: pointer; min-height: 44px; padding: 0.75rem 0; font-weight: 650; }
 .systemd-panel .link-button { min-width: 44px; min-height: 44px; }
 .systemd-panel p { color: var(--muted); font-size: 0.78rem; }
+
+/* Paired devices (ADR-0014): a dense, tap-friendly list under the pairing QR. */
+.devices-panel { display: grid; gap: 0.5rem; margin-top: 1rem; border-top: 1px solid var(--line-soft); padding-top: 0.75rem; }
+.devices-panel h3 { margin: 0; font-size: 0.85rem; color: var(--label); }
+.device-list { list-style: none; margin: 0; padding: 0; }
+.device-list li { display: flex; flex-wrap: wrap; gap: 0.3rem 0.75rem; align-items: center; justify-content: space-between; padding: 0.35rem 0; border-top: 1px solid var(--line-soft); }
+.device-main { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.device-main strong { color: var(--text); font-size: 0.85rem; }
+.device-main span { color: var(--muted); font-size: 0.75rem; }
+.device-actions { display: flex; gap: 0.75rem; }
+.device-list .link-button { min-height: 44px; min-width: 44px; padding: 0 0.25rem; }
+.device-list .device-danger { color: var(--red); }

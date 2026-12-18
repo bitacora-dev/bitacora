@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"os/user"
@@ -15,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/bitacora-dev/bitacora/internal/schema"
 )
@@ -51,8 +53,105 @@ var lookupTokenGroup = func() (gid int, ok bool, err error) {
 	return gid, true, nil
 }
 
-// enrollTimeout bounds the one request enrollment makes. It is generous
-// because the hub verifies the code with Argon2id, once per live code.
+// errHostAlreadyEnrolled is the stable code POST /v1/enroll puts in a 409
+// when a general code is presented for a host_id the hub already has. It is
+// the wire contract, declared here for the same reason enrollResponse is.
+const errHostAlreadyEnrolled = "host_already_enrolled"
+
+// Exit statuses of `bitacora-agent enroll`, which install.sh reads to decide
+// what it may tell the operator. 1 (the default) means nothing was sent to
+// the hub. The others split what happened once a request left:
+//
+//   - enrollExitRefused: the hub answered and said no (4xx, or a 503 that says
+//     enrollment is not configured), so it changed nothing and the previous
+//     enrollment is intact. The code may be spent (a rejected or conflicting
+//     one) or not; the operator needs a new one.
+//   - enrollExitUnknown: the outcome is unknown. The hub may have committed
+//     the enrollment (and revoked the previous credential) while the answer or
+//     the local write was lost: a timeout, a network error, a 5xx, an
+//     unreadable answer, or a failure writing the files afterwards.
+//   - enrollExitBusy: the hub itself stayed too busy for the whole retry
+//     budget: every answer was a 429 or 503 carrying one of the hub's busy
+//     codes. Those are given before the hub consumes anything, so nothing was
+//     enrolled and the code is still valid until it expires: running the same
+//     command again in a few seconds is the right move. A 429 or 503 without
+//     such a code (a proxy's, say) is enrollExitUnknown.
+const (
+	enrollExitRefused = 3
+	enrollExitUnknown = 4
+	enrollExitBusy    = 5
+)
+
+// Retry policy for a busy hub. The hub answers 429 (per-client budget) and 503
+// (every Argon2id slot taken) before it reads the code's state, and marks them
+// with a stable code, so retrying the same request is safe; nothing else is
+// retried, because any other answer, including a 429 or 503 without the hub's
+// code, may follow a commit whose reply was lost.
+const (
+	// enrollRetryBudget bounds the total time spent waiting between attempts.
+	enrollRetryBudget = 60 * time.Second
+	// enrollMaxRetryAfter caps one wait, whatever the hub or a proxy asks for.
+	enrollMaxRetryAfter = 20 * time.Second
+	// enrollMinWait is the shortest wait, and the first backoff step.
+	enrollMinWait = time.Second
+)
+
+// enrollSleep and enrollJitter are variables so tests run without waiting.
+var (
+	enrollSleep = func(ctx context.Context, d time.Duration) error {
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	// enrollJitter spreads servers that were told to come back at the same
+	// second (ten installs started together) over a quarter more time.
+	enrollJitter = func(d time.Duration) time.Duration {
+		return time.Duration(rand.Int64N(int64(d/4) + 1))
+	}
+)
+
+// errEnrollNotConfigured is the stable code of the hub's 503 for "this hub has
+// no enrollment store". It is the wire contract, declared here like
+// errHostAlreadyEnrolled.
+const errEnrollNotConfigured = "enrollment_not_configured"
+
+// The stable codes of the hub's own busy answers (hubapi.EnrollErrorRateLimited
+// and EnrollErrorVerifierBusy). Only a 429 or 503 carrying one of them is known
+// to have been given before the hub consumed the code; a bare 429 or 503 may
+// come from a proxy or CDN after the hub committed, so it is an unknown outcome.
+const (
+	errEnrollRateLimited  = "enroll_rate_limited"
+	errEnrollVerifierBusy = "enroll_verifier_busy"
+)
+
+// enrollExitError carries one of the statuses above through runEnroll.
+type enrollExitError struct {
+	code int
+	err  error
+}
+
+func (e *enrollExitError) Error() string { return e.err.Error() }
+func (e *enrollExitError) Unwrap() error { return e.err }
+
+func withExit(code int, err error) error { return &enrollExitError{code: code, err: err} }
+
+// enrollExitCode is the process status for an error from runEnroll.
+func enrollExitCode(err error) int {
+	var exit *enrollExitError
+	if errors.As(err, &exit) {
+		return exit.code
+	}
+	return 1
+}
+
+// enrollTimeout bounds each request enrollment makes. It is generous because
+// the hub verifies the code with Argon2id (one verification at most) and may have to wait for a free slot. A request that
+// times out is never retried: the hub may have committed it.
 const enrollTimeout = 30 * time.Second
 
 // enrollUsage is printed when the command is invoked wrongly.
@@ -113,19 +212,19 @@ func runEnroll(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		return fmt.Errorf("encoding enrollment request: %w", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), enrollTimeout)
-	defer cancel()
-	enrolled, err := requestEnrollment(ctx, cfg.hubURL, body)
+	enrolled, err := requestEnrollmentWithRetry(context.Background(), cfg.hubURL, body, stderr)
 	if err != nil {
 		return err
 	}
 
+	// From here the hub has committed the enrollment, so a failure leaves the
+	// outcome unknown to the caller, not refused.
 	if err := writeHostID(cfg.hostIDPath, enrolled.HostID, cfg.force); err != nil {
-		return err
+		return withExit(enrollExitUnknown, err)
 	}
 	groupProblem, err := writeTokenFile(cfg.tokenFile, enrolled.Token, cfg.force)
 	if err != nil {
-		return err
+		return withExit(enrollExitUnknown, err)
 	}
 	groupReadable := groupProblem == nil
 
@@ -183,7 +282,7 @@ func parseEnrollConfig(args []string, stdin io.Reader, stderr io.Writer) (enroll
 }
 
 func readEnrollCode(stdin io.Reader) (string, error) {
-	// Bounded: this reads a ~27-character code, and an unbounded read on a
+	// Bounded: this reads a code of under 128 characters (49 today), and an unbounded read on a
 	// pipe nobody closes would hang the installer.
 	data, err := io.ReadAll(io.LimitReader(stdin, 4096))
 	if err != nil {
@@ -203,17 +302,88 @@ func existingHostID(path string) string {
 	return strings.TrimSpace(string(data))
 }
 
-func requestEnrollment(ctx context.Context, hubURL string, body []byte) (enrollResponse, error) {
+// requestEnrollmentWithRetry makes the enrollment request, repeating it while
+// the hub says it is busy (429, or 503 with no word that enrollment is not
+// configured). Progress goes to progress and never mentions the code.
+func requestEnrollmentWithRetry(ctx context.Context, hubURL string, body []byte, progress io.Writer) (enrollResponse, error) {
+	var waited time.Duration
+	for attempt := 1; ; attempt++ {
+		enrolled, retryAfter, err := requestEnrollment(ctx, hubURL, body)
+		if err == nil || retryAfter < 0 {
+			return enrolled, err
+		}
+		wait := enrollWait(attempt, retryAfter)
+		wait += enrollJitter(wait)
+		if waited+wait > enrollRetryBudget {
+			return enrollResponse{}, withExit(enrollExitBusy, fmt.Errorf("the hub is busy and did not accept the request after %d attempts over %s: nothing was enrolled and the code has not been used; run the same command again in a few seconds",
+				attempt, waited.Round(time.Second)))
+		}
+		fmt.Fprintf(progress, "the hub is busy; retrying in %s (attempt %d)\n", wait.Round(100*time.Millisecond), attempt+1)
+		if err := enrollSleep(ctx, wait); err != nil {
+			return enrollResponse{}, withExit(enrollExitBusy, fmt.Errorf("interrupted while waiting for a busy hub: %w", err))
+		}
+		waited += wait
+	}
+}
+
+// enrollWait is how long to wait after the attempt-th busy answer: what the
+// hub asked for, or 1 s, 2 s, 4 s... when it did not say, never more than
+// enrollMaxRetryAfter.
+func enrollWait(attempt int, retryAfter time.Duration) time.Duration {
+	if retryAfter > 0 {
+		return min(max(retryAfter, enrollMinWait), enrollMaxRetryAfter)
+	}
+	return min(enrollMinWait<<min(attempt-1, 10), enrollMaxRetryAfter)
+}
+
+// busyError marks a refusal the hub gave before touching anything, and how
+// long it asked the client to wait (0: it did not say).
+type busyError struct{ err error }
+
+func (e *busyError) Error() string { return e.err.Error() }
+func (e *busyError) Unwrap() error { return e.err }
+
+// sanitizeDetail makes a response excerpt safe to print: control characters
+// (terminal escapes among them) become spaces, runs of whitespace collapse, and
+// the result is bounded.
+func sanitizeDetail(detail string) string {
+	const maxRunes = 200
+	out := strings.Join(strings.FieldsFunc(detail, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }), " ")
+	if runes := []rune(out); len(runes) > maxRunes {
+		out = string(runes[:maxRunes]) + "..."
+	}
+	return out
+}
+
+// parseRetryAfter reads a Retry-After given in seconds. HTTP dates, negative,
+// zero or unparsable values mean "not said": the caller backs off by itself.
+func parseRetryAfter(value string) time.Duration {
+	seconds, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil || seconds <= 0 {
+		return 0
+	}
+	if seconds > int(enrollMaxRetryAfter/time.Second) {
+		return enrollMaxRetryAfter
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+// requestEnrollment makes one POST /v1/enroll. retryAfter is negative when
+// the failure is final (or the call succeeded), and otherwise the wait the hub
+// asked for (0 when it did not say): err is then a *busyError.
+func requestEnrollment(ctx context.Context, hubURL string, body []byte) (enrolled enrollResponse, retryAfter time.Duration, err error) {
+	ctx, cancel := context.WithTimeout(ctx, enrollTimeout)
+	defer cancel()
 	endpoint := strings.TrimSuffix(hubURL, "/") + "/v1/enroll"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return enrollResponse{}, fmt.Errorf("building enrollment request: %w", err)
+		return enrollResponse{}, -1, fmt.Errorf("building enrollment request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return enrollResponse{}, fmt.Errorf("calling %s: %w", endpoint, err)
+		return enrollResponse{}, -1, withExit(enrollExitUnknown, fmt.Errorf("calling %s: %w", endpoint, err))
 	}
 	defer resp.Body.Close()
 
@@ -223,17 +393,46 @@ func requestEnrollment(ctx context.Context, hubURL string, body []byte) (enrollR
 		// prefix keeps a misconfigured URL that serves an HTML page from
 		// pasting a whole document into the terminal.
 		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return enrollResponse{}, fmt.Errorf("enrollment refused by %s: %s: %s", endpoint, resp.Status, strings.TrimSpace(string(detail)))
+		var refusal struct {
+			Code string `json:"code"`
+		}
+		_ = json.Unmarshal(detail, &refusal)
+		if resp.StatusCode == http.StatusConflict && refusal.Code == errHostAlreadyEnrolled {
+			return enrollResponse{}, -1, withExit(enrollExitRefused, errors.New("this host_id is already enrolled on the hub, and a general enrollment code cannot replace it: "+
+				"the code you used is now spent. Open this server's page in the panel, create a new enrollment code for it there, "+
+				"and run the enrollment again with that code"))
+		}
+		failure := fmt.Errorf("enrollment refused by %s: %s: %s", endpoint, resp.Status, sanitizeDetail(string(detail)))
+		// Only the hub's own busy answers are known to precede the consumption
+		// of the code, so only they are repeated.
+		if (resp.StatusCode == http.StatusTooManyRequests && refusal.Code == errEnrollRateLimited) ||
+			(resp.StatusCode == http.StatusServiceUnavailable && refusal.Code == errEnrollVerifierBusy) {
+			return enrollResponse{}, parseRetryAfter(resp.Header.Get("Retry-After")), &busyError{err: failure}
+		}
+		// A 429 or 503 without the hub's code is some intermediary's, possibly
+		// emitted after the hub committed: unknown. So is any 5xx. Other 4xx,
+		// and the hub's permanent "enrollment is not configured", are answered
+		// before the hub writes anything.
+		code := enrollExitUnknown
+		switch {
+		case resp.StatusCode == http.StatusTooManyRequests:
+		case resp.StatusCode == http.StatusServiceUnavailable:
+			if refusal.Code == errEnrollNotConfigured {
+				code = enrollExitRefused
+			}
+		case resp.StatusCode >= 400 && resp.StatusCode < 500:
+			code = enrollExitRefused
+		}
+		return enrollResponse{}, -1, withExit(code, failure)
 	}
 
-	var enrolled enrollResponse
 	if err := json.NewDecoder(resp.Body).Decode(&enrolled); err != nil {
-		return enrollResponse{}, fmt.Errorf("decoding enrollment response: %w", err)
+		return enrollResponse{}, -1, withExit(enrollExitUnknown, fmt.Errorf("decoding enrollment response: %w", err))
 	}
 	if enrolled.HostID == "" || enrolled.Token == "" {
-		return enrollResponse{}, errors.New("the hub accepted the code but returned no host_id or token")
+		return enrollResponse{}, -1, withExit(enrollExitUnknown, errors.New("the hub accepted the code but returned no host_id or token"))
 	}
-	return enrolled, nil
+	return enrolled, -1, nil
 }
 
 // writeTokenFile persists the ingest token, refusing to overwrite an existing

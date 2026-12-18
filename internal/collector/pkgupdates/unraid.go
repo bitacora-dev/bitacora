@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/bitacora-dev/bitacora/internal/schema"
 )
@@ -113,8 +114,17 @@ func fetchRemoteVersion(ctx context.Context, client *http.Client, url string) (s
 	if err != nil {
 		return "", false
 	}
-	resp, err := client.Do(req)
+	// The plugin's own URL is the trusted origin; redirects away from it
+	// are bounded and destination-filtered (netguard.go). The caller's
+	// client only contributes its timeout.
+	var timeout time.Duration
+	if client != nil {
+		timeout = client.Timeout
+	}
+	guarded := newGuardedClient(req.URL.Host, req.URL.Scheme == "http", timeout, nil, http.ProxyFromEnvironment)
+	resp, err := guarded.Do(req)
 	if err != nil {
+		logCheckFailure("unraid plugin", req.URL.Host, err)
 		return "", false
 	}
 	defer resp.Body.Close()

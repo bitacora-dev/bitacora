@@ -41,6 +41,10 @@ func (h *enrollHub) start(t *testing.T) string {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
+		if status == http.StatusConflict {
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "this host is already enrolled", "code": "host_already_enrolled"})
+			return
+		}
 		if status != http.StatusCreated {
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid or expired enrollment code"})
 			return
@@ -365,6 +369,40 @@ func TestEnrollReportsARefusedCodeWithoutWritingAnything(t *testing.T) {
 	}
 }
 
+// A generic code cannot replace a host the hub already has. The operator has
+// to be told what to do instead, without the agent matching on prose.
+func TestEnrollExplainsHowToReplaceAnAlreadyEnrolledHost(t *testing.T) {
+	hub := &enrollHub{status: http.StatusConflict}
+	url := hub.start(t)
+	tokenFile, hostIDPath := enrollPaths(t)
+	if err := os.MkdirAll(filepath.Dir(hostIDPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hostIDPath, []byte("01JEXISTING\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr strings.Builder
+	err := runEnroll([]string{"-hub", url, "-code", "generic", "-token-file", tokenFile, "-host-id-path", hostIDPath}, strings.NewReader(""), &stdout, &stderr)
+	if err == nil {
+		t.Fatal("a refused enrollment reported success")
+	}
+	for _, want := range []string{"already enrolled", "this server's page in the panel", "now spent"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %q, want it to mention %q", err, want)
+		}
+	}
+	if enrollExitCode(err) != enrollExitRefused {
+		t.Fatalf("exit code = %d, want %d (definite refusal)", enrollExitCode(err), enrollExitRefused)
+	}
+	if _, statErr := os.Stat(tokenFile); statErr == nil {
+		t.Fatal("a refused enrollment still wrote a token file")
+	}
+	if got := existingHostID(hostIDPath); got != "01JEXISTING" {
+		t.Fatalf("host_id = %q, want it untouched", got)
+	}
+}
+
 func TestEnrollRequiresAHubURL(t *testing.T) {
 	var stdout, stderr strings.Builder
 	if err := runEnroll([]string{"-code", "the-code"}, strings.NewReader(""), &stdout, &stderr); err == nil {
@@ -404,4 +442,52 @@ func TestEnrollKeepsPrivateTokenWhenGroupChangeFails(t *testing.T) {
 	if _, err := os.Stat(hostIDPath); err != nil {
 		t.Fatalf("missing host ID: %v", err)
 	}
+}
+
+func TestEnrollExitCodesSeparateARefusalFromAnUnknownOutcome(t *testing.T) {
+	stubEnrollWaiting(t)
+	for name, tc := range map[string]struct {
+		status int
+		want   int
+	}{
+		"rejected code": {http.StatusUnauthorized, enrollExitRefused},
+		"unmarked 503":  {http.StatusServiceUnavailable, enrollExitUnknown},
+		"unmarked 429":  {http.StatusTooManyRequests, enrollExitUnknown},
+		"server error":  {http.StatusInternalServerError, enrollExitUnknown},
+		"bad gateway":   {http.StatusBadGateway, enrollExitUnknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hub := &enrollHub{status: tc.status}
+			url := hub.start(t)
+			tokenFile, hostIDPath := enrollPaths(t)
+			var out, errOut strings.Builder
+			err := runEnroll([]string{"-hub", url, "-code", "c", "-token-file", tokenFile, "-host-id-path", hostIDPath}, strings.NewReader(""), &out, &errOut)
+			if got := enrollExitCode(err); got != tc.want {
+				t.Fatalf("exit code = %d, want %d", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("hub unreachable", func(t *testing.T) {
+		tokenFile, hostIDPath := enrollPaths(t)
+		var out, errOut strings.Builder
+		err := runEnroll([]string{"-hub", "http://127.0.0.1:1", "-code", "c", "-token-file", tokenFile, "-host-id-path", hostIDPath}, strings.NewReader(""), &out, &errOut)
+		if got := enrollExitCode(err); got != enrollExitUnknown {
+			t.Fatalf("exit code = %d, want %d", got, enrollExitUnknown)
+		}
+	})
+
+	t.Run("local write fails after the hub accepted", func(t *testing.T) {
+		hub := &enrollHub{hostID: "01JNEW", token: "tok"}
+		url := hub.start(t)
+		tokenFile, hostIDPath := enrollPaths(t)
+		if err := os.MkdirAll(tokenFile, 0o755); err != nil { // a directory where the token file goes
+			t.Fatal(err)
+		}
+		var out, errOut strings.Builder
+		err := runEnroll([]string{"-hub", url, "-code", "c", "-token-file", tokenFile, "-host-id-path", hostIDPath, "-force"}, strings.NewReader(""), &out, &errOut)
+		if err == nil || enrollExitCode(err) != enrollExitUnknown {
+			t.Fatalf("err = %v exit = %d, want %d", err, enrollExitCode(err), enrollExitUnknown)
+		}
+	})
 }

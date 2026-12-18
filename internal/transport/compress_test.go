@@ -2,6 +2,7 @@ package transport
 
 import (
 	"bytes"
+	"errors"
 	"runtime"
 	"strings"
 	"sync"
@@ -33,7 +34,7 @@ func TestCompressZstdMatchesFreshDefaultEncoder(t *testing.T) {
 		if !bytes.Equal(got, want) {
 			t.Fatalf("call %d: compressed bytes differ from a fresh default encoder", i)
 		}
-		round, err := decompressZstd(got)
+		round, err := decompressZstd(got, DefaultMaxDecompressedBytes)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -56,7 +57,7 @@ func TestCompressZstdIsSafeForConcurrentUse(t *testing.T) {
 					t.Error(err)
 					return
 				}
-				if round, err := decompressZstd(got); err != nil || !bytes.Equal(round, data) {
+				if round, err := decompressZstd(got, DefaultMaxDecompressedBytes); err != nil || !bytes.Equal(round, data) {
 					t.Errorf("concurrent round trip failed: %v", err)
 					return
 				}
@@ -100,11 +101,77 @@ func TestCompressZstdRoundTripsBatchesLargerThanTheWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	round, err := decompressZstd(got)
+	round, err := decompressZstd(got, DefaultMaxDecompressedBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(round, data) {
 		t.Fatal("round trip changed a payload larger than the window")
+	}
+}
+
+// A tiny compressed body that expands past the limit must be refused instead
+// of being materialised in memory (zstd bombs compress ~1000:1 or better).
+func TestDecompressZstdRefusesOversizedOutput(t *testing.T) {
+	const limit = 1 << 20
+	bomb, err := compressZstd(make([]byte, 4*limit))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bomb) > 4096 {
+		t.Fatalf("test payload should be tiny, got %d bytes", len(bomb))
+	}
+	if _, err := decompressZstd(bomb, limit); !errors.Is(err, errDecompressedTooLarge) {
+		t.Fatalf("expected errDecompressedTooLarge, got %v", err)
+	}
+	ok, err := compressZstd(make([]byte, limit))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := decompressZstd(ok, limit); err != nil || len(got) != limit {
+		t.Fatalf("a body exactly at the limit must decode, got len=%d err=%v", len(got), err)
+	}
+}
+
+// A streaming encoder writes frames without a declared content size, so the
+// limit cannot rely on the frame header.
+func TestDecompressZstdLimitsFramesWithoutContentSize(t *testing.T) {
+	const limit = 64 << 10
+	var buf bytes.Buffer
+	w, err := zstd.NewWriter(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(make([]byte, 8*limit)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decompressZstd(buf.Bytes(), limit); !errors.Is(err, errDecompressedTooLarge) {
+		t.Fatalf("expected errDecompressedTooLarge, got %v", err)
+	}
+}
+
+// Many small frames whose sum exceeds the limit must be refused too.
+func TestDecompressZstdLimitsConcatenatedFrames(t *testing.T) {
+	const limit = 64 << 10
+	frame, err := compressZstd(make([]byte, limit/2+1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	two := append(append([]byte{}, frame...), frame...)
+	if _, err := decompressZstd(two, limit); !errors.Is(err, errDecompressedTooLarge) {
+		t.Fatalf("expected errDecompressedTooLarge, got %v", err)
+	}
+	if _, err := decompressZstd(frame, limit); err != nil {
+		t.Fatalf("a single frame under the limit must decode: %v", err)
+	}
+}
+
+func TestDecompressZstdGarbageIsNotTooLarge(t *testing.T) {
+	_, err := decompressZstd([]byte("definitely not zstd"), 1<<20)
+	if err == nil || errors.Is(err, errDecompressedTooLarge) {
+		t.Fatalf("expected a plain decode error, got %v", err)
 	}
 }

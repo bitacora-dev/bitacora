@@ -17,11 +17,18 @@ const (
 	EnvRedirectURL     = "BITACORA_OIDC_REDIRECT_URL"
 	EnvSessionTTL      = "BITACORA_OIDC_SESSION_TTL"
 	EnvInsecureCookies = "BITACORA_OIDC_INSECURE_COOKIES"
+	// EnvAllowedSubjects and EnvAllowedEmails are comma-separated allowlists
+	// of the identities that may sign in. With OIDC enabled, at least one of
+	// them must be non-empty or the hub refuses to start.
+	EnvAllowedSubjects = "BITACORA_OIDC_ALLOWED_SUBJECTS"
+	EnvAllowedEmails   = "BITACORA_OIDC_ALLOWED_EMAILS"
 )
 
 // ConfigFromEnv reads the operator configuration. Leaving the variables unset
-// is the supported way to keep the hub behaving as it did before ADR-0019.
-func ConfigFromEnv() Config {
+// is the supported way to keep the hub behaving as it did before ADR-0019. A
+// malformed allowlist is an error even while OIDC is disabled: a typo should
+// surface at startup, not on the day OIDC is switched on.
+func ConfigFromEnv() (Config, error) {
 	cfg := Config{
 		Issuer:       os.Getenv(EnvIssuer),
 		ClientID:     os.Getenv(EnvClientID),
@@ -38,7 +45,12 @@ func ConfigFromEnv() Config {
 			cfg.InsecureCookies = insecure
 		}
 	}
-	return cfg
+	allowlist, err := NewAllowlist(splitList(os.Getenv(EnvAllowedSubjects)), splitList(os.Getenv(EnvAllowedEmails)))
+	if err != nil {
+		return Config{}, fmt.Errorf("invalid OIDC allowlist (%s / %s): %w", EnvAllowedSubjects, EnvAllowedEmails, err)
+	}
+	cfg.Allowlist = allowlist
+	return cfg, nil
 }
 
 // Environment variables that configure the ADR-0023 local credential.

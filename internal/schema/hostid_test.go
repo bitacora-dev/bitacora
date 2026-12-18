@@ -4,7 +4,9 @@ package schema
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoadOrCreateHostID_CreatesAndPersists(t *testing.T) {
@@ -48,5 +50,27 @@ func TestLoadOrCreateHostID_CreatesParentDirectory(t *testing.T) {
 
 	if _, err := LoadOrCreateHostID(path); err != nil {
 		t.Fatalf("expected parent directories to be created, got %v", err)
+	}
+}
+
+func TestValidateHostID(t *testing.T) {
+	valid := []string{"01JABCDEFGHJKMNPQRSTVWXYZ0", "host-a", "my_host.example", "a"}
+	for _, id := range valid {
+		if err := ValidateHostID(id); err != nil {
+			t.Errorf("ValidateHostID(%q) = %v, want nil", id, err)
+		}
+	}
+	invalid := []string{"", ".", "..", ".hidden", "../x", "a/b", `a\b`, "/abs", "a b", "a\x00b", "a\nb", "ñandú", strings.Repeat("a", 65)}
+	for _, id := range invalid {
+		if err := ValidateHostID(id); err == nil {
+			t.Errorf("ValidateHostID(%q) = nil, want error", id)
+		}
+	}
+}
+
+func TestLogLineValidateRejectsPathLikeHostID(t *testing.T) {
+	l := LogLine{HostID: "../../etc", Source: "journald", TS: time.Now()}
+	if err := l.Validate(); err == nil {
+		t.Fatal("expected a path-like host_id to be rejected")
 	}
 }

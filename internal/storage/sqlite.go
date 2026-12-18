@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -142,6 +143,19 @@ func (s *SQLiteStore) pathForMonth(month string) string {
 	return filepath.Join(s.dir, fmt.Sprintf("events-%s.db", month))
 }
 
+// monthExists reports whether a month already has a database, open or on
+// disk, without creating anything.
+func (s *SQLiteStore) monthExists(month string) bool {
+	s.mu.Lock()
+	_, open := s.dbs[month]
+	s.mu.Unlock()
+	if open {
+		return true
+	}
+	_, err := os.Stat(s.pathForMonth(month))
+	return err == nil
+}
+
 // monthDB returns the (lazily opened, migrated, cached) *sql.DB for a
 // month. Safe to call from any goroutine — opening/caching is guarded by a
 // mutex independently of the write serialization above, since SQLite in
@@ -186,13 +200,57 @@ func (s *SQLiteStore) InsertEvent(ctx context.Context, e schema.Event) error {
 	}
 
 	month := monthKey(e.TS)
+	earlier := s.earlierCopyMonths(e, month)
 	return s.enqueueWrite(ctx, func(ctx context.Context) error {
+		// A clamped event (stored at hub time, original in attrs) can be
+		// retried after the month rolled over, or after its original time
+		// aged out of the window, so an earlier copy may sit in another
+		// monthly file, where ON CONFLICT(id) cannot see it. Look only in
+		// the few files an earlier copy can be in, and only ones that exist.
+		for _, m := range earlier {
+			db, err := s.monthDB(m)
+			if err != nil {
+				return err
+			}
+			var one int
+			switch err := db.QueryRowContext(ctx, `SELECT 1 FROM events WHERE id = ? LIMIT 1`, e.ID).Scan(&one); {
+			case err == nil:
+				return nil // already stored
+			case !errors.Is(err, sql.ErrNoRows):
+				return err
+			}
+		}
 		db, err := s.monthDB(month)
 		if err != nil {
 			return err
 		}
 		return insertEvent(ctx, db, e)
 	})
+}
+
+// earlierCopyMonths lists the existing monthly files, other than month, that
+// may already hold an earlier copy of a clamped event: the month before the
+// hub-time month (a retry after the month rolled over) and the month of the
+// original timestamp (first stored in-window under its own month). Files are
+// never created for the lookup. Normal events return nil.
+func (s *SQLiteStore) earlierCopyMonths(e schema.Event, month string) []string {
+	raw, ok := e.Attrs[schema.AttrOriginalTS]
+	if !ok {
+		return nil
+	}
+	candidates := []string{monthKey(time.Date(e.TS.UTC().Year(), e.TS.UTC().Month()-1, 1, 0, 0, 0, 0, time.UTC))}
+	if orig, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		candidates = append(candidates, monthKey(orig))
+	}
+	var out []string
+	seen := map[string]bool{month: true}
+	for _, m := range candidates {
+		if !seen[m] && s.monthExists(m) {
+			seen[m] = true
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 func insertEvent(ctx context.Context, db *sql.DB, e schema.Event) error {
@@ -364,6 +422,19 @@ func (s *SQLiteStore) CreateHost(ctx context.Context, hostID, name string) error
 	})
 }
 
+// HostExists implements Relational.
+func (s *SQLiteStore) HostExists(ctx context.Context, hostID string) (bool, error) {
+	db, err := s.hostDatabase()
+	if err != nil {
+		return false, err
+	}
+	var exists bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM hosts WHERE id = ?)`, hostID).Scan(&exists); err != nil {
+		return false, fmt.Errorf("checking host %s: %w", hostID, err)
+	}
+	return exists, nil
+}
+
 // RecordHostManifest implements Relational.
 func (s *SQLiteStore) RecordHostManifest(ctx context.Context, hostID, hostname, agentVersion string, receivedAt time.Time) error {
 	return s.enqueueWrite(ctx, func(ctx context.Context) error {
@@ -413,7 +484,10 @@ func monthsBetween(from, to time.Time) []string {
 	}
 	var months []string
 	seen := make(map[string]bool)
-	for cur := from.UTC(); !cur.After(to.UTC()); cur = cur.AddDate(0, 1, 0) {
+	// Step from the first day of from's month: AddDate(0, 1, 0) on the 29th to
+	// 31st overflows into the month after next and would skip a month.
+	start := from.UTC()
+	for cur := time.Date(start.Year(), start.Month(), 1, 0, 0, 0, 0, time.UTC); !cur.After(to.UTC()); cur = cur.AddDate(0, 1, 0) {
 		key := monthKey(cur)
 		if !seen[key] {
 			seen[key] = true
@@ -593,14 +667,24 @@ func (s *SQLiteStore) ListLatestEvents(ctx context.Context, hostID string, limit
 // ListEventPage implements Relational with database-side filtering and
 // pagination across the monthly event files.
 func (s *SQLiteStore) ListEventPage(ctx context.Context, from, to time.Time, hostID, severity, eventType string, limit, offset int) ([]schema.Event, int, error) {
-	months := monthsBetween(from, to)
-	if len(months) == 0 {
-		return []schema.Event{}, 0, nil
+	limit, offset, err := checkEventPage(from, to, limit, offset)
+	if err != nil {
+		return nil, 0, err
 	}
-	for _, m := range months {
+	// Only months that already hold a database file are read: opening a month
+	// creates its file, and a read must never create storage.
+	var months []string
+	for _, m := range monthsBetween(from, to) {
+		if !s.monthExists(m) {
+			continue
+		}
 		if _, err := s.monthDB(m); err != nil {
 			return nil, 0, fmt.Errorf("preparing month %s: %w", m, err)
 		}
+		months = append(months, m)
+	}
+	if len(months) == 0 {
+		return []schema.Event{}, 0, nil
 	}
 
 	attachDB, err := sql.Open("sqlite", ":memory:")

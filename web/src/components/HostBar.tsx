@@ -45,6 +45,9 @@ interface Props {
   hostIDCopyStatus: "idle" | "copied" | "failed";
   onCopyHostID: () => void;
   onAddServer: () => void;
+  // Opens the enrollment panel for this server, so it can be re-enrolled
+  // with a code issued for it. Absent when the caller cannot offer it.
+  onReplaceServer?: () => void;
   onAddDevice: () => void;
   view: View;
   onNavigate: (view: View) => void;
@@ -68,6 +71,7 @@ export default function HostBar({
   hostIDCopyStatus,
   onCopyHostID,
   onAddServer,
+  onReplaceServer,
   onAddDevice,
   view,
   onNavigate,
@@ -142,6 +146,7 @@ export default function HostBar({
           {hostIDCopyStatus === "copied" ? t.hostIdCopied : hostIDCopyStatus === "failed" ? t.hostIdCopyFailed : ""}
         </span>
         <button type="button" onClick={onAddServer} className="link-button">{t.addServerButton}</button>
+        {onReplaceServer && <button type="button" onClick={onReplaceServer} className="link-button">{t.replaceServerButton}</button>}
         <button type="button" onClick={onAddDevice} className="link-button">{t.addDeviceButton}</button>
         <nav aria-label={t.navigationLabel} className="host-bar-navigation">
           {([ ["summary", t.summaryNav], ["events", t.historyNav], ["logs", t.logsNav] ] as const).map(([destination, label]) => (

@@ -45,6 +45,9 @@ func ItemsToBatch(hostID string, items []Item) *bitacorapb.Batch {
 		BatchId: ulid.Make().String(),
 		HostId:  hostID,
 	}
+	// The hub rejects a batch carrying items for another host. Items buffered
+	// before this agent's host_id changed would otherwise be retried forever,
+	// so every item is stamped with the current id.
 	for _, it := range items {
 		switch {
 		case it.Metric != nil:
@@ -58,6 +61,21 @@ func ItemsToBatch(hostID string, items []Item) *bitacorapb.Batch {
 		case it.Job != nil:
 			batch.Jobs = append(batch.Jobs, jobToProto(it.Job))
 		}
+	}
+	for _, m := range batch.Metrics {
+		m.HostId = hostID
+	}
+	for _, e := range batch.Events {
+		e.HostId = hostID
+	}
+	for _, l := range batch.LogLines {
+		l.HostId = hostID
+	}
+	for _, i := range batch.Inventories {
+		i.HostId = hostID
+	}
+	for _, j := range batch.Jobs {
+		j.HostId = hostID
 	}
 	return batch
 }

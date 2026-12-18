@@ -500,3 +500,88 @@ func TestReceiveBatch_CanceledContextFailsFast(t *testing.T) {
 		t.Fatal("expected an error for an already-canceled context")
 	}
 }
+
+type captureMetrics struct{ got []schema.Metric }
+
+func (c *captureMetrics) Append(_ context.Context, m schema.Metric) error {
+	c.got = append(c.got, m)
+	return nil
+}
+
+type captureLogs struct{ got []schema.LogLine }
+
+func (c *captureLogs) Append(l schema.LogLine) (*logstore.BlockMeta, error) {
+	c.got = append(c.got, l)
+	return nil, nil
+}
+
+type captureEvents struct{ got []schema.Event }
+
+func (c *captureEvents) InsertEvent(_ context.Context, e schema.Event) error {
+	c.got = append(c.got, e)
+	return nil
+}
+
+type captureInventories struct{ got []schema.Inventory }
+
+func (c *captureInventories) UpsertInventory(_ context.Context, i schema.Inventory) error {
+	c.got = append(c.got, i)
+	return nil
+}
+
+type captureJobs struct{ got []schema.Job }
+
+func (c *captureJobs) InsertJob(_ context.Context, j schema.Job) error {
+	c.got = append(c.got, j)
+	return nil
+}
+
+// Whatever host_id an item claims, the receiver stores it under the
+// authenticated host: a valid token must not write data for another host.
+func TestReceiveBatch_AttributesEveryItemToTheAuthenticatedHost(t *testing.T) {
+	ts := time.Now().UTC().Truncate(time.Millisecond)
+	for _, claimed := range []string{"host-b", ""} {
+		metrics, logs, events := &captureMetrics{}, &captureLogs{}, &captureEvents{}
+		invs, jobs := &captureInventories{}, &captureJobs{}
+		r := New(metrics, events, logs, WithInventoryUpserter(invs), WithJobInserter(jobs))
+		batch := &bitacorapb.Batch{
+			BatchId:     "b1",
+			HostId:      "host-a",
+			Metrics:     []*bitacorapb.Metric{validMetric("bitacora_cpu_usage_ratio", claimed, ts)},
+			Events:      []*bitacorapb.Event{validEvent("e1", claimed, ts)},
+			LogLines:    []*bitacorapb.LogLine{validLogLine(claimed, ts)},
+			Inventories: []*bitacorapb.Inventory{validInventory(claimed, ts)},
+			Jobs: []*bitacorapb.Job{{
+				Id: "j1", JobName: "backup", HostId: claimed, StartedAtMs: ts.UnixMilli(),
+				FinishedAtMs: ts.Add(time.Second).UnixMilli(), Status: string(schema.JobSuccess), Schema: 1,
+			}},
+		}
+		if err := r.ReceiveBatch(context.Background(), "host-a", batch); err != nil {
+			t.Fatalf("claimed %q: %v", claimed, err)
+		}
+		if len(metrics.got) != 1 || metrics.got[0].HostID != "host-a" {
+			t.Errorf("claimed %q: metrics = %+v", claimed, metrics.got)
+		}
+		if len(logs.got) != 1 || logs.got[0].HostID != "host-a" {
+			t.Errorf("claimed %q: logs = %+v", claimed, logs.got)
+		}
+		stored := 0
+		for _, e := range events.got {
+			if e.ID == "e1" {
+				stored++
+				if e.HostID != "host-a" {
+					t.Errorf("claimed %q: event host = %q", claimed, e.HostID)
+				}
+			}
+		}
+		if stored != 1 {
+			t.Errorf("claimed %q: expected the event to be stored, got %d", claimed, stored)
+		}
+		if len(invs.got) != 1 || invs.got[0].HostID != "host-a" {
+			t.Errorf("claimed %q: inventories = %+v", claimed, invs.got)
+		}
+		if len(jobs.got) != 1 || jobs.got[0].HostID != "host-a" {
+			t.Errorf("claimed %q: jobs = %+v", claimed, jobs.got)
+		}
+	}
+}

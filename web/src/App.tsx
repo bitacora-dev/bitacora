@@ -1,5 +1,6 @@
+import { hostIDFromURL, restoreNavigationOnPopState, useNavigation } from "./navigation";
 import { fleetRefreshIsStale, showFleetOverview } from "./fleetView";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { claimPairing, describeThisDevice, fetchActionAvailability, fetchEventHistory, fetchFleet, fetchHosts, fetchInventory, fetchLogHistory, fetchSummary, getDeviceToken, hasInstant, setDeviceToken, startPairing, type BitacoraEvent, type FleetHost, type Host, type Inventory, type LogEntry, type SeriesPoint, type Summary } from "./api";
 import { LOG_PAGE_SIZE, logRefPageOffset, logRefRange, type LogRefTarget } from "./logrefs";
@@ -29,6 +30,7 @@ import ContainerPanel from "./components/ContainerPanel";
 import VirtualMachinePanel from "./components/VirtualMachinePanel";
 import { loadAverage, newestSampleAt, systemIdentity, uptimeParts } from "./overview";
 import { startPolling } from "./polling";
+import { settleIfCurrent } from "./requestGuard";
 import { hostReporting, selectAccessibleHost } from "./serverSelection";
 import { formatBytes } from "./bytes";
 import { useTranslation } from "./i18n";
@@ -52,17 +54,8 @@ const OVERVIEW_JOB_ROWS = 8;
 // several polling rounds is the answer to "is this server still alive?".
 const HOST_STALE_AFTER_MS = 5 * 60_000;
 
-function hostIDFromURL(): string {
-  return new URLSearchParams(window.location.search).get("host_id") ?? "";
-}
-
 function pairCodeFromURL(): string | null {
   return new URLSearchParams(window.location.search).get("pair");
-}
-
-function viewFromURL(): "summary" | "events" | "logs" {
-  const view = new URLSearchParams(window.location.search).get("view");
-  return view === "events" || view === "logs" ? view : "summary";
 }
 
 function stripPairParam(): void {
@@ -102,7 +95,10 @@ export default function App() {
   const { t, intlTag } = useTranslation();
   if (window.location.pathname === "/auth/login") return <LoginPanel />;
   if (window.location.pathname === "/auth/setup") return <SetupPanel />;
-  const [hostID, setHostID] = useState(hostIDFromURL);
+  const popStateHandler = useRef<(() => void) | null>(null);
+  const { hostID, setHostID, view, setView, goToView } = useNavigation(popStateHandler);
+  const hostIDRef = useRef(hostID);
+  hostIDRef.current = hostID;
   const [summary, setSummary] = useState<Summary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [hosts, setHosts] = useState<Host[]>([]);
@@ -136,7 +132,6 @@ export default function App() {
   // The server the enrollment panel is re-enrolling, or null for a new one.
   const [replaceHost, setReplaceHost] = useState<Host | null>(null);
   const [hostIDCopyStatus, setHostIDCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
-  const [view, setView] = useState<"summary" | "events" | "logs">(viewFromURL);
   const [historyEvents, setHistoryEvents] = useState<BitacoraEvent[]>([]);
   const [historyTotal, setHistoryTotal] = useState(0);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -202,7 +197,7 @@ export default function App() {
   const hostStale = lastSeenAt !== null && Date.now() - new Date(lastSeenAt).getTime() > HOST_STALE_AFTER_MS;
   const sampleAt = newestSampleAt(summary);
 
-  const refreshInventories = useCallback(async () => {
+  const refreshInventories = useCallback(async (alive: () => boolean = () => true) => {
     // The UPS reports every minute and the VPN helper every thirty seconds:
     // both describe the server's current state, so they poll with the rest of
     // the live dashboard rather than on the slow inventory cadence.
@@ -223,6 +218,7 @@ export default function App() {
       // show a VM as shut off while it is visibly burning CPU.
       fetchInventory(hostID, "vm"),
     ]);
+    if (!alive() || hostIDRef.current !== hostID) return nextUpdates;
     setDisks(nextDisks);
     setUpdates(nextUpdates);
     setHardwareIdentity(nextHardwareIdentity);
@@ -234,12 +230,13 @@ export default function App() {
     return nextUpdates;
   }, [hostID]);
 
-  const refreshShareInventories = useCallback(async () => {
+  const refreshShareInventories = useCallback(async (alive: () => boolean = () => true) => {
     const [nextShares, nextUsage, nextUsers] = await Promise.all([
       fetchInventory(hostID, "share"),
       fetchInventory(hostID, "share_usage"),
       fetchInventory(hostID, "user"),
     ]);
+    if (!alive() || hostIDRef.current !== hostID) return;
     setShares(nextShares);
     setShareUsage(nextUsage);
     setShareUsers(nextUsers);
@@ -254,13 +251,32 @@ export default function App() {
     }
   };
 
+  popStateHandler.current = () => restoreNavigationOnPopState(hostIDRef.current, {
+    setView,
+    setHostID,
+    changeHost: goToHost,
+    closeAddServer: () => setAddServerOpen(false),
+    setFleetView,
+  });
+
   const goToHost = (value: string) => {
-    setFleetView("dashboard");
+    const changed = hostIDRef.current !== value;
+    hostIDRef.current = value;
+    setFleetView(value ? "dashboard" : "open");
     const url = new URL(window.location.href);
-    url.searchParams.set("host_id", value);
+    if (value) url.searchParams.set("host_id", value); else url.searchParams.delete("host_id");
     window.history.replaceState(null, "", url);
     setHostID(value);
+    setAddServerOpen(false);
+    if (!changed) return;
+    resetViewState();
     setSummary(null);
+    setHistoryEvents([]);
+    setHistoryTotal(0);
+    setHistoryError(null);
+    setLogEntries([]);
+    setLogTotal(0);
+    setLogError(null);
     setDisks(null);
     setUpdates(null);
     setHardwareIdentity(null);
@@ -277,11 +293,24 @@ export default function App() {
     setReplaceHost(null);
   };
 
-  const goToView = (next: "summary" | "events" | "logs") => {
-    const url = new URL(window.location.href);
-    if (next === "summary") url.searchParams.delete("view"); else url.searchParams.set("view", next);
-    window.history.pushState(null, "", url);
-    setView(next);
+  const resetViewState = () => {
+    const now = Date.now();
+    const from = new Date(now - 24 * 60 * 60 * 1000).toISOString().slice(0, 16);
+    const to = new Date(now).toISOString().slice(0, 16);
+    setHistoryOffset(0);
+    setHistorySeverity("");
+    setHistoryType("");
+    setHistoryFrom(from);
+    setHistoryTo(to);
+    setLogOffset(0);
+    setLogText("");
+    setLogSource("");
+    setLogUnit("");
+    setLogBlock("");
+    setLogReferencedIDs([]);
+    setLogRefSubject("");
+    setLogFrom(from);
+    setLogTo(to);
   };
 
   // An event or a job names the exact durable block and lines it came from.
@@ -356,24 +385,35 @@ export default function App() {
     if (!accessibleHost || fleetView !== "dashboard" || view !== "events") return;
     const from = new Date(historyFrom).toISOString();
     const to = new Date(historyTo).toISOString();
-    fetchEventHistory(hostID, { from, to, severity: historySeverity, type: historyType, limit: 50, offset: historyOffset })
-      .then((page) => { setHistoryEvents(page.events); setHistoryTotal(page.total); setHistoryError(null); })
-      .catch((err) => setHistoryError(err instanceof Error ? err.message : String(err)));
+    let cancelled = false;
+    void settleIfCurrent(
+      fetchEventHistory(hostID, { from, to, severity: historySeverity, type: historyType, limit: 50, offset: historyOffset }),
+      () => !cancelled,
+      (page) => { setHistoryEvents(page.events); setHistoryTotal(page.total); setHistoryError(null); },
+      (err) => setHistoryError(err instanceof Error ? err.message : String(err)),
+    );
+    return () => { cancelled = true; };
   }, [hostID, token, accessibleHost, fleetView, view, historyFrom, historyTo, historySeverity, historyType, historyOffset]);
 
   useEffect(() => {
     if (!accessibleHost || fleetView !== "dashboard" || view !== "logs") return;
-    fetchLogHistory(hostID, { from: new Date(logFrom).toISOString(), to: new Date(logTo).toISOString(), text: logText, source: logSource, unit: logUnit, block: logBlock, limit: LOG_PAGE_SIZE, offset: logOffset })
-      .then((page) => { setLogEntries(page.entries); setLogTotal(page.total); setLogError(null); })
-      .catch((err) => setLogError(err instanceof Error ? err.message : String(err)));
+    let cancelled = false;
+    void settleIfCurrent(
+      fetchLogHistory(hostID, { from: new Date(logFrom).toISOString(), to: new Date(logTo).toISOString(), text: logText, source: logSource, unit: logUnit, block: logBlock, limit: LOG_PAGE_SIZE, offset: logOffset }),
+      () => !cancelled,
+      (page) => { setLogEntries(page.entries); setLogTotal(page.total); setLogError(null); },
+      (err) => setLogError(err instanceof Error ? err.message : String(err)),
+    );
+    return () => { cancelled = true; };
   }, [hostID, token, accessibleHost, fleetView, view, logFrom, logTo, logText, logSource, logUnit, logBlock, logOffset]);
 
   useEffect(() => {
     if (!accessibleHost || fleetView !== "dashboard") return;
 
+    let cancelled = false;
     const poll = async () => {
       try {
-        await refreshInventories();
+        await refreshInventories(() => !cancelled);
       } catch {
         // Inventory is optional. Keep the latest readable snapshot while a
         // collector or its dedicated endpoint is temporarily unavailable.
@@ -382,15 +422,16 @@ export default function App() {
 
     poll();
     const id = setInterval(poll, POLL_INTERVAL_MS);
-    return () => clearInterval(id);
+    return () => { cancelled = true; clearInterval(id); };
   }, [hostID, token, accessibleHost, fleetView, refreshInventories]);
 
   useEffect(() => {
     if (!accessibleHost || fleetView !== "dashboard") return;
 
+    let cancelled = false;
     const poll = async () => {
       try {
-        await refreshShareInventories();
+        await refreshShareInventories(() => !cancelled);
       } catch {
         // Same contract as the fast inventories: an optional collector that
         // is momentarily unreachable keeps its last readable snapshot.
@@ -399,7 +440,7 @@ export default function App() {
 
     poll();
     const id = setInterval(poll, SLOW_INVENTORY_POLL_INTERVAL_MS);
-    return () => clearInterval(id);
+    return () => { cancelled = true; clearInterval(id); };
   }, [hostID, token, accessibleHost, fleetView, refreshShareInventories]);
 
   useEffect(() => {
@@ -528,8 +569,8 @@ export default function App() {
         onAddServer={() => { setReplaceHost(null); setAddServerOpen((open) => !open || replaceHost !== null); }}
         onReplaceServer={hostID ? () => { setReplaceHost(selectedHost ?? { id: hostID }); setAddServerOpen(true); } : undefined}
         onAddDevice={() => { void openPairPanel(); }}
-        onShowEvents={() => goToView("events")}
-        onShowLogs={() => goToView("logs")}
+        view={view}
+        onNavigate={goToView}
         onSelectHost={goToHost}
       />
 
@@ -566,7 +607,7 @@ export default function App() {
 
       {view === "events" ? (
         <article className="control-panel events-history-panel">
-          <div className="panel-title-row"><h2>{t.eventsHistoryHeading}</h2><button type="button" onClick={() => goToView("summary")} className="link-button">{t.dashboardButton}</button></div>
+          <div className="panel-title-row"><h2>{t.eventsHistoryHeading}</h2></div>
           <p>{t.eventsHistoryIntro}</p>
           <p className="events-retention-notice">{t.eventsRetentionNotice}</p>
           <div className="events-history-filters">
@@ -581,7 +622,7 @@ export default function App() {
         </article>
       ) : view === "logs" ? (
         <article className="control-panel events-history-panel">
-          <div className="panel-title-row"><h2>{t.logsHistoryHeading}</h2><button type="button" onClick={() => goToView("summary")} className="link-button">{t.dashboardButton}</button></div>
+          <div className="panel-title-row"><h2>{t.logsHistoryHeading}</h2></div>
           <p>{t.logsHistoryIntro}</p><p className="events-retention-notice">{t.logsRetentionNotice}</p>
           <div className="events-history-filters">
             <label>{t.logsFromLabel}<input type="datetime-local" value={logFrom} onChange={(e) => { setLogOffset(0); setLogFrom(e.target.value); }} /></label>

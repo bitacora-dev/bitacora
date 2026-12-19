@@ -142,27 +142,45 @@ func TestEnrollIsNotThrottledOnAnAddressSharedByEveryone(t *testing.T) {
 	}
 }
 
-// Filling the budget table used to replace it wholesale, which handed every
-// exhausted source a fresh budget. One source flooding with many addresses
-// must not be able to do that to the others. The budget clock is frozen, so
-// the victim cannot earn a token back however long the flood takes: a non-429
-// at the end can only mean its entry was dropped.
-func TestEnrollFullBudgetTableDoesNotForgiveOtherSources(t *testing.T) {
+// A full table evicts its least recently used entry rather than resetting all
+// budgets. An active exhausted client stays limited, while an idle exhausted
+// client is forgiven when evicted: this is the documented LRU trade-off.
+func TestEnrollSaturatedBudgetKeepsActiveClientAndEvictsIdleClient(t *testing.T) {
 	srv, _, _, _ := newEnrollmentServer(t)
 	freezeEnrollBudget(srv)
-	victim := "203.0.113.7:1"
-	for range enrollBurst + 1 {
-		enrollFrom(srv.Handler(), victim, `{"code":"guess"}`, nil)
+	handler := srv.Handler()
+	active, idle := "203.0.113.7:1", "203.0.113.8:1"
+	for _, source := range []string{active, idle} {
+		for range enrollBurst {
+			enrollFrom(handler, source, `{"code":"guess"}`, nil)
+		}
+		if rec := enrollFrom(handler, source, `{"code":"guess"}`, nil); rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("setup: exhausted source %s got %d, want 429", source, rec.Code)
+		}
 	}
-	if rec := enrollFrom(srv.Handler(), victim, `{"code":"guess"}`, nil); rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("setup: the exhausted source got %d, want 429", rec.Code)
-	}
-	for i := range 5000 { // more than the old 4096-entry table
+
+	// Exceed the production capacity with distinct IPv4 sources. Keeping the
+	// active source hot makes a wholesale reset observable as a non-429.
+	const productionCapacity = 100_000
+	for i := range productionCapacity {
 		peer := fmt.Sprintf("10.%d.%d.%d:1", i>>16&255, i>>8&255, i&255)
-		enrollFrom(srv.Handler(), peer, `{"code":"guess"}`, nil)
+		if rec := enrollFrom(handler, peer, `{"code":"guess"}`, nil); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("flood source %d: status = %d, want 401", i, rec.Code)
+		}
+		if i%1000 == 0 {
+			if rec := enrollFrom(handler, active, `{"code":"guess"}`, nil); rec.Code != http.StatusTooManyRequests {
+				t.Fatalf("active exhausted source after %d flood requests: status = %d, want 429", i+1, rec.Code)
+			}
+		}
 	}
-	if rec := enrollFrom(srv.Handler(), victim, `{"code":"guess"}`, nil); rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("after a flood from other sources the exhausted source got %d: its budget was erased", rec.Code)
+	if evictions := srv.enrollLimiter().Evictions(); evictions == 0 {
+		t.Fatal("flood did not saturate the enrollment budget table")
+	}
+	if rec := enrollFrom(handler, active, `{"code":"guess"}`, nil); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("active exhausted source after saturation: status = %d, want 429", rec.Code)
+	}
+	if rec := enrollFrom(handler, idle, `{"code":"guess"}`, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("idle exhausted source after saturation: status = %d, want 401 after LRU eviction", rec.Code)
 	}
 }
 

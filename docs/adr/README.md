@@ -53,6 +53,7 @@ consecuencias, incluidas las malas.
 | [0030](0030-modelo-scheduled-job-y-deteccion-de-atrasos.md) | Modelo `scheduled_job` y detección de atrasos | Aceptado |
 | [0031](0031-descubrimiento-automatico-de-unidades-systemd.md) | Descubrimiento automático de unidades systemd | Aceptado |
 | [0032](0032-el-hub-distribuye-el-agente-e-instalador.md) | El hub distribuye el agente Linux y su instalador | Aceptado |
+| [0033](0033-atribucion-del-consumo-de-cpu.md) | Atribución del consumo de CPU por consumidor | Propuesto |
 
 ## Estado del proyecto
 

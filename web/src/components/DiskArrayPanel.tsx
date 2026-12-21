@@ -3,6 +3,7 @@ import type { Inventory, Job } from "../api";
 import type { Disk, DiskGroup, DiskUsage } from "../disks";
 import { groupDisks, isNearlyFull, nearlyFullDiskCount, sumUsage, worstDiskState } from "../disks";
 import { hasSnapraidInventory, latestSnapraidParity, mdParityLines } from "../parity";
+import MDMismatchNote from "./MDMismatchNote";
 import NarrowCollapse from "./NarrowCollapse";
 import { formatBytes } from "../bytes";
 import { useTranslation } from "../i18n";
@@ -160,9 +161,13 @@ function ParityStatus({ inventory, jobs }: { inventory: Inventory | null; jobs: 
         if (line.running) {
           return <p key={line.device} className="inventory-reported">{t.parityMDRunning(line.device, kind, t.parityMDAction[line.action ?? "unknown"], percentText(line.percent))}</p>;
         }
+        const mismatch = line.mismatches === null ? t.diskValueUnknown : t.parityMDSectors(String(line.mismatches));
         return (
           <p key={line.device} className="inventory-reported">
-            {t.parityMDIdle(line.device, kind, t.parityMDAction[line.lastAction ?? "unknown"], line.mismatches === null ? t.diskValueUnknown : String(line.mismatches))}
+            {t.parityMDIdle(line.device, kind, t.parityMDAction[line.lastAction ?? "unknown"], mismatch)}
+            {/* The hub keeps only the latest inventory snapshot, so no
+                previous completed check is available to compare with. */}
+            <MDMismatchNote kind={line.kind} count={line.mismatches} lastAction={line.lastAction} previous={null} />
           </p>
         );
       })}

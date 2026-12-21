@@ -91,6 +91,45 @@ describe("DiskArrayPanel", () => {
     expect(parity).not.toContain("25 / 100");
   });
 
+  const mdArray = (level: string, attrs: Record<string, string>) => [{ id: "m", name: "m", attrs: { device: "/dev/md0", array_type: "storage.mdraid", array_level: level, parity_action: "idle", ...attrs } }];
+
+  it("keeps a zero mirror count quiet", () => {
+    const html = render(mdArray("raid1", { parity_last_action: "check", parity_mismatch_count: "0" }), []);
+    expect(html).toContain("discrepancias: 0 sectores");
+    expect(html).not.toContain("disk-usage-warning");
+    expect(html).not.toContain("intercambio");
+  });
+
+  it("explains a mirror count in sectors and says the previous check is unknown", () => {
+    // The hub keeps only the latest inventory snapshot, so the panel never
+    // has a previous completed check to compare with.
+    const html = render(mdArray("raid1", { parity_last_action: "check", parity_mismatch_count: "3328" }), []);
+    expect(html).toContain("discrepancias: 3328 sectores");
+    expect(html).toContain("última comprobación");
+    expect(html).toContain("intercambio");
+    expect(html).toContain("Se desconoce la comprobación anterior");
+    expect(html).not.toContain("disk-usage-warning");
+  });
+
+  it("warns about a parity mismatch after a check, but keeps zero quiet", () => {
+    expect(render(mdArray("raid5", { parity_last_action: "check", parity_mismatch_count: "3" }), [])).toContain('class="disk-usage-warning">En un arreglo con paridad');
+    const zero = render(mdArray("raid5", { parity_last_action: "check", parity_mismatch_count: "0" }), []);
+    expect(zero).toContain("discrepancias: 0 sectores");
+    expect(zero).not.toContain("disk-usage-warning");
+  });
+
+  it("keeps the unknown text when the mismatch count is absent", () => {
+    const html = render(mdArray("raid1", { parity_last_action: "check" }), []);
+    expect(html).toContain("discrepancias: —");
+    expect(html).not.toContain("sectores");
+  });
+
+  it("does not attribute a count to a check when the last action is unknown", () => {
+    const html = render(mdArray("raid5", { parity_mismatch_count: "3" }), []);
+    expect(html).toContain("No se conoce ninguna comprobación completada");
+    expect(html).not.toContain("disk-usage-warning");
+  });
+
   it("does not print a number for an md action without usable progress", () => {
     const html = render([{ id: "m", name: "m", attrs: { device: "/dev/md1", array_type: "storage.mdraid", array_level: "raid6", parity_action: "check", parity_progress: "none" } }], []);
     expect(html).toContain("progreso desconocido");

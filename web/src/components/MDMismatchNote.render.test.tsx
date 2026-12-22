@@ -33,6 +33,7 @@ describe("MDMismatchNote", () => {
   it("says the previous value is unknown instead of guessing a trend", () => {
     const html = render("mirror", 3328, "check", null);
     expect(html).toContain(es.parityMDTrendUnknown);
+    expect(html).not.toMatch(/estable|inocua/i);
     expect(html).not.toContain("disk-usage-warning");
   });
 
@@ -49,6 +50,15 @@ describe("MDMismatchNote", () => {
     expect(html).toContain(es.parityMDMismatchUnverified);
     expect(html).not.toContain("disk-usage-warning");
     expect(html).not.toContain(es.parityMDParityReading);
+  });
+
+  it("describes mirror mismatches without assuming corruption or a trend", () => {
+    expect(en.parityMDMirrorReading).toContain("does not necessarily mean");
+    expect(en.parityMDMirrorReading).toContain("most common cause");
+    expect(es.parityMDMirrorReading).toContain("no implica necesariamente");
+    expect(es.parityMDMirrorReading).toContain("causa más común");
+    expect(en.parityMDMirrorReading).not.toMatch(/stable|harmless/i);
+    expect(es.parityMDMirrorReading).not.toMatch(/estable|inocua/i);
   });
 
   it("never recommends a repair or calls the disk failed in either locale", () => {

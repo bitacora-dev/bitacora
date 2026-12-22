@@ -391,7 +391,7 @@ export const en: Dictionary = {
     repair: "Sectors rewritten by the last repair; md counts whole blocks, so fewer sectors may actually have differed.",
   },
   parityMDMismatchUnverified: "No completed check is known, so this count says nothing yet.",
-  parityMDMirrorReading: "On a mirror a stable count is usually harmless: a page that changes while it is being written, typically swap, leaves the copies different without damaging data. md does not tell which copy is correct.",
+  parityMDMirrorReading: "On a mirror a mismatch does not necessarily mean data is corrupted. The most common cause is a page changing while it is being written, typically swap. md does not tell which copy is correct.",
   parityMDParityReading: "On a parity array a mismatch is a real inconsistency: needs attention.",
   parityMDTrendUnknown: "The previous check is unknown, so whether the count grew cannot be told.",
   parityMDTrendStable: (previous) => `Not higher than the previous check (${previous}).`,

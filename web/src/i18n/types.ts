@@ -348,6 +348,14 @@ export interface Dictionary {
   parityMDKind: Record<"parity" | "mirror", string>;
   parityMDAction: Record<"resync" | "recover" | "check" | "repair" | "reshape" | "idle" | "frozen" | "unknown", string>;
   parityMDRunning: (device: string, kind: string, action: string, progress: string) => string;
+  parityMDSectors: (count: string) => string;
+  parityMDMismatchUnit: Record<"check" | "repair", string>;
+  parityMDMismatchUnverified: string;
+  parityMDMirrorReading: string;
+  parityMDParityReading: string;
+  parityMDTrendUnknown: string;
+  parityMDTrendStable: (previous: string) => string;
+  parityMDTrendGrown: (previous: string) => string;
   parityMDIdle: (device: string, kind: string, lastAction: string, mismatches: string) => string;
   paritySnapraidKind: Record<"sync" | "scrub", string>;
   paritySnapraidRunning: (kind: string, progress: string) => string;

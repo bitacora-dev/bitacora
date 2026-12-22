@@ -112,7 +112,7 @@ describe("DiskArrayPanel", () => {
   });
 
   it("warns about a parity mismatch after a check, but keeps zero quiet", () => {
-    expect(render(mdArray("raid5", { parity_last_action: "check", parity_mismatch_count: "3" }), [])).toContain('class="disk-usage-warning">En un arreglo con paridad');
+    expect(render(mdArray("raid5", { parity_last_action: "check", parity_mismatch_count: "3" }), [])).toContain('class="disk-usage-warning">En una matriz con paridad');
     const zero = render(mdArray("raid5", { parity_last_action: "check", parity_mismatch_count: "0" }), []);
     expect(zero).toContain("discrepancias: 0 sectores");
     expect(zero).not.toContain("disk-usage-warning");

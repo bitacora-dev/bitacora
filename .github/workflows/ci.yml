@@ -85,7 +85,7 @@ jobs:
           fi
 
       - name: Publish Linux amd64 journald agent
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: bitacora-agent-linux-amd64-journald
           path: dist/bitacora-agent-linux-amd64-journald
@@ -234,7 +234,7 @@ jobs:
           cat dist/linux-amd64.tar.gz.sha256
 
       - name: Publish the agent kit checksum
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: agent-kit-linux-amd64-sha256
           path: |

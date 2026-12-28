@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { InventoryItem, Job } from "./api";
-import { latestSnapraidParity, mdKind, mdParityLines, mdProgressPercent, snapraidKind } from "./parity";
+import { latestSnapraidParity, mdMismatchReading, mdKind, mdParityLines, mdProgressPercent, snapraidKind } from "./parity";
 
 const job = (name: string, status: Job["status"], stats: Record<string, unknown> | undefined, started = "2026-10-08T10:00:00Z"): Job => ({
   id: name + started, job_name: name, host_id: "h", started_at: started, finished_at: "2026-10-08T11:00:00Z", duration_seconds: 1,
@@ -67,5 +67,40 @@ describe("snapraid", () => {
     ]);
     expect(latest?.kind).toBe("sync");
     expect(latest?.status).toBe("success");
+  });
+});
+
+describe("mdMismatchReading", () => {
+  it("has nothing to explain when the count is absent or zero", () => {
+    expect(mdMismatchReading("mirror", null, "check", null)).toEqual({ kind: "none" });
+    expect(mdMismatchReading("parity", null, "check", null)).toEqual({ kind: "none" });
+    expect(mdMismatchReading("mirror", 0, "check", 5)).toEqual({ kind: "none" });
+    expect(mdMismatchReading("parity", 0, "check", null)).toEqual({ kind: "none" });
+  });
+
+  it("does not read a count that no completed check or repair produced", () => {
+    expect(mdMismatchReading("parity", 10, null, null)).toEqual({ kind: "unverified" });
+    expect(mdMismatchReading("parity", 10, "resync", null)).toEqual({ kind: "unverified" });
+    expect(mdMismatchReading("mirror", 10, "recover", 2)).toEqual({ kind: "unverified" });
+  });
+
+  it("warns on any non-zero parity count after a check or repair, whatever the trend", () => {
+    expect(mdMismatchReading("parity", 1, "check", null)).toEqual({ kind: "parity", severity: "warning" });
+    expect(mdMismatchReading("parity", 8, "check", 8)).toEqual({ kind: "parity", severity: "warning" });
+    expect(mdMismatchReading("parity", 8, "repair", 100)).toEqual({ kind: "parity", severity: "warning" });
+  });
+
+  it("does not guess a mirror trend on the first observation", () => {
+    expect(mdMismatchReading("mirror", 3328, "check", null)).toEqual({ kind: "mirror", trend: "unknown", severity: "info" });
+  });
+
+  it("keeps an equal or lower mirror count informational", () => {
+    expect(mdMismatchReading("mirror", 3328, "check", 3328)).toEqual({ kind: "mirror", trend: "stable", severity: "info" });
+    expect(mdMismatchReading("mirror", 128, "check", 3328)).toEqual({ kind: "mirror", trend: "stable", severity: "info" });
+  });
+
+  it("warns only when a mirror count grew since the previous check", () => {
+    expect(mdMismatchReading("mirror", 3329, "check", 3328)).toEqual({ kind: "mirror", trend: "grown", severity: "warning" });
+    expect(mdMismatchReading("mirror", 128, "repair", 0)).toEqual({ kind: "mirror", trend: "grown", severity: "warning" });
   });
 });

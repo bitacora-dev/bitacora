@@ -509,7 +509,16 @@ export default function App() {
   }
 
   if (hostsLoaded && hosts.length > 0 && showFleetOverview(fleetView, hosts.length)) {
-    return <main className="dashboard-shell"><header className="fleet-header"><Brand /></header><FleetOverview hosts={fleet} onSelect={goToHost} staleSince={lastFleetSuccess !== null && fleetRefreshIsStale(lastFleetSuccess, fleetClock) ? lastFleetSuccess : undefined} /></main>;
+    // Enrolling a server is not tied to any host, so the overview offers it
+    // too. Re-enrolling is host-specific and stays in the host bar.
+    const closeFleetAddServer = () => { setAddServerOpen(false); setReplaceHost(null); };
+    return <main className="dashboard-shell">
+      <header className="fleet-header">
+        <Brand />
+        <button type="button" onClick={() => { setReplaceHost(null); setAddServerOpen((open) => !open || replaceHost !== null); }} className="link-button">{t.addServerButton}</button>
+      </header>
+      {addServerOpen && replaceHost === null && <AddServerPanel key="new" pollIntervalMs={POLL_INTERVAL_MS} onClose={closeFleetAddServer} onViewHost={(id) => { void fetchHosts().then((next) => { setHosts(next); goToHost(id); }); }} />}
+      <FleetOverview hosts={fleet} onSelect={goToHost} staleSince={lastFleetSuccess !== null && fleetRefreshIsStale(lastFleetSuccess, fleetClock) ? lastFleetSuccess : undefined} /></main>;
   }
 
   if (!accessibleHost) {
@@ -548,7 +557,7 @@ export default function App() {
   return (
     <main className="dashboard-shell">
       <HostBar
-        onFleet={() => { const url = new URL(window.location.href); url.searchParams.delete("host_id"); window.history.replaceState(null, "", url); setFleetView("open"); }}
+        onFleet={() => { const url = new URL(window.location.href); url.searchParams.delete("host_id"); window.history.replaceState(null, "", url); setAddServerOpen(false); setReplaceHost(null); setFleetView("open"); }}
         hostID={hostID}
         host={selectedHost}
         hosts={hosts}

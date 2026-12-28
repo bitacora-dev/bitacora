@@ -38,6 +38,31 @@ export function mdProgressPercent(raw: string | undefined): number | null {
   return Math.floor((done / total) * 100);
 }
 
+// What the md mismatch count can honestly be said to mean. Sources: the
+// kernel's Documentation/admin-guide/md.rst (mismatch_cnt) and mdadm's md(4)
+// "SCRUBBING AND MISMATCHES".
+//
+// - The count is in sectors, reset when a check/repair starts, and only says
+//   something once one has run; after anything else it is not read.
+// - On RAID4/5/6 any mismatch is a real inconsistency.
+// - On RAID1/10 software can leave copies different without corrupting data
+//   (typically swap pages changed in flight), so only growth between checks
+//   is worth a warning. Without a previous value the trend is unknown, never
+//   guessed.
+export type MDMismatchReading =
+  | { kind: "none" }
+  | { kind: "unverified" }
+  | { kind: "parity"; severity: "warning" }
+  | { kind: "mirror"; trend: "unknown" | "stable" | "grown"; severity: "info" | "warning" };
+
+export function mdMismatchReading(kind: MDKind, count: number | null, lastAction: MDAction | null, previous: number | null): MDMismatchReading {
+  if (count === null || count <= 0) return { kind: "none" };
+  if (lastAction !== "check" && lastAction !== "repair") return { kind: "unverified" };
+  if (kind === "parity") return { kind: "parity", severity: "warning" };
+  if (previous === null) return { kind: "mirror", trend: "unknown", severity: "info" };
+  return count > previous ? { kind: "mirror", trend: "grown", severity: "warning" } : { kind: "mirror", trend: "stable", severity: "info" };
+}
+
 export interface MDParityLine {
   device: string;
   kind: MDKind;

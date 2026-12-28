@@ -63,6 +63,14 @@ export interface Dictionary {
   fleetNotUpdatingSince: string;
   serverRevoked: string;
   fleetAttention: string;
+  fleetPending: string;
+  fleetNoIssues: string;
+  fleetUnreported: string;
+  fleetCauseUpdates: (count: number) => string;
+  fleetCauseJobs: (count: number) => string;
+  fleetCauseServices: (count: number) => string;
+  fleetCauseDisks: (count: number) => string;
+  fleetCauseEvents: (count: number) => string;
   fleetBack: string;
   fleetSample: string;
   fleetCPU: string;

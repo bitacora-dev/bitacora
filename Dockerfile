@@ -26,7 +26,7 @@ FROM --platform=linux/amd64 golang:1.27.5-bookworm@sha256:d4287285014a0f2664e061
 # 22.04 2.35). libsystemd is loaded at run time, so the systemd version of
 # this stage does not limit the target. build-agent-kit.sh fails if the agent
 # ends up needing a newer glibc than install.sh checks for.
-FROM --platform=linux/amd64 almalinux:8.10@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342 AS agentkit
+FROM --platform=linux/amd64 almalinux:10.3@sha256:ccf217024b3d5e268cc208d1edb384a1edee6359370cf6ea1ecbc42254e57375 AS agentkit
 RUN dnf -y install gcc systemd-devel binutils tar gzip findutils diffutils \
     && dnf clean all
 COPY --from=gotoolchain /usr/local/go /usr/local/go

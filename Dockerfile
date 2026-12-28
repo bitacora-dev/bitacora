@@ -16,7 +16,7 @@
 # under amd64 emulation (binfmt/QEMU, see packaging/README.md); the hub binary
 # and final stages stay native. The constant platform is intentional, hence
 # the FromPlatformFlagConstDisallowed skip on the first line.
-FROM --platform=linux/amd64 golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS gotoolchain
+FROM --platform=linux/amd64 golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS gotoolchain
 
 # ADR-0020/0032: bitacora-agent needs cgo and libsystemd for journald, so it
 # cannot be built in the Alpine stage. It is built on AlmaLinux 8 because the
@@ -40,7 +40,7 @@ COPY . .
 ARG SOURCE_COMMIT=unknown
 RUN packaging/scripts/build-agent-kit.sh /src /out/agent-kit "$SOURCE_COMMIT"
 
-FROM golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS build
+FROM golang:1.27.5-alpine3.25@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 
 WORKDIR /src
 COPY go.mod go.sum ./

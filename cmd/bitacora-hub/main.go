@@ -461,10 +461,12 @@ func newHubWithOptions(dataDir string, localAuth *hubauth.LocalStore, opts hubOp
 	// with no secret in them, served before any session exists and in setup
 	// mode alike — the machine running the installer never has a session.
 	// Exact paths only, like the icons above; websecurity budgets them per
-	// client address.
+	// client address. Registered for every method so that the kit handler,
+	// which serves only GET and HEAD, answers a wrong method with its own 405
+	// instead of the request falling through to the read API.
 	kitHandler := kit.Handler()
 	for _, path := range agentkit.Routes() {
-		mux.Handle("GET "+path, kitHandler)
+		mux.Handle(path, kitHandler)
 	}
 	mux.Handle("/auth/", auth.Handler())
 	mux.Handle("/", readSrv.Handler())

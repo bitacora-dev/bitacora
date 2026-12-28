@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/bitacora-dev/bitacora/internal/schema"
 )
 
 // MaxQueryRange bounds durable-block reads. The store has no global text
@@ -62,7 +64,10 @@ type Page struct {
 // that already match source/unit metadata, avoiding an indiscriminate scan of
 // every host or payload in the durable store.
 func (s *Store) Query(ctx context.Context, q Query) (Page, error) {
-	if q.HostID == "" || q.From.IsZero() || q.To.IsZero() || !q.To.After(q.From) {
+	if err := schema.ValidateHostID(q.HostID); err != nil {
+		return Page{}, fmt.Errorf("querying logs: %w", err)
+	}
+	if q.From.IsZero() || q.To.IsZero() || !q.To.After(q.From) {
 		return Page{}, fmt.Errorf("host_id and an ordered time range are required")
 	}
 	if q.To.Sub(q.From) > MaxQueryRange {
@@ -110,6 +115,9 @@ func (s *Store) candidateMetas(ctx context.Context, q Query) ([]BlockMeta, error
 	// A block can start shortly before midnight and extend into the range.
 	for day := q.From.UTC().AddDate(0, 0, -1).Truncate(24 * time.Hour); !day.After(q.To.UTC()); day = day.AddDate(0, 0, 1) {
 		dir := filepath.Join(s.baseDir, q.HostID, fmt.Sprintf("%04d", day.Year()), fmt.Sprintf("%02d", day.Month()), fmt.Sprintf("%02d", day.Day()))
+		if !within(s.baseDir, dir) {
+			return nil, fmt.Errorf("host_id resolves outside the store root")
+		}
 		files, err := os.ReadDir(dir)
 		if os.IsNotExist(err) {
 			continue

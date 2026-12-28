@@ -33,12 +33,29 @@ func (f *fakeHostRecords) CreateHost(_ context.Context, hostID, name string) err
 	return nil
 }
 
+func (f *fakeHostRecords) HostExists(_ context.Context, hostID string) (bool, error) {
+	for _, host := range f.hosts {
+		if host.ID == hostID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (f *fakeHostRecords) ListHosts(context.Context) ([]schema.Host, error) { return f.hosts, nil }
 
-func (f *fakeRegistrar) AddToken(hostID, plaintextToken string) error {
+func (f *fakeRegistrar) AddNewHostToken(_ context.Context, hostID, _, plaintextToken string) error {
 	if f.err != nil {
 		return f.err
 	}
+	f.mu.Lock()
+	for _, e := range f.entries {
+		if e.hostID == hostID {
+			f.mu.Unlock()
+			return transport.ErrHostAlreadyEnrolled
+		}
+	}
+	f.mu.Unlock()
 	hash, err := transport.HashToken(plaintextToken)
 	if err != nil {
 		return err
@@ -69,11 +86,8 @@ func (f *fakeRegistrar) verify(hostID, token string) bool {
 func newEnrollServer(t *testing.T, reg HostRegistrar) (*Server, string) {
 	t.Helper()
 	devices := NewDeviceTokenStore()
-	_, deviceToken, _, err := devices.Start(context.Background())
-	if err != nil {
-		t.Fatalf("minting device token: %v", err)
-	}
-	return &Server{Devices: devices, Hosts: reg}, deviceToken
+	deviceToken := pairDevice(t, devices)
+	return &Server{Devices: devices, Humans: sessionHeaderHuman{}, Hosts: reg}, deviceToken
 }
 
 func postHosts(t *testing.T, srv *Server, deviceToken, body string) *httptest.ResponseRecorder {
@@ -85,9 +99,7 @@ func postHosts(t *testing.T, srv *Server, deviceToken, body string) *httptest.Re
 		reader = strings.NewReader(body)
 	}
 	req := httptest.NewRequest(http.MethodPost, "/v1/hosts", reader)
-	if deviceToken != "" {
-		req.Header.Set("Authorization", "Bearer "+deviceToken)
-	}
+	authorize(req, deviceToken)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 	return rec
@@ -104,9 +116,9 @@ func decodeCreateHost(t *testing.T, rec *httptest.ResponseRecorder) CreateHostRe
 
 func TestCreateHost_GeneratesHostIDAndToken(t *testing.T) {
 	reg := &fakeRegistrar{}
-	srv, deviceToken := newEnrollServer(t, reg)
+	srv, _ := newEnrollServer(t, reg)
 
-	rec := postHosts(t, srv, deviceToken, "")
+	rec := postHosts(t, srv, asOperator, "")
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want %d (body %q)", rec.Code, http.StatusCreated, rec.Body.String())
 	}
@@ -128,10 +140,10 @@ func TestCreateHost_GeneratesHostIDAndToken(t *testing.T) {
 
 func TestCreateHost_PersistsOptionalName(t *testing.T) {
 	records := &fakeHostRecords{}
-	srv, deviceToken := newEnrollServer(t, &fakeRegistrar{})
+	srv, _ := newEnrollServer(t, &fakeRegistrar{})
 	srv.HostRecords = records
 
-	rec := postHosts(t, srv, deviceToken, `{"name":"Production"}`)
+	rec := postHosts(t, srv, asOperator, `{"name":"Production"}`)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusCreated)
 	}
@@ -185,10 +197,10 @@ func TestListHosts_EmptyListIsJSONArray(t *testing.T) {
 
 func TestCreateHost_EachCallIsDistinct(t *testing.T) {
 	reg := &fakeRegistrar{}
-	srv, deviceToken := newEnrollServer(t, reg)
+	srv, _ := newEnrollServer(t, reg)
 
-	first := decodeCreateHost(t, postHosts(t, srv, deviceToken, ""))
-	second := decodeCreateHost(t, postHosts(t, srv, deviceToken, ""))
+	first := decodeCreateHost(t, postHosts(t, srv, asOperator, ""))
+	second := decodeCreateHost(t, postHosts(t, srv, asOperator, ""))
 
 	if first.HostID == second.HostID {
 		t.Fatalf("two enrollments reused host_id %q", first.HostID)
@@ -202,9 +214,9 @@ func TestCreateHost_EachCallIsDistinct(t *testing.T) {
 // Argon2id hash reaches the store, so nothing can hand it back later.
 func TestCreateHost_StoresOnlyTheHash(t *testing.T) {
 	reg := &fakeRegistrar{}
-	srv, deviceToken := newEnrollServer(t, reg)
+	srv, _ := newEnrollServer(t, reg)
 
-	got := decodeCreateHost(t, postHosts(t, srv, deviceToken, ""))
+	got := decodeCreateHost(t, postHosts(t, srv, asOperator, ""))
 
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
@@ -220,9 +232,9 @@ func TestCreateHost_StoresOnlyTheHash(t *testing.T) {
 
 func TestCreateHost_AcceptsCallerSuppliedHostID(t *testing.T) {
 	reg := &fakeRegistrar{}
-	srv, deviceToken := newEnrollServer(t, reg)
+	srv, _ := newEnrollServer(t, reg)
 
-	rec := postHosts(t, srv, deviceToken, `{"host_id":"01J8XQZK9V2M0000000000000A"}`)
+	rec := postHosts(t, srv, asOperator, `{"host_id":"01J8XQZK9V2M0000000000000A"}`)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want %d (body %q)", rec.Code, http.StatusCreated, rec.Body.String())
 	}
@@ -278,24 +290,24 @@ func TestCreateHost_NoBootstrapExceptionWithoutPairedDevices(t *testing.T) {
 // A Server built without a device store must not silently serve host
 // enrollment unauthenticated the way requireDeviceToken lets read routes
 // through.
-func TestCreateHost_WithoutDeviceStoreIsUnavailable(t *testing.T) {
+func TestCreateHost_WithoutAHumanBoundaryIsRefused(t *testing.T) {
 	reg := &fakeRegistrar{}
 	srv := &Server{Hosts: reg}
 
 	rec := postHosts(t, srv, "", "")
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusServiceUnavailable)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
 	}
 	if len(reg.entries) != 0 {
-		t.Fatal("a host was enrolled with no device-token auth configured")
+		t.Fatal("a host was enrolled with no human boundary configured")
 	}
 }
 
 func TestCreateHost_WithoutRegistrarIsUnavailable(t *testing.T) {
-	srv, deviceToken := newEnrollServer(t, nil)
+	srv, _ := newEnrollServer(t, nil)
 	srv.Hosts = nil
 
-	rec := postHosts(t, srv, deviceToken, "")
+	rec := postHosts(t, srv, asOperator, "")
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusServiceUnavailable)
 	}
@@ -315,9 +327,9 @@ func TestCreateHost_RejectsBadRequests(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			reg := &fakeRegistrar{}
-			srv, deviceToken := newEnrollServer(t, reg)
+			srv, _ := newEnrollServer(t, reg)
 
-			rec := postHosts(t, srv, deviceToken, tc.body)
+			rec := postHosts(t, srv, asOperator, tc.body)
 			if rec.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want %d (body %q)", rec.Code, http.StatusBadRequest, rec.Body.String())
 			}
@@ -343,9 +355,9 @@ func TestCreateHost_RejectsNonPost(t *testing.T) {
 
 func TestCreateHost_RegistrarFailureIsNotReportedAsSuccess(t *testing.T) {
 	reg := &fakeRegistrar{err: context.DeadlineExceeded}
-	srv, deviceToken := newEnrollServer(t, reg)
+	srv, _ := newEnrollServer(t, reg)
 
-	rec := postHosts(t, srv, deviceToken, "")
+	rec := postHosts(t, srv, asOperator, "")
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
 	}

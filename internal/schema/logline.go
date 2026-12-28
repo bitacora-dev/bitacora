@@ -23,8 +23,8 @@ type LogLine struct {
 
 // Validate enforces the minimal required fields.
 func (l LogLine) Validate() error {
-	if l.HostID == "" {
-		return fmt.Errorf("log line: host_id is required")
+	if err := ValidateHostID(l.HostID); err != nil {
+		return fmt.Errorf("log line: %w", err)
 	}
 	if l.Source == "" {
 		return fmt.Errorf("log line: source is required")

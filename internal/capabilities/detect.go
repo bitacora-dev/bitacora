@@ -21,6 +21,7 @@ type Config struct {
 	Root string
 
 	SystemdDirs     []string
+	SystemBusSocket []string
 	JournaldDirs    []string
 	SyslogFiles     []string
 	DpkgStatus      string
@@ -61,6 +62,7 @@ type Config struct {
 var DefaultConfig = Config{
 	Root:            "/",
 	SystemdDirs:     []string{"/run/systemd/system"},
+	SystemBusSocket: []string{"/run/dbus/system_bus_socket", "/var/run/dbus/system_bus_socket"}, // D-Bus well-known system bus address
 	JournaldDirs:    []string{"/run/systemd/journal", "/var/log/journal"},
 	SyslogFiles:     []string{"/var/log/syslog", "/var/log/messages"},
 	DpkgStatus:      "/var/lib/dpkg/status",
@@ -185,6 +187,17 @@ func detectOne(cfg Config, cap collector.Capability) Status {
 			return Status{Available: true, Detail: "/run/systemd/system present"}
 		}
 		return Status{Available: false, Reason: "no systemd runtime directory"}
+
+	case InitSystemdBus:
+		// A D-Bus daemon on a host booted with another init system does
+		// not make systemd's API available, so both are required.
+		if _, ok := cfg.anyExists(cfg.SystemdDirs); !ok {
+			return Status{Available: false, Reason: "no systemd runtime directory"}
+		}
+		if path, ok := cfg.anyExists(cfg.SystemBusSocket); ok {
+			return Status{Available: true, Detail: path}
+		}
+		return Status{Available: false, Reason: "system bus socket not found"}
 
 	case LogsJournald:
 		if _, ok := cfg.anyExists(cfg.JournaldDirs); ok {

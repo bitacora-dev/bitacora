@@ -1,6 +1,7 @@
 package hubapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/bitacora-dev/bitacora/internal/actionconfirm"
 	"github.com/bitacora-dev/bitacora/internal/hubauth"
+	"github.com/bitacora-dev/bitacora/internal/transport"
 	"github.com/bitacora-dev/bitacora/proto/bitacorapb"
 )
 
@@ -44,7 +46,12 @@ func (s *Server) handleActionToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body actionRequest
-	if err := strictDecodeActionRequest(r, &body); err != nil {
+	if err := strictDecodeActionRequest(w, r, &body); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeBodyError(w, err)
+			return
+		}
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -82,7 +89,12 @@ func (s *Server) handleActionConfirmation(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var body actionConfirmationRequest
-	if err := strictDecodeActionRequest(r, &body); err != nil {
+	if err := strictDecodeActionRequest(w, r, &body); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeBodyError(w, err)
+			return
+		}
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -94,10 +106,14 @@ func (s *Server) handleActionConfirmation(w http.ResponseWriter, r *http.Request
 	if s.hostOutOfOperateScope(w, r, body.HostID) {
 		return
 	}
-	err := s.Actions.Confirm(r.Context(), actionconfirm.ConfirmInput{
+	err := s.Actions.Confirm(verifyContext(r).Context(), actionconfirm.ConfirmInput{
 		Subject: identity.Subject, HostID: body.HostID, Operation: operation, RequestID: body.RequestID,
 		Token: body.ActionToken, NetworkOrigin: r.RemoteAddr,
 	})
+	if transport.AbortsVerification(err) {
+		writeVerifierBusy(w)
+		return
+	}
 	if err != nil {
 		status := http.StatusInternalServerError
 		message := "confirming package operation"
@@ -108,6 +124,8 @@ func (s *Server) handleActionConfirmation(w http.ResponseWriter, r *http.Request
 			status, message = http.StatusConflict, "action token already used"
 		case errors.Is(err, actionconfirm.ErrTokenExpired):
 			status, message = http.StatusGone, "action token expired"
+		case errors.Is(err, actionconfirm.ErrOrderInProgress):
+			status, message = http.StatusConflict, "an operation of this kind is already pending or running on this host"
 		}
 		writeJSONError(w, status, message)
 		return
@@ -130,8 +148,8 @@ func (s *Server) actionIdentity(w http.ResponseWriter, r *http.Request) (hubauth
 	return human, true
 }
 
-func strictDecodeActionRequest(r *http.Request, target any) error {
-	decoder := json.NewDecoder(r.Body)
+func strictDecodeActionRequest(w http.ResponseWriter, r *http.Request, target any) error {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBodyBytes))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil {
 		return err
@@ -154,4 +172,42 @@ func packageOperation(value string) (bitacorapb.PackageOperation, bool) {
 	default:
 		return bitacorapb.PackageOperation_PACKAGE_OPERATION_UNSPECIFIED, false
 	}
+}
+
+func (s *Server) handlePackageOrderStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if _, ok := s.actionIdentity(w, r); !ok {
+		return
+	}
+	hostID, requestID := r.URL.Query().Get("host_id"), r.URL.Query().Get("request_id")
+	if hostID == "" || requestID == "" {
+		writeJSONError(w, http.StatusBadRequest, "host_id and request_id are required")
+		return
+	}
+	if s.hostOutOfOperateScope(w, r, hostID) {
+		return
+	}
+	source, ok := s.Actions.(interface {
+		PackageOrderStatus(context.Context, string, string) (actionconfirm.OrderStatus, error)
+	})
+	if !ok {
+		writeJSONError(w, http.StatusServiceUnavailable, "order status unavailable")
+		return
+	}
+	status, err := source.PackageOrderStatus(r.Context(), hostID, requestID)
+	if errors.Is(err, actionconfirm.ErrOrderNotFound) {
+		writeJSONError(w, http.StatusNotFound, "order not found")
+		return
+	}
+	if err != nil {
+		// A storage failure is not "not found": the dashboard would otherwise
+		// conclude the order vanished while it may still run.
+		writeJSONError(w, http.StatusInternalServerError, "order status unavailable")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(status)
 }

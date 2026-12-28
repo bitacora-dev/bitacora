@@ -30,18 +30,8 @@ func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, ok := bearerToken(r)
+	hostID, ok := s.authenticate(w, r)
 	if !ok {
-		http.Error(w, "missing bearer token", http.StatusUnauthorized)
-		return
-	}
-	hostID, ok, err := s.Tokens.Lookup(r.Context(), token)
-	if err != nil {
-		http.Error(w, "auth error", http.StatusInternalServerError)
-		return
-	}
-	if !ok {
-		http.Error(w, "invalid token", http.StatusUnauthorized)
 		return
 	}
 

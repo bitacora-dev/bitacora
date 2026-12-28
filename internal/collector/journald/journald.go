@@ -55,6 +55,11 @@ const maxEntriesPerCollect = 500
 // production.
 const DefaultCursorPath = "/var/lib/bitacora/journald.cursor"
 
+// CursorConfigKey is the agent-level Config key for the cursor file. The
+// agent passes one flat Config to every collector, and "cursor_path" is also
+// read by the operations collector, so the agent uses this key instead.
+const CursorConfigKey = "journald_cursor_file"
+
 // Collector emits log lines read from the systemd journal.
 type Collector struct {
 	open       OpenFunc
@@ -94,6 +99,9 @@ func (c *Collector) Init(ctx context.Context, cfg collector.Config, host *collec
 	c.sysRoot = "/sys"
 	c.procRoot = "/proc"
 	if v, ok := cfg["cursor_path"].(string); ok && v != "" {
+		c.cursorPath = v
+	}
+	if v, ok := cfg[CursorConfigKey].(string); ok && v != "" {
 		c.cursorPath = v
 	}
 	if v, ok := cfg["sys_root"].(string); ok && v != "" {

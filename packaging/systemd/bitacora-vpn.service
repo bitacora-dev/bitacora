@@ -12,9 +12,22 @@ ExecStart=/usr/libexec/bitacora/bitacora-vpn
 # needs the host's real network namespace to read real interface state.
 # It still makes no outbound connections of its own; wg's netlink query
 # and tailscale's local Unix socket are both local IPC, not network I/O.
+#
+# Group=bitacora, not CAP_DAC_OVERRIDE (ADR-0005, least privilege). The state
+# directory /var/lib/bitacora is bitacora:bitacora 0750 and the spool inside it
+# is root:bitacora 0750 (packaging/scripts/provision-user.sh). Root without
+# CAP_DAC_OVERRIDE/CAP_DAC_READ_SEARCH is neither owner nor member of the
+# state directory, so it cannot traverse it and writing the spool fails with
+# EACCES. The bitacora group grants exactly the r-x it needs there, and as the
+# primary group it also makes each entry root:bitacora 0640, which the agent
+# can read; SupplementaryGroups=bitacora alone would leave entries root:root
+# because the spool directory is not setgid. No capability is added.
 User=root
+Group=bitacora
 NoNewPrivileges=yes
 ProtectSystem=strict
 CapabilityBoundingSet=CAP_NET_ADMIN
 ReadWritePaths=/var/lib/bitacora/spool
-RuntimeMaxSec=60
+# Type=oneshot ignores RuntimeMaxSec=; the start timeout is the bound. The
+# helper gives up on its own after 15s and still writes its entry.
+TimeoutStartSec=60

@@ -2,6 +2,12 @@
 
 - **Estado:** Aceptado — cliente nativo **rechazado**, PWA como alternativa
 - **Fecha:** 2026-08-28
+- **Enmienda parcialmente:** ADR-0027 y ADR-0032 en lo que aceptaban el token de
+  dispositivo para emitir códigos de alta y mutar hosts (ver «Enmienda 2026-12-13»).
+
+> **Enmienda (2026-12-13):** el emparejamiento ya no tiene ruta anónima, el token
+> de dispositivo es de solo lectura y se puede listar y revocar. Ver la sección
+> «Enmienda 2026-12-13: emparejamiento con sesión y ciclo de vida del token».
 
 ## Contexto
 
@@ -118,3 +124,53 @@ PWA y para cualquier cliente de terceros que alguien quiera escribir.
 - El endpoint `GET /v1/summary?host_id=...` debe devolver todo lo necesario para
   pintar la pantalla principal en una sola petición. Es el contrato del que
   dependerán tanto el widget como la barra de menús.
+
+## Enmienda 2026-12-13: emparejamiento con sesión y ciclo de vida del token
+
+La decisión original dejaba pasar sin credencial el primer emparejamiento, cuando
+aún no existía ningún token de dispositivo, y daba al token el mismo poder que a
+una sesión para dar de alta servidores. Tras ADR-0019, ADR-0023 y ADR-0025 todo el
+resto del hub exige una persona identificada, y esa excepción era la única vía
+anónima a un token con lectura de toda la flota y capacidad de crear credenciales
+de ingesta. Se sustituye por estas reglas:
+
+- **Emparejar exige sesión humana, siempre.** `POST /v1/devices/pair` requiere una
+  sesión con `operate` sobre todos los servidores (el token resultante lee todos
+  ellos y no entiende de alcance, ADR-0023). Ya no existe el «primer
+  emparejamiento anónimo» ni se acepta un token de dispositivo para emparejar otro.
+  Con el hub en estado de instalación (ADR-0025) la ruta responde 503, como el resto.
+- **Reclamar también exige sesión.** `POST /v1/devices/claim` requiere una sesión
+  humana que pueda leer todos los servidores (`AllHosts.View`, ADR-0023) además del
+  código: el token resultante lee toda la flota y no entiende de alcance, así que
+  quien lo recibe no puede tener menos alcance que el token. Una sesión sin ese
+  permiso recibe 403 y no consume el código. El dispositivo que escanea el QR abre `/?pair=<código>`;
+  la interfaz está detrás de `requireHuman`, así que inicia sesión (con `return_to`)
+  y reclama ya autenticado: exigirlo no rompe el flujo. El código sigue siendo
+  de un solo uso y caduca a los 5 minutos. Con 32 bits de entropía el código no
+  se protege por tamaño sino por contexto: un solo uso, vida de 5 minutos, el
+  límite por dirección que el middleware compartido aplica a `pair` y `claim`, y
+  el requisito de sesión, que impide sondearlo de forma anónima.
+- **El token de dispositivo es de solo lectura.** Crear hosts, emitir códigos de
+  alta, rotar o revocar credenciales de ingesta y escribir la visibilidad de
+  unidades requieren sesión humana con `operate` (ADR-0023). La lectura
+  (`/v1/summary`, `/v1/hosts`, etc.) no cambia.
+- **Ciclo de vida.** La tabla `device_tokens` gana `label`, `last_used_at` y
+  `revoked_at`. `GET /v1/devices` lista los dispositivos activos y
+  `POST /v1/devices/{id}/revoke` revoca uno; ambos exigen sesión. La revocación
+  surte efecto en la siguiente petición (no hay caché de verificación). La fila
+  revocada se conserva con su fecha, por auditoría. La interfaz lo muestra bajo el
+  QR de emparejamiento.
+- **Sin filas huérfanas.** El hash del token se guarda al reclamar, no al iniciar el
+  emparejamiento; un código que caduca sin reclamarse no deja nada en SQLite.
+
+### Impacto en la migración
+
+- Las columnas nuevas se añaden al arrancar de forma idempotente (todas nulas o con
+  valor por defecto): una base existente se abre sin pasos manuales y sus tokens
+  siguen valiendo, sin etiqueta y sin último uso.
+- Las filas huérfanas que ya hubiera de versiones anteriores no se pueden
+  distinguir de un token válido; se muestran en la lista como «Dispositivo N, sin
+  usar» y se pueden revocar desde ahí.
+- **Rompe** a quien emparejara sin sesión, y a los scripts que llamaran con un token
+  de dispositivo a `POST /v1/hosts`, `POST /v1/enrollments`, `POST /v1/hosts/{id}/rotate`,
+  `POST /v1/hosts/{id}/revoke` o `PUT/DELETE /v1/unit-visibility`: deben usar una sesión.

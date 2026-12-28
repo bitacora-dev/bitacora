@@ -61,15 +61,15 @@ func (s HostScope) SeesEveryHost() bool {
 // identity alone.
 //
 // Both sources that produce a human session today are whole-installation
-// operators, and they stay that way:
+// operators, and they stay that way, but an OIDC identity counts only after
+// the Authenticator checked it against the allowlist (2026-12 amendment to
+// ADR-0019): that check marks the identity with an unexported flag, so an
+// identity built anywhere else, or one not on the list, gets nothing here.
 //
 //   - local:operator is the single local subject ADR-0023 defines, granted
 //     view and operate on all hosts by the installation itself.
-//   - An OIDC subject is a person the operator's own IdP vouched for. ADR-0019
-//     makes that session the human boundary and the hub holds no per-subject
-//     authorization for it. Returning an empty scope here would not restrict
-//     such a deployment, it would blank its dashboard, which is a regression
-//     no ADR asked for.
+//   - An allowlisted OIDC identity is a person the operator named and the
+//     operator's IdP vouched for.
 //
 // Agent and device tokens never reach this function: they are not human
 // identities and ADR-0023 keeps them separate from human scope.
@@ -77,7 +77,7 @@ func ScopeFor(identity Identity) HostScope {
 	switch {
 	case identity.Source == sourceLocal && identity.Subject == localOperatorSubject:
 		return HostScope{AllHosts: HostCapabilities{View: true, Operate: true}}
-	case identity.Source == sourceOIDC && identity.Subject != "":
+	case identity.Source == sourceOIDC && identity.Subject != "" && identity.allowed:
 		return HostScope{AllHosts: HostCapabilities{View: true, Operate: true}}
 	default:
 		return HostScope{}

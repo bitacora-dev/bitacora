@@ -401,3 +401,22 @@ func TestCollector_CloseClosesReader(t *testing.T) {
 		t.Fatal("expected Close to close the underlying reader")
 	}
 }
+
+// The agent hands every collector one flat Config, where "cursor_path" is
+// also read by the operations collector; the agent therefore sets the
+// journald cursor through its own key.
+func TestCollector_CursorFileConfigKeySetsCursorPath(t *testing.T) {
+	cursorPath := filepath.Join(t.TempDir(), "journald.cursor")
+	c := New()
+	c.open = fakeOpen([]Entry{sampleEntry("line", "6", "cursor-final")})
+
+	if err := c.Init(context.Background(), collector.Config{CursorConfigKey: cursorPath}, &collector.HostInfo{ID: "host-a"}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := c.Collect(context.Background(), &recordingSink{}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got, err := os.ReadFile(cursorPath); err != nil || string(got) != "cursor-final" {
+		t.Fatalf("cursor file = %q, %v; want cursor-final", got, err)
+	}
+}

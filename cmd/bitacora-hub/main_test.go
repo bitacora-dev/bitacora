@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -125,10 +126,7 @@ severity: error
 		t.Fatal("expected ntfy notification from event alert rule")
 	}
 
-	_, deviceToken, _, err := h.devices.Start(context.Background())
-	if err != nil {
-		t.Fatalf("minting device token: %v", err)
-	}
+	deviceToken := pairDevice(t, h.devices)
 	req, err := http.NewRequest(http.MethodGet, baseURL+"/v1/summary?host_id="+hostID+"&window=1h", nil)
 	if err != nil {
 		t.Fatalf("building summary request: %v", err)
@@ -212,10 +210,7 @@ func TestIngestEndToEnd(t *testing.T) {
 		t.Fatalf("sending batch to /v1/ingest: %v", err)
 	}
 
-	_, deviceToken, _, err := h.devices.Start(context.Background())
-	if err != nil {
-		t.Fatalf("minting device token: %v", err)
-	}
+	deviceToken := pairDevice(t, h.devices)
 
 	req, err := http.NewRequest(http.MethodGet, baseURL+"/v1/summary?host_id="+hostID+"&window=1h", nil)
 	if err != nil {
@@ -291,15 +286,7 @@ func TestDevicePairingSurvivesHubRebuild(t *testing.T) {
 		t.Fatalf("first newHub: %v", err)
 	}
 
-	code, token, _, err := first.devices.Start(context.Background())
-	if err != nil {
-		first.Close()
-		t.Fatalf("starting pairing: %v", err)
-	}
-	if claimed, ok := first.devices.Claim(context.Background(), code); !ok || claimed != token {
-		first.Close()
-		t.Fatalf("claiming pairing = (%q, %v), want (%q, true)", claimed, ok, token)
-	}
+	token := pairDevice(t, first.devices)
 	first.Close()
 
 	rebuilt, err := newHub(dataDir)
@@ -315,12 +302,12 @@ func TestDevicePairingSurvivesHubRebuild(t *testing.T) {
 	if !valid {
 		t.Fatal("expected paired device token to remain valid after hub rebuild")
 	}
-	hasAny, err := rebuilt.devices.HasAnyToken(context.Background())
+	listed, err := rebuilt.devices.List(context.Background())
 	if err != nil {
-		t.Fatalf("checking persisted device tokens: %v", err)
+		t.Fatalf("listing persisted device tokens: %v", err)
 	}
-	if !hasAny {
-		t.Fatal("expected rebuilt device store to report at least one token")
+	if len(listed) != 1 {
+		t.Fatalf("expected rebuilt device store to list the paired device, got %+v", listed)
 	}
 }
 
@@ -330,50 +317,34 @@ func TestDevicePairingSurvivesHubRebuild(t *testing.T) {
 // an ingest token that really works against /v1/ingest, with no SSH and no
 // -add-token anywhere in the path.
 func TestEnrollHostFromWebAPIThenIngest(t *testing.T) {
-	h, err := newHub(t.TempDir())
-	if err != nil {
-		t.Fatalf("newHub: %v", err)
-	}
-	defer h.Close()
+	h, baseURL, session := newSignedInHub(t)
+	deviceToken := pairDevice(t, h.devices)
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	httpSrv := &http.Server{Handler: h2c.NewHandler(h.handler, &http2.Server{})}
-	go func() {
-		_ = httpSrv.Serve(ln)
-	}()
-	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = httpSrv.Shutdown(ctx)
-	}()
-
-	baseURL := "http://" + ln.Addr().String()
-
-	_, deviceToken, _, err := h.devices.Start(context.Background())
-	if err != nil {
-		t.Fatalf("minting device token: %v", err)
-	}
-
-	// Without the device token the same request must not enroll anything.
-	unauth, err := http.Post(baseURL+"/v1/hosts", "application/json", nil)
-	if err != nil {
-		t.Fatalf("POST /v1/hosts without a device token: %v", err)
-	}
-	unauth.Body.Close()
-	if unauth.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated POST /v1/hosts: status %d, want %d", unauth.StatusCode, http.StatusUnauthorized)
+	// Neither anonymous nor device-token callers may enroll anything.
+	for name, credential := range map[string]string{"anonymous": "", "device token": deviceToken} {
+		anon, err := http.NewRequest(http.MethodPost, baseURL+"/v1/hosts", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if credential != "" {
+			anon.Header.Set("Authorization", "Bearer "+credential)
+		}
+		unauth, err := http.DefaultClient.Do(anon)
+		if err != nil {
+			t.Fatalf("POST /v1/hosts as %s: %v", name, err)
+		}
+		unauth.Body.Close()
+		if unauth.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("POST /v1/hosts as %s: status %d, want %d", name, unauth.StatusCode, http.StatusUnauthorized)
+		}
 	}
 
 	req, err := http.NewRequest(http.MethodPost, baseURL+"/v1/hosts", nil)
 	if err != nil {
 		t.Fatalf("building enrollment request: %v", err)
 	}
-	req.Header.Set("Authorization", "Bearer "+deviceToken)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := session.Do(req)
 	if err != nil {
 		t.Fatalf("POST /v1/hosts: %v", err)
 	}
@@ -477,10 +448,7 @@ func TestLegacyAddTokenIngestRecoversHostRecord(t *testing.T) {
 		t.Fatalf("ingesting with legacy token: %v", err)
 	}
 
-	_, deviceToken, _, err := h.devices.Start(context.Background())
-	if err != nil {
-		t.Fatalf("minting device token: %v", err)
-	}
+	deviceToken := pairDevice(t, h.devices)
 	req, err := http.NewRequest(http.MethodGet, "http://"+ln.Addr().String()+"/v1/hosts", nil)
 	if err != nil {
 		t.Fatalf("building host list request: %v", err)
@@ -532,10 +500,7 @@ func TestEnrolledTokenIsBoundToItsHost(t *testing.T) {
 
 	baseURL := "http://" + ln.Addr().String()
 
-	_, deviceToken, _, err := h.devices.Start(context.Background())
-	if err != nil {
-		t.Fatalf("minting device token: %v", err)
-	}
+	deviceToken := pairDevice(t, h.devices)
 
 	req, err := http.NewRequest(http.MethodPost, baseURL+"/v1/hosts", nil)
 	if err != nil {
@@ -560,5 +525,105 @@ func TestEnrolledTokenIsBoundToItsHost(t *testing.T) {
 	}
 	if _, err := client.Send(context.Background(), batch); err == nil {
 		t.Fatal("a web-issued token was accepted for a host_id it isn't bound to")
+	}
+}
+
+func TestRunAddToken_RejectsInvalidHostID(t *testing.T) {
+	dataDir := t.TempDir()
+	for _, spec := range []string{"../evil:tok", "a/b:tok", "..:tok", "has space:tok"} {
+		if err := runAddToken(dataDir, spec); err == nil {
+			t.Errorf("runAddToken(%q): expected an error", spec)
+		}
+	}
+}
+
+// pairDevice runs a whole pairing against devices and returns the token the
+// claim handed out, which is what a paired browser holds.
+func pairDevice(t testing.TB, devices *hubapi.DeviceTokenStore) string {
+	t.Helper()
+	code, _, err := devices.Start(context.Background())
+	if err != nil {
+		t.Fatalf("starting pairing: %v", err)
+	}
+	token, ok, err := devices.Claim(context.Background(), code, "test device")
+	if err != nil || !ok {
+		t.Fatalf("claiming pairing: ok=%v err=%v", ok, err)
+	}
+	return token
+}
+
+// TestDevicePairingAndRevocationThroughTheRealHub drives ADR-0014 as the web
+// UI does: a signed-in person starts a pairing, a browser claims it, the
+// device token reads, and revoking the device cuts it off on the next call.
+func TestDevicePairingAndRevocationThroughTheRealHub(t *testing.T) {
+	_, baseURL, session := newSignedInHub(t)
+
+	call := func(client *http.Client, method, path, bearer, body string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequest(method, baseURL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(raw)
+	}
+
+	if status, _ := call(http.DefaultClient, http.MethodPost, "/v1/devices/pair", "", ""); status != http.StatusUnauthorized {
+		t.Fatalf("anonymous pairing on a hub with no device: status %d, want 401", status)
+	}
+	status, body := call(session, http.MethodPost, "/v1/devices/pair", "", "")
+	if status != http.StatusOK {
+		t.Fatalf("pairing with a session: status %d (%s)", status, body)
+	}
+	var pairing struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal([]byte(body), &pairing); err != nil || pairing.Code == "" {
+		t.Fatalf("pairing response %q: %v", body, err)
+	}
+	if status, _ := call(http.DefaultClient, http.MethodPost, "/v1/devices/claim", "", `{"code":"`+pairing.Code+`"}`); status != http.StatusUnauthorized {
+		t.Fatalf("anonymous claim: status %d, want 401", status)
+	}
+	status, body = call(session, http.MethodPost, "/v1/devices/claim", "", `{"code":"`+pairing.Code+`","label":"phone"}`)
+	if status != http.StatusOK {
+		t.Fatalf("claim with a session: status %d (%s)", status, body)
+	}
+	var claimed struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal([]byte(body), &claimed); err != nil || claimed.Token == "" {
+		t.Fatalf("claim response %q: %v", body, err)
+	}
+
+	if status, _ := call(http.DefaultClient, http.MethodGet, "/v1/hosts", claimed.Token, ""); status != http.StatusOK {
+		t.Fatalf("device token read: status %d, want 200", status)
+	}
+	if status, _ := call(http.DefaultClient, http.MethodPost, "/v1/devices/pair", claimed.Token, ""); status != http.StatusUnauthorized {
+		t.Fatalf("a device token must not pair another device: status %d, want 401", status)
+	}
+
+	status, body = call(session, http.MethodGet, "/v1/devices", "", "")
+	if status != http.StatusOK || !strings.Contains(body, `"label":"phone"`) {
+		t.Fatalf("device list: status %d (%s)", status, body)
+	}
+	var devices []struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(body), &devices); err != nil || len(devices) != 1 {
+		t.Fatalf("device list %q: %v", body, err)
+	}
+	if status, body := call(session, http.MethodPost, fmt.Sprintf("/v1/devices/%d/revoke", devices[0].ID), "", ""); status != http.StatusOK {
+		t.Fatalf("revoke: status %d (%s)", status, body)
+	}
+	if status, _ := call(http.DefaultClient, http.MethodGet, "/v1/hosts", claimed.Token, ""); status != http.StatusUnauthorized {
+		t.Fatalf("revoked device token read: status %d, want 401", status)
 	}
 }

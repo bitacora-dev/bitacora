@@ -22,6 +22,8 @@ func (s *Sampler) sampleCPU(out *Sample) {
 	if err != nil {
 		return
 	}
+	out.ProcsRunnable = uint32(stat.ProcessesRunning)
+	out.ProcsBlockedD = uint32(stat.ProcessesBlocked)
 
 	ids := make([]int64, 0, len(stat.CPU))
 	for id := range stat.CPU {

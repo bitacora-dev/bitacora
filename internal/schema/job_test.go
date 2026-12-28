@@ -82,3 +82,15 @@ func TestJobStatus_Valid(t *testing.T) {
 		t.Error("expected bogus status to be invalid")
 	}
 }
+
+func TestJob_Validate_PeerHostID(t *testing.T) {
+	j := validJob()
+	j.PeerHostID = "peer-host.1"
+	if err := j.Validate(); err != nil {
+		t.Fatalf("valid peer rejected: %v", err)
+	}
+	j.PeerHostID = "../peer"
+	if err := j.Validate(); err == nil {
+		t.Fatal("expected a path-like peer_host_id to be rejected")
+	}
+}

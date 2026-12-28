@@ -105,7 +105,11 @@ func (s *SQLiteStore) InsertJob(ctx context.Context, job schema.Job) error {
 		if err != nil {
 			return err
 		}
-		_, err = db.ExecContext(ctx, `INSERT INTO jobs (id,job_name,host_id,started_at,finished_at,duration_seconds,status,exit_code,signal,stats_json,peer_host_id,trigger,next_expected,log_refs_json,schema) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`, job.ID, job.JobName, job.HostID, job.StartedAt.UnixMilli(), job.FinishedAt.UnixMilli(), job.DurationSecond, string(job.Status), job.ExitCode, job.Signal, stats, job.PeerHostID, job.Trigger, nullableMillis(job.NextExpected), refs, job.Schema)
+		// A terminal job finishes the running job of the same host with that id
+		// (jobs are reported running first, then terminal, through this same
+		// ingest path). Anything else that already exists is left as it is:
+		// terminal is final, and another host cannot rewrite this host's job.
+		_, err = db.ExecContext(ctx, `INSERT INTO jobs (id,job_name,host_id,started_at,finished_at,duration_seconds,status,exit_code,signal,stats_json,peer_host_id,trigger,next_expected,log_refs_json,schema) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET finished_at=excluded.finished_at,duration_seconds=excluded.duration_seconds,status=excluded.status,exit_code=excluded.exit_code,signal=excluded.signal,stats_json=CASE WHEN jobs.job_name IN ('refresh-package-cache','apply-pending-package-updates') THEN jobs.stats_json ELSE excluded.stats_json END,peer_host_id=excluded.peer_host_id,trigger=excluded.trigger,next_expected=excluded.next_expected,log_refs_json=excluded.log_refs_json,schema=excluded.schema WHERE jobs.status='running' AND jobs.host_id=excluded.host_id`, job.ID, job.JobName, job.HostID, job.StartedAt.UnixMilli(), job.FinishedAt.UnixMilli(), job.DurationSecond, string(job.Status), job.ExitCode, job.Signal, stats, job.PeerHostID, job.Trigger, nullableMillis(job.NextExpected), refs, job.Schema)
 		return err
 	})
 }
@@ -122,7 +126,7 @@ func (s *SQLiteStore) CreateJob(ctx context.Context, job schema.Job) error {
 		if err != nil {
 			return err
 		}
-		_, err = db.ExecContext(ctx, `INSERT INTO jobs (id,job_name,host_id,started_at,status,schema) VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`, job.ID, job.JobName, job.HostID, job.StartedAt.UnixMilli(), string(job.Status), job.Schema)
+		_, err = db.ExecContext(ctx, `INSERT INTO jobs (id,job_name,host_id,started_at,status,schema,trigger) VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET started_at=CASE WHEN jobs.trigger='package-order-picked' AND excluded.trigger IN ('systemd-path','package-order-active') THEN excluded.started_at ELSE jobs.started_at END,trigger=excluded.trigger,stats_json=CASE WHEN jobs.trigger='package-order-picked' THEN json_object('picked_up_at_ms',jobs.started_at) ELSE jobs.stats_json END WHERE jobs.host_id=excluded.host_id AND jobs.job_name=excluded.job_name AND jobs.status='running' AND jobs.trigger IN ('package-order-picked','systemd-path','package-order-active','package-order-stalled') AND (excluded.trigger IN ('package-order-active','package-order-stalled') OR (excluded.trigger='systemd-path' AND jobs.trigger='package-order-picked')) AND jobs.job_name IN ('refresh-package-cache','apply-pending-package-updates')`, job.ID, job.JobName, job.HostID, job.StartedAt.UnixMilli(), string(job.Status), job.Schema, job.Trigger)
 		return err
 	})
 }

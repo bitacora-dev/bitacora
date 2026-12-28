@@ -9,13 +9,22 @@ func TestScopeForGrantsTheInitialLocalOperatorEveryHost(t *testing.T) {
 	}
 }
 
-// An OIDC subject is vouched for by the operator's own IdP and ADR-0019 holds
-// no per-subject authorization in the hub. Granting it nothing here would not
-// restrict such a deployment, it would blank its dashboard.
-func TestScopeForKeepsOIDCDeploymentsReadable(t *testing.T) {
-	scope := ScopeFor(Identity{Source: sourceOIDC, Subject: "person@example.test"})
+// An OIDC identity the Authenticator checked against the allowlist keeps the
+// whole-installation reach ADR-0019 gave it. The marker is unexported, so only
+// the Authenticator can produce it.
+func TestScopeForKeepsAllowlistedOIDCDeploymentsReadable(t *testing.T) {
+	scope := ScopeFor(Identity{Source: sourceOIDC, Subject: "person@example.test", allowed: true})
 	if !scope.SeesEveryHost() || !scope.CanOperate("any-host") {
 		t.Fatalf("OIDC scope = %#v, want the ADR-0019 boundary to keep its reach", scope)
+	}
+}
+
+// Defense in depth: an OIDC identity built by any code path other than the
+// allowlist-checking Authenticator gets nothing, whatever its subject.
+func TestScopeForGrantsNothingToAnOIDCIdentityTheAllowlistNeverApproved(t *testing.T) {
+	scope := ScopeFor(Identity{Source: sourceOIDC, Subject: "person@example.test"})
+	if scope.SeesEveryHost() || scope.CanView("any-host") || scope.CanOperate("any-host") {
+		t.Fatalf("unapproved OIDC scope = %#v, want nothing", scope)
 	}
 }
 

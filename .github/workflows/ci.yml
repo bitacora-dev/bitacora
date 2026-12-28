@@ -118,3 +118,133 @@ jobs:
 
       - name: gitleaks
         run: gitleaks detect --source . --config .gitleaks.toml --no-git
+
+  package-executor-systemd:
+    # ADR-0022: the package executor only works if its systemd sandbox lets
+    # apt and dpkg do their job, which unit tests cannot show. GitHub's
+    # Ubuntu runners boot a real systemd and allow passwordless sudo, so this
+    # job installs the real units as packaging/README.md describes and drives
+    # refresh, a conffile upgrade, a failing upgrade and a timed-out upgrade
+    # through them. --isolate-sources keeps only the script's local test
+    # repository, so the runner's own pending updates are never applied.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build the package executor
+        run: CGO_ENABLED=0 go build -o dist/bitacora-package-executor ./cmd/bitacora-package-executor
+
+      - name: Install the test repository tooling and Java runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y apt-utils openjdk-17-jre-headless ca-certificates-java
+          apt-get download ca-certificates-java
+          mv ca-certificates-java_*.deb ca-certificates-java-test.deb
+
+      - name: Run the executor through its real systemd units
+        run: >-
+          sudo packaging/scripts/check-package-executor.sh
+          --install "$PWD" "$PWD/dist/bitacora-package-executor"
+          --isolate-sources
+          --jit-deb "$PWD/ca-certificates-java-test.deb"
+
+      - name: Executor journal
+        if: always()
+        run: sudo journalctl -u bitacora-package-executor.service -u bitacora-package-executor.path --no-pager | tail -100
+
+  helper-units-systemd:
+    # ADR-0005: the spool helpers only work if their systemd sandbox can reach
+    # the directory tree provision-user.sh creates and the agent can read what
+    # they publish, which unit tests cannot show. GitHub's Ubuntu runners boot
+    # a real systemd and allow passwordless sudo, so this job provisions the
+    # host, installs the real units, starts each helper once and checks the
+    # entry it leaves. The runner has no SMART-capable disk, no VPN and no dnf:
+    # each helper must still exit 0 and publish its entry.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build the spool helpers
+        run: |
+          for h in bitacora-smart bitacora-vpn bitacora-dnf; do
+            CGO_ENABLED=0 go build -o "dist/$h" "./cmd/$h"
+          done
+
+      - name: Run the helpers through their real systemd units
+        run: sudo packaging/scripts/check-helper-units.sh --install "$PWD" "$PWD/dist"
+
+      - name: Helper journal
+        if: always()
+        run: sudo journalctl -u bitacora-smart.service -u bitacora-vpn.service -u bitacora-dnf.service --no-pager | tail -100
+
+  hub-image-non-root:
+    # The hub image runs the hub as uid 10001 and migrates volumes written by
+    # older (root) images by itself. Unit tests cannot show that: it needs the
+    # real image, a real Docker daemon and real file ownership.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the hub image
+        run: docker build --build-arg SOURCE_COMMIT=${{ github.sha }} -t bitacora-hub:nonroot .
+
+      - name: Check the unprivileged hub and the volume migration
+        run: packaging/scripts/check-hub-non-root.sh bitacora-hub:nonroot
+
+  agent-install-systemd:
+    # ADR-0032: the hub image carries the agent kit and the installer, and
+    # the installer must leave a working, unprivileged agent on a fresh
+    # machine. Unit tests cannot show that: it needs the real image, a real
+    # systemd and real ownership on disk. GitHub's Ubuntu runners boot systemd
+    # and run Docker, so this job builds the image, runs the hub from it, and
+    # runs the installer here the way the panel's one-line command does. Every
+    # assertion is in check-agent-install.sh and fails the job.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the hub image with the agent kit
+        run: docker build --build-arg SOURCE_COMMIT=${{ github.sha }} -t bitacora-hub:ci .
+
+      - name: Extract the agent kit checksum from the image
+        # ADR-0032: a value for this commit that does not come from a hub, to
+        # compare the hub's /v1/agent/linux-amd64.tar.gz.sha256 against. The
+        # kit build is reproducible (sorted members, fixed mtimes and owners,
+        # gzip -n, -trimpath), so the same commit yields the same checksum.
+        run: |
+          mkdir -p dist
+          id=$(docker create bitacora-hub:ci)
+          docker cp "$id:/usr/share/bitacora/agent-kit/linux-amd64.tar.gz" dist/
+          docker cp "$id:/usr/share/bitacora/agent-kit/linux-amd64.tar.gz.sha256" dist/
+          docker rm "$id"
+          (cd dist && sha256sum --check linux-amd64.tar.gz.sha256)
+          echo "${{ github.sha }}" >dist/COMMIT
+          cat dist/linux-amd64.tar.gz.sha256
+
+      - name: Publish the agent kit checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-kit-linux-amd64-sha256
+          path: |
+            dist/linux-amd64.tar.gz.sha256
+            dist/COMMIT
+          if-no-files-found: error
+
+      - name: Install the agent from the hub image and check it
+        run: sudo packaging/scripts/check-agent-install.sh bitacora-hub:ci "${{ github.sha }}"
+
+      - name: Agent journal
+        if: always()
+        run: sudo journalctl -u bitacora-agent.service --no-pager | tail -100

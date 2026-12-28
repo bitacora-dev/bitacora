@@ -81,8 +81,8 @@ func TestCollector_NoSourcesYieldsEmptySnapshotNotError(t *testing.T) {
 	if err := c.Collect(context.Background(), sink); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(sink.inventories) != 1 || len(sink.inventories[0].Items) != 0 {
-		t.Fatalf("expected an empty (not missing) snapshot, got %+v", sink.inventories)
+	if len(sink.inventories) != 1 || len(sink.inventories[0].Items) != 1 {
+		t.Fatalf("expected only action capability metadata, got %+v", sink.inventories)
 	}
 }
 
@@ -108,7 +108,7 @@ func TestCollector_ReportsLocalActionAvailabilityAsNonPackageMetadata(t *testing
 	if attrs == nil {
 		t.Fatalf("expected action metadata, got %+v", sink.inventories[0].Items)
 	}
-	if attrs["refresh_package_cache"] != "true" || attrs["apply_pending_package_updates"] != "false" || attrs["package_cache_max_age_seconds"] != "3600" {
+	if attrs["refresh_package_cache"] != "true" || attrs["apply_pending_package_updates"] != "false" || attrs["package_cache_max_age_seconds"] != "3600" || attrs["executor_binary"] == "" || attrs["executor_path_unit"] == "" || attrs["executor_service_unit"] == "" {
 		t.Fatalf("unexpected action metadata: %+v", attrs)
 	}
 }

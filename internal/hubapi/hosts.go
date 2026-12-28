@@ -18,7 +18,7 @@ import (
 // hostIDMaxLen bounds an operator-supplied host_id. A generated one is a
 // 26-character ULID (schema.LoadOrCreateHostID); the extra room is for
 // hosts enrolled with an id that came from somewhere else.
-const hostIDMaxLen = 64
+const hostIDMaxLen = schema.HostIDMaxLen
 
 // ingestTokenBytes is the entropy behind a generated ingest token, same
 // size as the device tokens minted in devicetoken.go.
@@ -42,14 +42,22 @@ const DefaultRotationGrace = 15 * time.Minute
 // on sqlitetokenstore (a fake is enough in tests). The real
 // implementation is *sqlitetokenstore.Store, the same one
 // `bitacora-hub -add-token` writes through.
+//
+// AddNewHostToken must refuse, atomically and with
+// transport.ErrHostAlreadyEnrolled, a host_id that already has any credential
+// (revoked ones included): POST /v1/hosts creates hosts, it does not add
+// credentials to existing ones.
 type HostRegistrar interface {
-	AddToken(hostID, plaintextToken string) error
+	AddNewHostToken(ctx context.Context, hostID, label, plaintextToken string) error
 }
 
 // HostRecordStore persists metadata that is safe to expose to paired clients.
 // It intentionally contains no ingest token material.
 type HostRecordStore interface {
 	CreateHost(ctx context.Context, hostID, name string) error
+	// HostExists reports whether a host record exists for hostID, without
+	// listing the table.
+	HostExists(ctx context.Context, hostID string) (bool, error)
 	ListHosts(ctx context.Context) ([]schema.Host, error)
 }
 
@@ -78,26 +86,16 @@ const (
 	agentTokenPath  = "/etc/bitacora/token"
 )
 
+const createHostExistsMessage = "this host already exists; rotate its credential with POST /v1/hosts/{id}/rotate, or re-enroll it with an enrollment code issued for this server"
+
 // handleCreateHost implements POST /v1/hosts: it mints a host_id (or takes
 // the one the caller already has) plus a fresh ingest token, registers the
 // token's hash against that host_id, and returns the plaintext token once.
 //
 // Auth: authorizeHostMutation, the same guard the revoke and rotate routes
-// use — a signed-in person with ADR-0023 `operate`, or the device token
-// (ADR-0014) this route has always required. The device-token path is
-// unchanged for every existing client; what the human path adds is that a
-// verified session with operate no longer has to also present a device
-// token to enroll a server, which is the same reasoning requireDeviceToken
-// already applies to the read routes.
-//
-// What has not changed is that *something* is always required, including
-// when no device has ever been paired. handleDevicePair deliberately lets
-// the very first pairing through unauthenticated because there's no other
-// way to bootstrap a reader; that exception must not extend here.
-// Enrolling a host grants permanent *write* capability into the hub's
-// storage, so an unauthenticated caller reaching this route could inject
-// arbitrary metrics, events and logs for a host of their choosing. Read
-// bootstrapping and write provisioning are not the same risk.
+// use — a signed-in person with ADR-0023 `operate`. A device token no longer
+// works here: enrolling a host grants permanent *write* capability into the
+// hub's storage, and a read-only credential must not be able to mint it.
 func (s *Server) handleCreateHost(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -114,8 +112,7 @@ func (s *Server) handleCreateHost(w http.ResponseWriter, r *http.Request) {
 	}
 	// An empty body is the common case ("give me a brand new host"), and
 	// http.Request.Body yields io.EOF for it, so that isn't an error.
-	if err := decodeOptionalJSON(r, &body); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "malformed request body")
+	if !decodeJSONBody(w, r, &body, true) {
 		return
 	}
 
@@ -144,16 +141,32 @@ func (s *Server) handleCreateHost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.addHostToken(r.Context(), hostID, body.Name, ingestToken); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "registering ingest token")
-		return
-	}
-	if s.HostRecords != nil {
-		if err := s.HostRecords.CreateHost(r.Context(), hostID, body.Name); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "storing host")
+	// A caller-supplied host_id must not exist yet. The host table is read
+	// first (it is another store); the token side is the atomic insert
+	// below. Authorization has already run, so this answer reaches only a
+	// caller who may operate this host.
+	if body.HostID != "" && s.HostRecords != nil {
+		exists, err := s.HostRecords.HostExists(r.Context(), hostID)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "checking host")
+			return
+		}
+		if exists {
+			writeJSONErrorCode(w, http.StatusConflict, EnrollErrorHostAlreadyEnrolled, createHostExistsMessage)
 			return
 		}
 	}
+	if err := s.Hosts.AddNewHostToken(r.Context(), hostID, body.Name, ingestToken); err != nil {
+		if errors.Is(err, transport.ErrHostAlreadyEnrolled) {
+			writeJSONErrorCode(w, http.StatusConflict, EnrollErrorHostAlreadyEnrolled, createHostExistsMessage)
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, "registering ingest token")
+		return
+	}
+	// The credential is committed: the answer carries it even if the host
+	// record cannot be written (see recordEnrolledHost).
+	s.recordEnrolledHost(r.Context(), transport.EnrolledHost{HostID: hostID, Label: body.Name})
 
 	writeJSON(w, http.StatusCreated, CreateHostResponse{
 		HostID:     hostID,
@@ -336,8 +349,7 @@ func (s *Server) handleRotateHost(w http.ResponseWriter, r *http.Request) {
 		// is asking for the old credential to die now.
 		GraceSeconds *int `json:"grace_seconds"`
 	}
-	if err := decodeOptionalJSON(r, &body); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "malformed request body")
+	if !decodeJSONBody(w, r, &body, true) {
 		return
 	}
 	grace := DefaultRotationGrace
@@ -410,65 +422,33 @@ func (s *Server) hostMutationTarget(w http.ResponseWriter, r *http.Request) (str
 }
 
 // authorizeHostMutation guards every route that changes an ingest
-// credential: enrolling a host, revoking one and rotating one.
+// credential or a host's configuration: enrolling a host, revoking and
+// rotating its credential, issuing enrollment codes and unit visibility.
 //
-// A signed-in person needs ADR-0023 `operate` on the host, exactly as a
-// package action does — being allowed to look at a server is not being
-// allowed to cut off its telemetry. Without a human boundary configured, the
-// device token that POST /v1/hosts has always required is still the
-// credential, so existing clients keep working.
+// Only a signed-in person may. A device token (ADR-0014) is read-only, so a
+// leaked or lost one cannot mint ingest credentials or cut off telemetry;
+// without a human boundary configured nothing here is reachable at all.
 //
-// hostID is empty when the mutation does not name a host yet (creating a
-// host, or an unpinned enrollment code). A human caller then needs operate
-// on every host, because the host the grant would apply to does not exist.
+// A person needs ADR-0023 `operate` on the host, exactly as a package action
+// does — being allowed to look at a server is not being allowed to cut off
+// its telemetry. hostID is empty when the mutation does not name a host yet
+// (creating a host, or an unpinned enrollment code); a person then needs
+// operate on every host, because the host the grant would apply to does not
+// exist.
 func (s *Server) authorizeHostMutation(w http.ResponseWriter, r *http.Request, hostID string) bool {
-	if s.Humans != nil {
-		if _, ok := s.Humans.Identity(r); ok {
-			access := s.hostAccessFor(r)
-			if hostID == "" {
-				if !access.scope.AllHosts.Operate {
-					writeJSONError(w, http.StatusForbidden, "enrolling a host requires operate permission")
-					return false
-				}
-				return true
-			}
-			// Answers 404, never 403: ADR-0023 treats a host the identity
-			// cannot operate as one that does not exist.
-			return !s.hostOutOfOperateScope(w, r, hostID)
+	if !s.requireHumanSession(w, r) {
+		return false
+	}
+	if hostID == "" {
+		if !s.hostAccessFor(r).scope.AllHosts.Operate {
+			writeJSONError(w, http.StatusForbidden, "enrolling a host requires operate permission")
+			return false
 		}
+		return true
 	}
-	return s.hostMutationDeviceToken(w, r)
-}
-
-// hostMutationDeviceToken is the non-human path: the device token (ADR-0014)
-// that POST /v1/hosts has always demanded.
-//
-// It is required even when no device has ever been paired. handleDevicePair
-// lets the very first pairing through unauthenticated because there is no
-// other way to bootstrap a reader; that exception must not extend here.
-// Enrolling or rotating a host grants permanent *write* capability into the
-// hub's storage, so an unauthenticated caller reaching these routes could
-// inject arbitrary metrics, events and logs for a host of their choosing.
-func (s *Server) hostMutationDeviceToken(w http.ResponseWriter, r *http.Request) bool {
-	if s.Devices == nil {
-		writeJSONError(w, http.StatusServiceUnavailable, "this route requires device-token auth, which is not configured")
-		return false
-	}
-	token, ok := bearerToken(r)
-	if !ok {
-		writeJSONError(w, http.StatusUnauthorized, "missing bearer token")
-		return false
-	}
-	valid, err := s.Devices.Lookup(r.Context(), token)
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "checking device token")
-		return false
-	}
-	if !valid {
-		writeJSONError(w, http.StatusUnauthorized, "invalid device token")
-		return false
-	}
-	return true
+	// Answers 404, never 403: ADR-0023 treats a host the identity cannot
+	// operate as one that does not exist.
+	return !s.hostOutOfOperateScope(w, r, hostID)
 }
 
 // newHostID mints the identity a brand-new host is enrolled with.
@@ -494,17 +474,4 @@ func newIngestToken() (string, error) {
 // itself, while refusing anything that isn't a plain identifier: host_id
 // ends up in metric labels and storage keys, so shell metacharacters,
 // path separators and whitespace have no business in it.
-func validateHostID(id string) error {
-	if len(id) > hostIDMaxLen {
-		return fmt.Errorf("host_id is longer than %d characters", hostIDMaxLen)
-	}
-	for _, r := range id {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
-		case r == '-', r == '_', r == '.':
-		default:
-			return fmt.Errorf("host_id may only contain letters, digits, '-', '_' and '.'")
-		}
-	}
-	return nil
-}
+func validateHostID(id string) error { return schema.ValidateHostID(id) }

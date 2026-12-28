@@ -2,28 +2,52 @@
 Description=Bitácora package executor — runs one fixed ADR-0022 operation and exits
 After=network-online.target
 Wants=network-online.target
+# Every file the agent stages (a temporary file, then its rename) and the
+# helper's own cleanup change the watched directory, so one operation and its
+# acknowledgement start this unit about five times within a few seconds. The
+# default start limit (5 in 10s) then failed the path unit for good
+# ("unit-start-limit-hit") and no request was processed again until an
+# operator reset it. A start with nothing to do exits at once without changing
+# the directory, and the path unit's own trigger limit still stops a loop.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
 ExecStart=/usr/libexec/bitacora/bitacora-package-executor
 
 # The agent never starts this unit and cannot invoke a command. systemd-path
-# starts this ephemeral root helper after the agent atomically stages a request.
-# apt needs repository network access and its own package-state paths; no other
-# filesystem writes are available under ProtectSystem=strict.
+# starts this ephemeral root helper after the agent atomically stages a request
+# or an acknowledgement. The helper runs `apt-get update` or
+# `apt-get -y upgrade` with fixed arguments and, after a failed upgrade,
+# `dpkg --audit` and `apt-get check`; nothing else.
+#
+# An upgrade writes wherever packages install files (/usr, /etc, /boot,
+# /lib/modules, /var) and runs every upgraded package's maintainer scripts, so
+# the sandbox can only keep what a package upgrade does not need. Each setting
+# below was checked on Ubuntu 24.04 with a real upgrade and a kernel install
+# (see packaging/README.md, "Package executor sandbox"):
+#   removed NoNewPrivileges=yes  apt drops to its _apt user to download; with
+#                                it, setresuid fails with EPERM (exit 100).
+#   removed ProtectSystem=strict dpkg cannot unpack into /usr ("Read-only file
+#                                system"); =full and =yes keep /usr read-only.
+#   removed ProtectKernelModules kernel packages unpack into /lib/modules,
+#                                which it makes read-only.
+#   removed PrivateDevices       update-grub's grub-probe needs the real block
+#                                devices; the kernel postinst fails without.
+#   removed SystemCallFilter     @system-service SIGSYS-kills tools maintainer
+#                                scripts run (dmesg: syslog, ldconfig: chroot).
+#   removed MemoryDenyWriteExecute Java failed to mark executable memory during a package upgrade.
 User=root
-NoNewPrivileges=yes
-ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-PrivateDevices=yes
 ProtectKernelTunables=yes
-ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictNamespaces=yes
 LockPersonality=yes
-MemoryDenyWriteExecute=yes
-SystemCallFilter=@system-service
 SystemCallArchitectures=native
-ReadWritePaths=/var/lib/bitacora/package-actions /var/lib/apt /var/cache/apt /var/lib/dpkg /var/log/apt /var/log/dpkg /etc/apt
+
+# Backstop only. The helper bounds each operation itself (-operation-timeout,
+# 25 minutes by default and at most) and finishes everything 2 minutes before
+# this limit, so a timed-out upgrade is still reported, with the package
+# system's state. If systemd has to kill the helper here, no result is written.
 TimeoutStartSec=30min

@@ -66,8 +66,11 @@ func (s *MemoryTokenStore) Lookup(ctx context.Context, token string) (string, bo
 		if err := ctx.Err(); err != nil {
 			return "", false, err
 		}
-		match, err := VerifyToken(token, r.hash)
+		match, err := VerifyAgentTokenContext(ctx, token, r.hash)
 		if err != nil {
+			if AbortsVerification(err) {
+				return "", false, err
+			}
 			continue // a malformed stored hash shouldn't abort the whole lookup
 		}
 		if match {

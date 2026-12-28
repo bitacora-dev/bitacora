@@ -27,6 +27,17 @@ export interface TemperatureSeries {
   points: SeriesPoint[];
 }
 
+// SensorSeries mirrors hubapi.SensorSeries: one non-CPU hwmon sensor (a
+// board, chipset, NVMe or NIC temperature, or a fan in rpm). `device` is the
+// kernel device behind the chip and is "" for a virtual chip without one; it
+// tells apart two drives that both report chip "nvme" and sensor "composite".
+export interface SensorSeries {
+  chip: string;
+  device: string;
+  sensor: string;
+  points: SeriesPoint[];
+}
+
 // PublicSurface mirrors hubapi.PublicSurface: the signals the public_surface
 // collector reports on internet-facing hosts.
 //
@@ -144,6 +155,10 @@ export interface Summary {
   cpu: SeriesPoint[];
   cpu_cores: CPUSeries[];
   temperatures: TemperatureSeries[];
+  // Optional so a hub predating the hwmon fan/sensor series still renders:
+  // absent and empty both mean "no such sensor", never a zero reading.
+  sensor_temperatures?: SensorSeries[];
+  fans?: SensorSeries[];
   memory: SeriesPoint[];
   memory_total_bytes: SeriesPoint[];
   memory_available_bytes: SeriesPoint[];
@@ -176,9 +191,13 @@ export interface Summary {
   // scheduled job: the panel is then not drawn at all. The UI renders this
   // verdict and never recomputes lateness itself.
   scheduled_jobs?: ScheduledJobEvaluation[];
+  // Discovered systemd services visible by default (ADR-0031). Not rendered
+  // yet; typed so the contract is explicit.
+  services?: ServiceSummary[];
+  runners?: RunnerSummary[];
 }
 
-export type ScheduledJobState = "on_time" | "overdue" | "never_run" | "undeclared";
+export type ScheduledJobState = "on_time" | "overdue" | "never_run" | "undeclared" | "running" | "timer_inactive";
 
 export interface ScheduledJobEvaluation {
   job: string;
@@ -195,6 +214,42 @@ export interface ScheduledJobEvaluation {
   next_expected_at?: string;
   // Age of the absence measured from next_expected_at; only on overdue.
   overdue_seconds?: number;
+  // ADR-0031: "systemd" when a discovered timer triggers the job (even if it
+  // is also declared), "declared" otherwise. Absent from an older hub.
+  source?: "systemd" | "declared";
+  // The timer's calendar/monotonic expression, as text.
+  schedule?: string;
+  // Only on running: when the service started its current run.
+  running_since?: string;
+  last_finished_at?: string;
+  // The systemd Result of the service (e.g. "success", "exit-code").
+  last_result?: string;
+  last_exit_status?: number;
+  // Whether the hub shows the job by default; always true for declared jobs.
+  visible?: boolean;
+  origin?: string;
+  // The systemd inventory is older than the hub accepts as current.
+  stale?: boolean;
+}
+
+// A discovered systemd service (ADR-0031), as the summary lists it.
+export interface ServiceSummary {
+  unit: string;
+  description?: string;
+  active_state: string;
+  sub_state: string;
+  active_since?: string;
+  // Only when active_state is "failed".
+  last_result?: string;
+  origin: string;
+  visible: boolean;
+  stale: boolean;
+}
+
+export interface RunnerSummary {
+  unit: string; id: string; name: string; scope: string; service_state: string; sub_state: string;
+  status: "busy" | "idle" | "down" | "unknown"; busy_since?: string; active_since?: string;
+  origin: string; visible: boolean; stale: boolean;
 }
 
 export interface Job {
@@ -376,6 +431,23 @@ export async function fetchInventory(hostID: string, kind: string): Promise<Inve
   return res.json();
 }
 
+export async function fetchUnitVisibility(hostID: string): Promise<Record<string, boolean>> {
+  const token = getDeviceToken();
+  const response = await fetch(`/v1/unit-visibility?${new URLSearchParams({host_id: hostID})}`, {headers: token ? {Authorization: `Bearer ${token}`} : undefined});
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+}
+
+// Writes need the signed-in session (the cookie): device tokens are read-only.
+export async function setUnitVisibility(hostID: string, unit: string, visible: boolean | null): Promise<void> {
+  const response = await fetch(`/v1/unit-visibility?${new URLSearchParams({host_id: hostID, unit})}`, {
+    method: visible === null ? "DELETE" : "PUT",
+    headers: visible === null ? undefined : {"Content-Type": "application/json"},
+    ...(visible === null ? {} : {body: JSON.stringify({visible})}),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+}
+
 async function actionRequest<T>(path: string, body?: Record<string, string>): Promise<T> {
   const token = getDeviceToken();
   const res = await fetch(path, {
@@ -412,24 +484,63 @@ export function confirmAction(hostID: string, operation: PackageOperation, issue
   });
 }
 
+export function fetchPackageOrderStatus(hostID: string, requestID: string): Promise<{ state: "queued" | "picked" | "expired"; created_at: string; expires_at: string; picked_at?: string }> {
+  return actionRequest(`/v1/actions/package-operations/status?host_id=${encodeURIComponent(hostID)}&request_id=${encodeURIComponent(requestID)}`);
+}
+
 export function fetchJob(hostID: string, jobID: string, after: number): Promise<JobPoll> {
   return actionRequest(`/v1/jobs/${encodeURIComponent(jobID)}?host_id=${encodeURIComponent(hostID)}&after=${after}`);
 }
 
-export interface CreateHostResponse {
-  host_id: string;
-  token: string;
-  created_at: string;
-  host_id_path: string;
-  token_path: string;
+// POST /v1/enrollments (ADR-0027, ADR-0032). The code is readable only here:
+// the hub keeps its hash. agent_kit_available is absent on a hub older than
+// ADR-0032, which is not the same fact as false — see kitState.
+export interface CreateEnrollmentResponse {
+  code: string;
+  label?: string;
+  host_id?: string;
+  expires_at: string;
+  enroll_command: string;
+  agent_kit_available?: boolean;
 }
 
 export interface Host {
+  revoked?: boolean;
+  status?: string;
   id: string;
   name?: string;
   hostname?: string;
   agent_version?: string;
   last_seen_at?: string;
+  // When the host's current ingest credential was issued, and when it last
+  // authenticated. Absent for a host with no credential.
+  created_at?: string;
+  token_last_seen_at?: string;
+}
+
+export interface FleetHost extends Host {
+  reporting: "reporting" | "stale" | "unknown";
+  sample_at?: string;
+  cpu_percent?: number;
+  memory_percent?: number;
+  storage_percent?: number;
+  network_in?: number;
+  network_out?: number;
+  uptime_seconds?: number;
+  os?: string;
+  updates?: number;
+  jobs_attention?: number;
+  failed_services?: number;
+  disks_attention?: number;
+  events_attention?: number;
+}
+
+export async function fetchFleet(): Promise<FleetHost[]> {
+  const token = getDeviceToken();
+  const res = await fetch("/v1/fleet", { headers: token ? { Authorization: `Bearer ${token}` } : undefined });
+  if (!res.ok) throw new Error(`GET /v1/fleet -> ${res.status}`);
+  const hosts: unknown = await res.json();
+  return Array.isArray(hosts) ? hosts : [];
 }
 
 export async function fetchHosts(): Promise<Host[]> {
@@ -445,26 +556,29 @@ export async function fetchHosts(): Promise<Host[]> {
   return Array.isArray(hosts) ? hosts : [];
 }
 
-// Enrolls a new host and returns its ingest token. The plaintext token is
-// only ever readable in this response — the hub stores an Argon2id hash and
-// nothing can hand it back later, so the caller must show it immediately.
-export async function createHost(name?: string, hostID?: string): Promise<CreateHostResponse> {
-  const token = getDeviceToken();
-  const res = await fetch("/v1/hosts", {
+// Mints a single-use enrollment code for a new server. It replaces handing
+// out the permanent ingest token: the installer redeems the code on the new
+// machine, and the token never reaches this browser.
+// It needs the signed-in session (the cookie): device tokens are read-only.
+//
+// With hostID the code is issued for that existing server: redeeming it
+// replaces the server's credential and revokes the previous ones. Without it
+// the code can only create a server that does not exist yet.
+export async function createEnrollment(name?: string, hostID?: string): Promise<CreateEnrollmentResponse> {
+  const res = await fetch("/v1/enrollments", {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-    body: JSON.stringify({ ...(hostID ? { host_id: hostID } : {}), ...(name ? { name } : {}) }),
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...(name ? { name } : {}), ...(hostID ? { host_id: hostID } : {}) }),
   });
   if (!res.ok) {
     const body = await res.text();
-    throw new Error(`POST /v1/hosts -> ${res.status}: ${body}`);
+    throw new Error(`POST /v1/enrollments -> ${res.status}: ${body}`);
   }
   return res.json();
 }
 
+// Both pairing calls need the signed-in session (the cookie); the hub refuses
+// them otherwise, including for the very first device.
 export async function startPairing(): Promise<PairResponse> {
   const res = await fetch("/v1/devices/pair", { method: "POST" });
   if (!res.ok) {
@@ -474,15 +588,60 @@ export async function startPairing(): Promise<PairResponse> {
   return res.json();
 }
 
-export async function claimPairing(code: string): Promise<{ token: string }> {
+export async function claimPairing(code: string, label = ""): Promise<{ token: string }> {
   const res = await fetch("/v1/devices/claim", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ code }),
+    body: JSON.stringify({ code, label }),
   });
   if (!res.ok) {
     const body = await res.text();
     throw new Error(`POST /v1/devices/claim -> ${res.status}: ${body}`);
   }
   return res.json();
+}
+
+// A paired device as GET /v1/devices reports it. Token material never leaves
+// the hub, so there is nothing here that could be copied or replayed.
+export interface PairedDevice {
+  id: number;
+  label: string;
+  created_at: string;
+  last_used_at?: string;
+}
+
+export async function fetchDevices(): Promise<PairedDevice[]> {
+  const res = await fetch("/v1/devices");
+  if (!res.ok) {
+    const body = await res.text();
+    throw new Error(`GET /v1/devices -> ${res.status}: ${body}`);
+  }
+  const devices: unknown = await res.json();
+  return Array.isArray(devices) ? devices : [];
+}
+
+export async function revokeDevice(id: number): Promise<void> {
+  const res = await fetch(`/v1/devices/${encodeURIComponent(String(id))}/revoke`, { method: "POST" });
+  if (!res.ok) {
+    const body = await res.text();
+    throw new Error(`POST /v1/devices/${id}/revoke -> ${res.status}: ${body}`);
+  }
+}
+
+// A short, human name for the browser claiming a pairing, so the device list
+// is recognisable ("iPhone · Safari"). It is a convenience, never an identity.
+export function describeThisDevice(userAgent: string): string {
+  const system = /iPhone/.test(userAgent) ? "iPhone"
+    : /iPad/.test(userAgent) ? "iPad"
+    : /Android/.test(userAgent) ? "Android"
+    : /Macintosh|Mac OS X/.test(userAgent) ? "Mac"
+    : /Windows/.test(userAgent) ? "Windows"
+    : /Linux/.test(userAgent) ? "Linux"
+    : "";
+  const browser = /Edg\//.test(userAgent) ? "Edge"
+    : /Firefox|FxiOS/.test(userAgent) ? "Firefox"
+    : /Chrome|CriOS/.test(userAgent) ? "Chrome"
+    : /Safari/.test(userAgent) ? "Safari"
+    : "";
+  return [system, browser].filter(Boolean).join(" · ");
 }

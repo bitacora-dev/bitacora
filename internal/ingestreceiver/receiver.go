@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"log/slog"
-	"sync"
 	"time"
 
 	"github.com/bitacora-dev/bitacora/internal/logstore"
@@ -88,27 +87,6 @@ func New(metrics MetricAppender, events EventInserter, logs LogAppender, options
 	return r
 }
 
-// validationRejectionLimiter bounds diagnostic events by host, data name, and
-// stable reason. Rejected input must stay observable without allowing a broken
-// agent to turn one malformed sample per batch into an event flood.
-type validationRejectionLimiter struct {
-	mu   sync.Mutex
-	last map[string]time.Time
-}
-
-func (l *validationRejectionLimiter) allow(key string, now time.Time) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if last, ok := l.last[key]; ok && now.Sub(last) < validationRejectionInterval {
-		return false
-	}
-	if l.last == nil {
-		l.last = make(map[string]time.Time)
-	}
-	l.last[key] = now
-	return true
-}
-
 // Option configures an optional hub-side receive behavior.
 type Option func(*Receiver)
 
@@ -158,6 +136,7 @@ func (r *Receiver) ReceiveBatch(ctx context.Context, hostID string, batch *bitac
 
 	for _, m := range batch.GetMetrics() {
 		metric := protoToMetric(m)
+		metric.HostID = hostID // never trust the item: the token decides the host
 		if err := metric.Validate(); err != nil {
 			r.recordValidationRejection(ctx, hostID, "metric", m.GetName(), err)
 			continue
@@ -169,9 +148,13 @@ func (r *Receiver) ReceiveBatch(ctx context.Context, hostID string, batch *bitac
 
 	for _, e := range batch.GetEvents() {
 		event := protoToEvent(e)
+		event.HostID = hostID // never trust the item: the token decides the host
 		if err := event.Validate(); err != nil {
 			r.recordValidationRejection(ctx, hostID, "event", e.GetId(), err)
 			continue
+		}
+		if schema.ClampEventTime(&event, r.now()) {
+			r.recordClockOutOfRange(ctx, hostID)
 		}
 		if err := r.Events.InsertEvent(ctx, event); err != nil {
 			slog.Error("ingestreceiver: dropping event", "host_id", hostID, "batch_id", batchID, "event_id", e.GetId(), "err", err)
@@ -180,6 +163,7 @@ func (r *Receiver) ReceiveBatch(ctx context.Context, hostID string, batch *bitac
 
 	for _, l := range batch.GetLogLines() {
 		line := protoToLogLine(l)
+		line.HostID = hostID // never trust the item: the token decides the host
 		if err := line.Validate(); err != nil {
 			r.recordValidationRejection(ctx, hostID, "log", l.GetSource(), err)
 			continue
@@ -189,6 +173,12 @@ func (r *Receiver) ReceiveBatch(ctx context.Context, hostID string, batch *bitac
 			continue
 		}
 		if r.Processor != nil {
+			// Promoted events are clamped by the pipeline; surface the
+			// host's clock problem here, where the per-host limiter lives.
+			// The diagnostic is inserted directly, never through Process.
+			if schema.EventTimeOutOfWindow(line.TS, r.now()) {
+				r.recordClockOutOfRange(ctx, hostID)
+			}
 			if err := r.Processor.Process(ctx, line); err != nil {
 				slog.Error("ingestreceiver: processing persisted log line", "host_id", hostID, "batch_id", batchID, "source", l.GetSource(), "err", err)
 			}
@@ -201,6 +191,7 @@ func (r *Receiver) ReceiveBatch(ctx context.Context, hostID string, batch *bitac
 			continue
 		}
 		inventory := protoToInventory(i)
+		inventory.HostID = hostID // never trust the item: the token decides the host
 		if err := inventory.Validate(); err != nil {
 			r.recordValidationRejection(ctx, hostID, "inventory", i.GetKind(), err)
 			continue
@@ -215,6 +206,7 @@ func (r *Receiver) ReceiveBatch(ctx context.Context, hostID string, batch *bitac
 			continue
 		}
 		job := protoToJob(j)
+		job.HostID = hostID // never trust the item: the token decides the host
 		if err := job.Validate(); err != nil {
 			r.recordValidationRejection(ctx, hostID, "job", j.GetId(), err)
 			continue
@@ -231,7 +223,11 @@ func (r *Receiver) recordValidationRejection(ctx context.Context, hostID, dataKi
 	reason := validationErr.Error()
 	key := fmt.Sprintf("%s\x00%s\x00%s\x00%s", hostID, dataKind, name, reason)
 	now := r.now()
-	if !r.rejections.allow(key, now) {
+	switch r.rejections.allow(hostID, key, now) {
+	case rejectionDrop:
+		return
+	case rejectionSuppressed:
+		r.recordSuppressedRejections(ctx, hostID, now)
 		return
 	}
 
@@ -256,5 +252,65 @@ func (r *Receiver) recordValidationRejection(ctx context.Context, hostID, dataKi
 	}
 	if err := r.Events.InsertEvent(ctx, event); err != nil {
 		slog.Error("ingestreceiver: recording validation rejection", "host_id", hostID, "data_kind", dataKind, "name", name, "err", err)
+	}
+}
+
+// recordSuppressedRejections emits the single aggregated diagnostic a host
+// gets per interval once it exhausted its distinct-rejection budget, so the
+// signal is never lost entirely.
+func (r *Receiver) recordSuppressedRejections(ctx context.Context, hostID string, now time.Time) {
+	window := now.Truncate(validationRejectionInterval).Unix()
+	event := schema.Event{
+		ID:         fmt.Sprintf("validation-rejection-suppressed-%x", sha256.Sum256([]byte(fmt.Sprintf("%s\x00%d", hostID, window)))),
+		TS:         now,
+		TSReceived: now,
+		HostID:     hostID,
+		Source:     "ingestreceiver",
+		Type:       "ingest.validation_rejected",
+		Severity:   schema.SeverityWarn,
+		Title:      "Rejected invalid data during ingest (further distinct rejections suppressed)",
+		Attrs: schema.Labels{
+			"data_kind": "suppressed",
+			"reason":    fmt.Sprintf("more than %d distinct rejection reasons in %s; the rest are suppressed", maxRejectionKeysPerHost, validationRejectionInterval),
+		},
+		Fingerprint: fmt.Sprintf("%x", sha256.Sum256([]byte(hostID+"\x00suppressed"))),
+		Schema:      schema.CurrentSchemaVersion,
+	}
+	if err := r.Events.InsertEvent(ctx, event); err != nil {
+		slog.Error("ingestreceiver: recording suppressed validation rejections", "host_id", hostID, "err", err)
+	}
+}
+
+// recordClockOutOfRange emits the rate-limited (one per host per interval)
+// diagnostic that a host sent events whose timestamps fall outside the
+// accepted window. The events themselves are kept, stamped with hub time.
+func (r *Receiver) recordClockOutOfRange(ctx context.Context, hostID string) {
+	now := r.now()
+	key := hostID + "\x00clock_out_of_range"
+	switch r.rejections.allow(hostID, key, now) {
+	case rejectionDrop:
+		return
+	case rejectionSuppressed:
+		r.recordSuppressedRejections(ctx, hostID, now)
+		return
+	}
+	window := now.Truncate(validationRejectionInterval).Unix()
+	event := schema.Event{
+		ID:         fmt.Sprintf("clock-out-of-range-%x", sha256.Sum256([]byte(fmt.Sprintf("%s\x00%d", key, window)))),
+		TS:         now,
+		TSReceived: now,
+		HostID:     hostID,
+		Source:     "ingestreceiver",
+		Type:       "ingest.clock_out_of_range",
+		Severity:   schema.SeverityWarn,
+		Title:      "Host clock is out of range: events were stored at hub receive time",
+		Attrs: schema.Labels{
+			"reason": fmt.Sprintf("event timestamps outside [-%s, +%s] of hub time; the original is kept in attrs.%s", schema.MaxEventAge, schema.MaxEventFuture, schema.AttrOriginalTS),
+		},
+		Fingerprint: fmt.Sprintf("%x", sha256.Sum256([]byte(key))),
+		Schema:      schema.CurrentSchemaVersion,
+	}
+	if err := r.Events.InsertEvent(ctx, event); err != nil {
+		slog.Error("ingestreceiver: recording clock diagnostic", "host_id", hostID, "err", err)
 	}
 }

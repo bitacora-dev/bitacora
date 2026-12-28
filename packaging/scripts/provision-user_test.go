@@ -30,7 +30,7 @@ func TestProvisionUserScript_SeparatesAgentAndHelperWritePaths(t *testing.T) {
 		"/var/lib/bitacora/spool/jobs":               {owner: "root", group: "bitacora", mode: "2770"},
 		"/var/lib/bitacora/package-actions":          {owner: "root", group: "bitacora", mode: "0750"},
 		"/var/lib/bitacora/package-actions/requests": {owner: "root", group: "bitacora", mode: "0770"},
-		"/var/lib/bitacora/package-actions/results":  {owner: "root", group: "bitacora", mode: "0750"},
+		"/var/lib/bitacora/package-actions/results":  {owner: "root", group: "bitacora", mode: "2750"},
 	}
 
 	for path, expected := range want {

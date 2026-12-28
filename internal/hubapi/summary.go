@@ -7,6 +7,7 @@ package hubapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -25,7 +26,9 @@ import (
 	"github.com/bitacora-dev/bitacora/internal/metricstore"
 	"github.com/bitacora-dev/bitacora/internal/schedule"
 	"github.com/bitacora-dev/bitacora/internal/schema"
+	"github.com/bitacora-dev/bitacora/internal/storage"
 	"github.com/bitacora-dev/bitacora/internal/transport"
+	"github.com/bitacora-dev/bitacora/internal/websecurity"
 )
 
 // DefaultWindow is how far back GET /v1/summary looks when the caller
@@ -131,6 +134,20 @@ type Server struct {
 	// unauthenticated, which keeps existing callers that build a bare
 	// Server{} working, and the pairing endpoints answer 503.
 	Devices *DeviceTokenStore
+	// ClientAddr resolves the address device-token failures are attributed
+	// to; the hub passes websecurity.ClientThrottleKey, which answers "" when
+	// the peer is presumably a shared proxy. "" or nil disables the throttle.
+	// Enrollment falls back to it when EnrollClientAddr is nil.
+	ClientAddr func(*http.Request) string
+	// EnrollClientAddr resolves the address POST /v1/enroll's budget is
+	// charged to; the hub passes websecurity.ClientBudgetKey. "" means the
+	// request cannot be attributed to one client and is not budgeted. nil falls
+	// back to ClientAddr.
+	EnrollClientAddr func(*http.Request) string
+	// DeviceAuthFailures refuses addresses that keep presenting device tokens
+	// that do not verify, before more Argon2id work is done for them. nil
+	// disables it.
+	DeviceAuthFailures *transport.FailedAuthLimiter
 	// Hosts registers ingest tokens for POST /v1/hosts (ADR-0008), so a
 	// new machine can be enrolled from the web UI instead of over SSH
 	// with `bitacora-hub -add-token`. Nil makes that route answer 503;
@@ -162,12 +179,21 @@ type Server struct {
 	// enrollment routes answer 503; POST /v1/hosts keeps working, so an
 	// operator is never left without a way to add a server.
 	Enrollments EnrollmentIssuer
+	// AgentKit reports whether the hub serves the agent installer and
+	// archive (ADR-0032). It only feeds agent_kit_available in the
+	// POST /v1/enrollments response; the kit routes themselves are mounted
+	// by the hub binary, outside this handler. Nil reports false.
+	AgentKit AgentKitStatus
 
 	// enrollLimiterOnce guards the lazily built per-IP budget for
 	// POST /v1/enroll. It is built on first use rather than in a
 	// constructor because callers build this struct as a literal.
 	enrollLimiterOnce  sync.Once
-	enrollLimiterValue *perIPLimiter
+	enrollLimiterValue *websecurity.ClientLimiter
+	// enrollBudgetClock is the time the POST /v1/enroll budget is charged
+	// and refilled at. Nil means time.Now; tests freeze it so a slow run
+	// cannot pass for a refill.
+	enrollBudgetClock func() time.Time
 }
 
 // Handler returns the http.Handler serving /v1/summary (device-token
@@ -177,6 +203,8 @@ type Server struct {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/summary", s.requireDeviceToken(s.handleSummary))
+	mux.HandleFunc("/v1/unit-visibility", s.handleUnitVisibility)
+	mux.HandleFunc("/v1/fleet", s.requireDeviceToken(s.handleFleet))
 	mux.HandleFunc("/v1/events", s.requireDeviceToken(s.handleEvents))
 	mux.HandleFunc("/v1/logs", s.requireDeviceToken(s.handleLogs))
 	mux.HandleFunc("/v1/jobs/", s.requireDeviceToken(s.handleJobPoll))
@@ -196,10 +224,15 @@ func (s *Server) Handler() http.Handler {
 	// Unguarded on purpose: it is the route that answers "is there a login on
 	// this hub?", which has to be readable before there is a session.
 	mux.HandleFunc("/v1/auth/session", s.handleAuthSession)
+	// Device pairing and lifecycle (ADR-0014): every route needs a human
+	// session. See devices.go.
 	mux.HandleFunc("/v1/devices/pair", s.handleDevicePair)
 	mux.HandleFunc("/v1/devices/claim", s.handleDeviceClaim)
+	mux.HandleFunc("/v1/devices", s.handleListDevices)
+	mux.HandleFunc("POST /v1/devices/{id}/revoke", s.handleRevokeDevice)
 	mux.HandleFunc("/v1/actions/package-operations", s.handleActionToken)
 	mux.HandleFunc("/v1/actions/package-operations/token", s.handleActionToken)
+	mux.HandleFunc("/v1/actions/package-operations/status", s.handlePackageOrderStatus)
 	mux.HandleFunc("/v1/actions/package-operations/confirm", s.handleActionConfirmation)
 	if s.WebUI != nil {
 		// The UI is the surface ADR-0019 calls out: reaching the origin
@@ -266,13 +299,9 @@ func (s *Server) LoginHandler() http.Handler {
 	})
 }
 
-// requireDeviceToken guards a /v1/* data route with device-token auth.
-// The pairing endpoints below deliberately don't go through this: they're
-// the bootstrap path an unpaired device uses to get a token in the first
-// place. handleDevicePair itself gates every pairing after the very first
-// one — see its own comment for why: relying solely on network-level
-// isolation (ADR-0014's original assumption) isn't safe once the hub is
-// reachable from outside that network, which happens in practice.
+// requireDeviceToken guards a /v1/* read route with device-token auth. Device
+// tokens are read-only: nothing that changes state accepts one. The pairing
+// routes do not go through this either; they need a human session (devices.go).
 func (s *Server) requireDeviceToken(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// A signed-in person is already authenticated: asking their browser
@@ -292,7 +321,10 @@ func (s *Server) requireDeviceToken(next http.HandlerFunc) http.HandlerFunc {
 			writeJSONError(w, http.StatusUnauthorized, "missing bearer token")
 			return
 		}
-		valid, err := s.Devices.Lookup(r.Context(), token)
+		valid, err, handled := s.lookupDeviceToken(w, r, token)
+		if handled {
+			return
+		}
 		if err != nil || !valid {
 			writeJSONError(w, http.StatusUnauthorized, "invalid device token")
 			return
@@ -340,94 +372,6 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
-// handleDevicePair implements POST /v1/devices/pair: mints a pairing code
-// and device token for the QR flow (ADR-0014).
-//
-// Every pairing after the very first one requires the request to already
-// present a valid device token. Without this, anyone who can reach the
-// hub over the network — not just someone with an existing paired device
-// — could call this endpoint directly (bypassing the QR/UI entirely) and
-// mint themselves a working device token for free. The very first
-// pairing is let through unauthenticated on purpose: with an empty
-// store there's no existing device to present a token from, and the
-// operator needs a way to pair their own first device right after
-// deploying.
-func (s *Server) handleDevicePair(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if s.Devices == nil {
-		writeJSONError(w, http.StatusServiceUnavailable, "device pairing is not configured")
-		return
-	}
-
-	hasDeviceToken, err := s.Devices.HasAnyToken(r.Context())
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "checking device tokens")
-		return
-	}
-	if hasDeviceToken {
-		token, ok := bearerToken(r)
-		if !ok {
-			writeJSONError(w, http.StatusUnauthorized, "missing bearer token")
-			return
-		}
-		valid, err := s.Devices.Lookup(r.Context(), token)
-		if err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "checking device token")
-			return
-		}
-		if !valid {
-			writeJSONError(w, http.StatusUnauthorized, "invalid device token")
-			return
-		}
-	}
-
-	code, _, expiresAt, err := s.Devices.Start(r.Context())
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "starting pairing")
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{
-		"code":       code,
-		"expires_at": expiresAt.Format(time.RFC3339),
-		"pair_path":  "/?pair=" + code,
-	})
-}
-
-// handleDeviceClaim implements POST /v1/devices/claim: exchanges a
-// pairing code, scanned from the QR, for the device token (ADR-0014).
-func (s *Server) handleDeviceClaim(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if s.Devices == nil {
-		writeJSONError(w, http.StatusServiceUnavailable, "device pairing is not configured")
-		return
-	}
-
-	var body struct {
-		Code string `json:"code"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "malformed request body")
-		return
-	}
-
-	token, ok := s.Devices.Claim(r.Context(), body.Code)
-	if !ok {
-		writeJSONError(w, http.StatusNotFound, "pairing code not found, expired, or already claimed")
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"token": token})
-}
-
 // SeriesPoint is one timestamped value in a Summary series.
 type SeriesPoint struct {
 	TS    time.Time `json:"ts"`
@@ -447,6 +391,20 @@ type CPUSeries struct {
 // different devices are never flattened into a misleading single line.
 type TemperatureSeries struct {
 	Chip   string        `json:"chip"`
+	Sensor string        `json:"sensor"`
+	Points []SeriesPoint `json:"points"`
+}
+
+// SensorSeries keeps one non-CPU hwmon sensor's samples together: a board,
+// chipset, NVMe, or NIC temperature, or a fan speed in rpm. Device is the
+// kernel device behind the chip and is empty for a virtual chip without one;
+// it is part of the identity because two drives report the same chip and
+// sensor names. Summary.SensorTemperatures and Summary.Fans are empty lists
+// on a host without such sensors, never a fabricated zero; a fan the sensor
+// reads as stopped is a 0 rpm point.
+type SensorSeries struct {
+	Chip   string        `json:"chip"`
+	Device string        `json:"device"`
 	Sensor string        `json:"sensor"`
 	Points []SeriesPoint `json:"points"`
 }
@@ -549,6 +507,8 @@ type Summary struct {
 	CPU                     []SeriesPoint       `json:"cpu"`
 	CPUCores                []CPUSeries         `json:"cpu_cores"`
 	Temperatures            []TemperatureSeries `json:"temperatures"`
+	SensorTemperatures      []SensorSeries      `json:"sensor_temperatures"`
+	Fans                    []SensorSeries      `json:"fans"`
 	Memory                  []SeriesPoint       `json:"memory"`
 	MemoryTotalBytes        []SeriesPoint       `json:"memory_total_bytes"`
 	MemoryAvailableBytes    []SeriesPoint       `json:"memory_available_bytes"`
@@ -587,6 +547,11 @@ type Summary struct {
 	// no scheduled job (not that everything is fine): the dashboard hides
 	// the panel on an empty list. The UI renders it and never recomputes it.
 	ScheduledJobs []schedule.Evaluation `json:"scheduled_jobs"`
+	Services      []ServiceSummary      `json:"services"`
+	// Runners are the visible services the agent recognized as self-hosted
+	// GitHub Actions runners (ADR-0031), with whether each is running a job.
+	// They follow the same visibility and staleness as Services.
+	Runners []RunnerSummary `json:"runners"`
 }
 
 // EventHistory is a bounded page of historical events. Events are not pruned
@@ -785,6 +750,10 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "to must be an RFC3339 timestamp after from", http.StatusBadRequest)
 		return
 	}
+	if to.Sub(from) > storage.MaxEventPageRange {
+		http.Error(w, "time range must not exceed 31 days", http.StatusBadRequest)
+		return
+	}
 	limit := defaultEventHistoryLimit
 	if raw := q.Get("limit"); raw != "" {
 		limit, err = strconv.Atoi(raw)
@@ -804,6 +773,10 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 
 	events, total, err := s.Events.ListEventPage(r.Context(), from, to, hostID, q.Get("severity"), q.Get("type"), limit, offset)
 	if err != nil {
+		if errors.Is(err, storage.ErrRangeTooLarge) {
+			http.Error(w, "time range must not exceed 31 days", http.StatusBadRequest)
+			return
+		}
 		http.Error(w, "querying events", http.StatusInternalServerError)
 		return
 	}
@@ -872,6 +845,16 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 	temperatures, err := s.Metrics.Query(r.Context(), "bitacora_cpu_temperature_celsius", from, now, hostMatcher)
 	if err != nil {
 		http.Error(w, "querying temperature metrics", http.StatusInternalServerError)
+		return
+	}
+	sensorTemperatures, err := s.Metrics.Query(r.Context(), "bitacora_hwmon_temperature_celsius", from, now, hostMatcher)
+	if err != nil {
+		http.Error(w, "querying sensor temperature metrics", http.StatusInternalServerError)
+		return
+	}
+	fans, err := s.Metrics.Query(r.Context(), "bitacora_fan_speed_rpm", from, now, hostMatcher)
+	if err != nil {
+		http.Error(w, "querying fan speed metrics", http.StatusInternalServerError)
 		return
 	}
 	mem, err := s.Metrics.Query(r.Context(), "bitacora_memory_used_ratio", from, now, hostMatcher)
@@ -1000,7 +983,7 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	scheduled, err := s.evaluateScheduledJobs(r.Context(), hostID, jobs, now)
+	scheduled, services, runners, err := s.evaluateSystemdAndScheduledJobs(r.Context(), hostID, jobs, now, r.URL.Query().Get("all_units") == "true")
 	if err != nil {
 		http.Error(w, "evaluating scheduled jobs", http.StatusInternalServerError)
 		return
@@ -1013,6 +996,8 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		CPU:                       toSeries(cpu),
 		CPUCores:                  cpuCoreSeries(cpuCores),
 		Temperatures:              temperatureSeries(temperatures),
+		SensorTemperatures:        sensorSeries(sensorTemperatures),
+		Fans:                      sensorSeries(fans),
 		Memory:                    toSeries(mem),
 		MemoryTotalBytes:          toSeries(memTotal),
 		MemoryAvailableBytes:      toSeries(memAvailable),
@@ -1045,6 +1030,8 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		Jobs:       jobs,
 
 		ScheduledJobs: scheduled,
+		Services:      services,
+		Runners:       runners,
 	}
 	if summary.Events == nil {
 		summary.Events = []schema.Event{}
@@ -1061,40 +1048,25 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// evaluateScheduledJobs applies ADR-0030 for one host. It returns an empty
-// list when the host has no declaration, so the caller never has to tell
-// "no inventory" from "empty inventory". Nothing is persisted: the clock is
-// the request's, the declaration is the agent's last valid inventory, and the
-// runs are whatever the job store knows right now.
-func (s *Server) evaluateScheduledJobs(ctx context.Context, hostID string, recent []schema.Job, now time.Time) ([]schedule.Evaluation, error) {
+// evaluateSystemdAndScheduledJobs applies ADR-0030 and ADR-0031 for one
+// host: declared jobs, jobs derived from discovered systemd timers, and the
+// discovered services. Nothing is persisted: the clock is the request's, the
+// declaration and the systemd inventory are the agent's last valid ones, and
+// the runs are whatever the job store knows right now. all=true also returns
+// units hidden by default (for the settings UI), each flagged with visible.
+func (s *Server) evaluateSystemdAndScheduledJobs(ctx context.Context, hostID string, recent []schema.Job, now time.Time, all bool) ([]schedule.Evaluation, []ServiceSummary, []RunnerSummary, error) {
 	if s.Inventories == nil {
-		return []schedule.Evaluation{}, nil
+		return []schedule.Evaluation{}, []ServiceSummary{}, []RunnerSummary{}, nil
 	}
 	inv, ok, err := s.Inventories.GetInventory(ctx, hostID, schema.InventoryScheduledJob)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	var declared []schedule.Declaration
 	if ok {
 		declared = schedule.FromInventory(inv)
 	}
-	if len(declared) == 0 {
-		return []schedule.Evaluation{}, nil
-	}
-
-	runs := recent
-	if lister, ok := s.Jobs.(LatestJobsByNameLister); ok {
-		names := make([]string, 0, len(declared))
-		for _, d := range declared {
-			names = append(names, d.Job)
-		}
-		latest, err := lister.LatestJobsByName(ctx, hostID, names)
-		if err != nil {
-			return nil, err
-		}
-		runs = append(append([]schema.Job{}, recent...), latest...)
-	}
-	return schedule.Evaluate(declared, runs, now), nil
+	return s.systemdSummary(ctx, hostID, declared, recent, now, all)
 }
 
 // handleInventory implements GET /v1/inventory?host_id=...&kind=...
@@ -1172,6 +1144,36 @@ func cpuCoreSeries(samples []metricstore.Sample) []CPUSeries {
 		return cores[i].CPU < cores[j].CPU
 	})
 	return cores
+}
+
+// sensorSeries groups samples by chip, device, and sensor, ordered by that
+// identity so the panel's rows do not reshuffle between polls.
+func sensorSeries(samples []metricstore.Sample) []SensorSeries {
+	type key struct{ chip, device, sensor string }
+	bySensor := make(map[key][]metricstore.Sample)
+	for _, sample := range samples {
+		k := key{chip: sample.Labels["chip"], device: sample.Labels["device"], sensor: sample.Labels["sensor"]}
+		if k.chip == "" || k.sensor == "" {
+			continue
+		}
+		bySensor[k] = append(bySensor[k], sample)
+	}
+
+	out := make([]SensorSeries, 0, len(bySensor))
+	for k, points := range bySensor {
+		sort.Slice(points, func(i, j int) bool { return points[i].Timestamp.Before(points[j].Timestamp) })
+		out = append(out, SensorSeries{Chip: k.chip, Device: k.device, Sensor: k.sensor, Points: toSeries(points)})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Chip != out[j].Chip {
+			return out[i].Chip < out[j].Chip
+		}
+		if out[i].Device != out[j].Device {
+			return out[i].Device < out[j].Device
+		}
+		return out[i].Sensor < out[j].Sensor
+	})
+	return out
 }
 
 func temperatureSeries(samples []metricstore.Sample) []TemperatureSeries {

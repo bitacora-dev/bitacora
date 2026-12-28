@@ -36,15 +36,11 @@ func (s *Sampler) sampleMemory(out *Sample) {
 	}
 }
 
-// sampleLoadAndProcs fills LoadAvg1 and the runnable/D-state process
-// counts, from /proc/loadavg and /proc/stat respectively.
-func (s *Sampler) sampleLoadAndProcs(out *Sample) {
+// sampleLoad fills LoadAvg1 from /proc/loadavg. The CPU sample also
+// fills process counts from the same /proc/stat snapshot.
+func (s *Sampler) sampleLoad(out *Sample) {
 	if la, err := s.fs.LoadAvg(); err == nil {
 		out.LoadAvg1 = float32(la.Load1)
-	}
-	if stat, err := s.fs.Stat(); err == nil {
-		out.ProcsRunnable = uint32(stat.ProcessesRunning)
-		out.ProcsBlockedD = uint32(stat.ProcessesBlocked)
 	}
 }
 

@@ -1,12 +1,17 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { hostIDFromURL, restoreNavigationOnPopState, useNavigation } from "./navigation";
+import { fleetRefreshIsStale, showFleetOverview } from "./fleetView";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import QRCode from "qrcode";
-import { claimPairing, fetchActionAvailability, fetchEventHistory, fetchHosts, fetchInventory, fetchLogHistory, fetchSummary, getDeviceToken, hasInstant, setDeviceToken, startPairing, type BitacoraEvent, type Host, type Inventory, type LogEntry, type SeriesPoint, type Summary } from "./api";
+import { claimPairing, describeThisDevice, fetchActionAvailability, fetchEventHistory, fetchFleet, fetchHosts, fetchInventory, fetchLogHistory, fetchSummary, getDeviceToken, hasInstant, setDeviceToken, startPairing, type BitacoraEvent, type FleetHost, type Host, type Inventory, type LogEntry, type SeriesPoint, type Summary } from "./api";
 import { LOG_PAGE_SIZE, logRefPageOffset, logRefRange, type LogRefTarget } from "./logrefs";
 import TimeSeriesChart from "./components/TimeSeriesChart";
 import EventsList, { FoldedEventsList } from "./components/EventsList";
 import LogsList from "./components/LogsList";
 import AddServerPanel from "./components/AddServerPanel";
+import DevicesPanel from "./components/DevicesPanel";
 import ScheduledJobsPanel from "./components/ScheduledJobsPanel";
+import { RunnersPanel, ServicesPanel } from "./components/SystemdPanels";
+import UnitVisibilityPanel from "./components/UnitVisibilityPanel";
 import DiskArrayPanel from "./components/DiskArrayPanel";
 import PackageUpdatePanel from "./components/PackageUpdatePanel";
 import NarrowCollapse from "./components/NarrowCollapse";
@@ -14,6 +19,7 @@ import JobsList from "./components/JobsList";
 import CPUCorePanel, { cpuTemperature, powerWatts } from "./components/CPUCorePanel";
 import ConstantsBand from "./components/ConstantsBand";
 import HostBar from "./components/HostBar";
+import FleetOverview from "./components/FleetOverview";
 import MemoryPanel from "./components/MemoryPanel";
 import MotherboardPanel from "./components/MotherboardPanel";
 import PublicSurfacePanel from "./components/PublicSurfacePanel";
@@ -23,7 +29,9 @@ import SharesPanel from "./components/SharesPanel";
 import ContainerPanel from "./components/ContainerPanel";
 import VirtualMachinePanel from "./components/VirtualMachinePanel";
 import { loadAverage, newestSampleAt, systemIdentity, uptimeParts } from "./overview";
-import { pollInto, startPolling } from "./polling";
+import { startPolling } from "./polling";
+import { settleIfCurrent } from "./requestGuard";
+import { hostReporting, selectAccessibleHost } from "./serverSelection";
 import { formatBytes } from "./bytes";
 import { useTranslation } from "./i18n";
 import LoginPanel from "./components/LoginPanel";
@@ -46,17 +54,8 @@ const OVERVIEW_JOB_ROWS = 8;
 // several polling rounds is the answer to "is this server still alive?".
 const HOST_STALE_AFTER_MS = 5 * 60_000;
 
-function hostIDFromURL(): string {
-  return new URLSearchParams(window.location.search).get("host_id") ?? "";
-}
-
 function pairCodeFromURL(): string | null {
   return new URLSearchParams(window.location.search).get("pair");
-}
-
-function viewFromURL(): "summary" | "events" | "logs" {
-  const view = new URLSearchParams(window.location.search).get("view");
-  return view === "events" || view === "logs" ? view : "summary";
 }
 
 function stripPairParam(): void {
@@ -96,10 +95,19 @@ export default function App() {
   const { t, intlTag } = useTranslation();
   if (window.location.pathname === "/auth/login") return <LoginPanel />;
   if (window.location.pathname === "/auth/setup") return <SetupPanel />;
-  const [hostID, setHostID] = useState(hostIDFromURL);
+  const popStateHandler = useRef<(() => void) | null>(null);
+  const { hostID, setHostID, view, setView, goToView } = useNavigation(popStateHandler);
+  const hostIDRef = useRef(hostID);
+  hostIDRef.current = hostID;
   const [summary, setSummary] = useState<Summary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [hosts, setHosts] = useState<Host[]>([]);
+  const [fleet, setFleet] = useState<FleetHost[]>([]);
+  const [fleetView, setFleetView] = useState<"auto" | "open" | "dashboard">(() => hostIDFromURL() ? "dashboard" : "auto");
+  const [hostsLoaded, setHostsLoaded] = useState(false);
+  const [hostsError, setHostsError] = useState(false);
+  const [lastFleetSuccess, setLastFleetSuccess] = useState<number | null>(null);
+  const [fleetClock, setFleetClock] = useState(Date.now);
   const [disks, setDisks] = useState<Inventory | null>(null);
   const [updates, setUpdates] = useState<Inventory | null>(null);
   const [hardwareIdentity, setHardwareIdentity] = useState<Inventory | null>(null);
@@ -116,14 +124,14 @@ export default function App() {
   const [token, setToken] = useState<string | null>(getDeviceToken);
   const [claimingFromURL, setClaimingFromURL] = useState(() => pairCodeFromURL() !== null);
   const [pairError, setPairError] = useState<string | null>(null);
-  const [bootstrapping, setBootstrapping] = useState(false);
 
   const [pairPanel, setPairPanel] = useState<PairPanelData | null>(null);
   const [pairPanelError, setPairPanelError] = useState<string | null>(null);
   const [pairPanelOpen, setPairPanelOpen] = useState(false);
   const [addServerOpen, setAddServerOpen] = useState(false);
+  // The server the enrollment panel is re-enrolling, or null for a new one.
+  const [replaceHost, setReplaceHost] = useState<Host | null>(null);
   const [hostIDCopyStatus, setHostIDCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
-  const [view, setView] = useState<"summary" | "events" | "logs">(viewFromURL);
   const [historyEvents, setHistoryEvents] = useState<BitacoraEvent[]>([]);
   const [historyTotal, setHistoryTotal] = useState(0);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -184,11 +192,12 @@ export default function App() {
   const bytes = useCallback((value: number) => formatBytes(value, intlTag), [intlTag]);
   const bytesPerSecond = useCallback((value: number) => t.bytesPerSecond(formatBytes(value, intlTag)), [intlTag, t]);
   const selectedHost = hosts.find((host) => host.id === hostID);
+  const accessibleHost = hostsLoaded && !!selectedHost;
   const lastSeenAt = hasInstant(selectedHost?.last_seen_at) ? selectedHost.last_seen_at : null;
   const hostStale = lastSeenAt !== null && Date.now() - new Date(lastSeenAt).getTime() > HOST_STALE_AFTER_MS;
   const sampleAt = newestSampleAt(summary);
 
-  const refreshInventories = useCallback(async () => {
+  const refreshInventories = useCallback(async (alive: () => boolean = () => true) => {
     // The UPS reports every minute and the VPN helper every thirty seconds:
     // both describe the server's current state, so they poll with the rest of
     // the live dashboard rather than on the slow inventory cadence.
@@ -209,6 +218,7 @@ export default function App() {
       // show a VM as shut off while it is visibly burning CPU.
       fetchInventory(hostID, "vm"),
     ]);
+    if (!alive() || hostIDRef.current !== hostID) return nextUpdates;
     setDisks(nextDisks);
     setUpdates(nextUpdates);
     setHardwareIdentity(nextHardwareIdentity);
@@ -220,12 +230,13 @@ export default function App() {
     return nextUpdates;
   }, [hostID]);
 
-  const refreshShareInventories = useCallback(async () => {
+  const refreshShareInventories = useCallback(async (alive: () => boolean = () => true) => {
     const [nextShares, nextUsage, nextUsers] = await Promise.all([
       fetchInventory(hostID, "share"),
       fetchInventory(hostID, "share_usage"),
       fetchInventory(hostID, "user"),
     ]);
+    if (!alive() || hostIDRef.current !== hostID) return;
     setShares(nextShares);
     setShareUsage(nextUsage);
     setShareUsers(nextUsers);
@@ -240,12 +251,32 @@ export default function App() {
     }
   };
 
+  popStateHandler.current = () => restoreNavigationOnPopState(hostIDRef.current, {
+    setView,
+    setHostID,
+    changeHost: goToHost,
+    closeAddServer: () => setAddServerOpen(false),
+    setFleetView,
+  });
+
   const goToHost = (value: string) => {
+    const changed = hostIDRef.current !== value;
+    hostIDRef.current = value;
+    setFleetView(value ? "dashboard" : "open");
     const url = new URL(window.location.href);
-    url.searchParams.set("host_id", value);
+    if (value) url.searchParams.set("host_id", value); else url.searchParams.delete("host_id");
     window.history.replaceState(null, "", url);
     setHostID(value);
+    setAddServerOpen(false);
+    if (!changed) return;
+    resetViewState();
     setSummary(null);
+    setHistoryEvents([]);
+    setHistoryTotal(0);
+    setHistoryError(null);
+    setLogEntries([]);
+    setLogTotal(0);
+    setLogError(null);
     setDisks(null);
     setUpdates(null);
     setHardwareIdentity(null);
@@ -259,13 +290,27 @@ export default function App() {
     setShareUsers(null);
     setHostIDCopyStatus("idle");
     setAddServerOpen(false);
+    setReplaceHost(null);
   };
 
-  const goToView = (next: "summary" | "events" | "logs") => {
-    const url = new URL(window.location.href);
-    if (next === "summary") url.searchParams.delete("view"); else url.searchParams.set("view", next);
-    window.history.pushState(null, "", url);
-    setView(next);
+  const resetViewState = () => {
+    const now = Date.now();
+    const from = new Date(now - 24 * 60 * 60 * 1000).toISOString().slice(0, 16);
+    const to = new Date(now).toISOString().slice(0, 16);
+    setHistoryOffset(0);
+    setHistorySeverity("");
+    setHistoryType("");
+    setHistoryFrom(from);
+    setHistoryTo(to);
+    setLogOffset(0);
+    setLogText("");
+    setLogSource("");
+    setLogUnit("");
+    setLogBlock("");
+    setLogReferencedIDs([]);
+    setLogRefSubject("");
+    setLogFrom(from);
+    setLogTo(to);
   };
 
   // An event or a job names the exact durable block and lines it came from.
@@ -298,7 +343,7 @@ export default function App() {
     const code = pairCodeFromURL();
     if (!code) return;
 
-    claimPairing(code)
+    claimPairing(code, describeThisDevice(navigator.userAgent))
       .then(({ token: claimed }) => {
         setDeviceToken(claimed);
         setToken(claimed);
@@ -312,7 +357,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!hostID || !token) return;
+    if (!accessibleHost || fleetView !== "dashboard") return;
 
     let cancelled = false;
 
@@ -334,30 +379,41 @@ export default function App() {
       cancelled = true;
       clearInterval(id);
     };
-  }, [hostID, token]);
+  }, [hostID, token, accessibleHost, fleetView]);
 
   useEffect(() => {
-    if (!hostID || !token || view !== "events") return;
+    if (!accessibleHost || fleetView !== "dashboard" || view !== "events") return;
     const from = new Date(historyFrom).toISOString();
     const to = new Date(historyTo).toISOString();
-    fetchEventHistory(hostID, { from, to, severity: historySeverity, type: historyType, limit: 50, offset: historyOffset })
-      .then((page) => { setHistoryEvents(page.events); setHistoryTotal(page.total); setHistoryError(null); })
-      .catch((err) => setHistoryError(err instanceof Error ? err.message : String(err)));
-  }, [hostID, token, view, historyFrom, historyTo, historySeverity, historyType, historyOffset]);
+    let cancelled = false;
+    void settleIfCurrent(
+      fetchEventHistory(hostID, { from, to, severity: historySeverity, type: historyType, limit: 50, offset: historyOffset }),
+      () => !cancelled,
+      (page) => { setHistoryEvents(page.events); setHistoryTotal(page.total); setHistoryError(null); },
+      (err) => setHistoryError(err instanceof Error ? err.message : String(err)),
+    );
+    return () => { cancelled = true; };
+  }, [hostID, token, accessibleHost, fleetView, view, historyFrom, historyTo, historySeverity, historyType, historyOffset]);
 
   useEffect(() => {
-    if (!hostID || !token || view !== "logs") return;
-    fetchLogHistory(hostID, { from: new Date(logFrom).toISOString(), to: new Date(logTo).toISOString(), text: logText, source: logSource, unit: logUnit, block: logBlock, limit: LOG_PAGE_SIZE, offset: logOffset })
-      .then((page) => { setLogEntries(page.entries); setLogTotal(page.total); setLogError(null); })
-      .catch((err) => setLogError(err instanceof Error ? err.message : String(err)));
-  }, [hostID, token, view, logFrom, logTo, logText, logSource, logUnit, logBlock, logOffset]);
+    if (!accessibleHost || fleetView !== "dashboard" || view !== "logs") return;
+    let cancelled = false;
+    void settleIfCurrent(
+      fetchLogHistory(hostID, { from: new Date(logFrom).toISOString(), to: new Date(logTo).toISOString(), text: logText, source: logSource, unit: logUnit, block: logBlock, limit: LOG_PAGE_SIZE, offset: logOffset }),
+      () => !cancelled,
+      (page) => { setLogEntries(page.entries); setLogTotal(page.total); setLogError(null); },
+      (err) => setLogError(err instanceof Error ? err.message : String(err)),
+    );
+    return () => { cancelled = true; };
+  }, [hostID, token, accessibleHost, fleetView, view, logFrom, logTo, logText, logSource, logUnit, logBlock, logOffset]);
 
   useEffect(() => {
-    if (!hostID || !token) return;
+    if (!accessibleHost || fleetView !== "dashboard") return;
 
+    let cancelled = false;
     const poll = async () => {
       try {
-        await refreshInventories();
+        await refreshInventories(() => !cancelled);
       } catch {
         // Inventory is optional. Keep the latest readable snapshot while a
         // collector or its dedicated endpoint is temporarily unavailable.
@@ -366,15 +422,16 @@ export default function App() {
 
     poll();
     const id = setInterval(poll, POLL_INTERVAL_MS);
-    return () => clearInterval(id);
-  }, [hostID, token, refreshInventories]);
+    return () => { cancelled = true; clearInterval(id); };
+  }, [hostID, token, accessibleHost, fleetView, refreshInventories]);
 
   useEffect(() => {
-    if (!hostID || !token) return;
+    if (!accessibleHost || fleetView !== "dashboard") return;
 
+    let cancelled = false;
     const poll = async () => {
       try {
-        await refreshShareInventories();
+        await refreshShareInventories(() => !cancelled);
       } catch {
         // Same contract as the fast inventories: an optional collector that
         // is momentarily unreachable keeps its last readable snapshot.
@@ -383,45 +440,51 @@ export default function App() {
 
     poll();
     const id = setInterval(poll, SLOW_INVENTORY_POLL_INTERVAL_MS);
-    return () => clearInterval(id);
-  }, [hostID, token, refreshShareInventories]);
+    return () => { cancelled = true; clearInterval(id); };
+  }, [hostID, token, accessibleHost, fleetView, refreshShareInventories]);
 
   useEffect(() => {
-    if (!hostID || !token) return;
+    if (!accessibleHost || fleetView !== "dashboard") return;
     let cancelled = false;
     fetchActionAvailability(hostID).then((available) => { if (!cancelled) setSecondFactorAvailable(available); });
     return () => { cancelled = true; };
-  }, [hostID, token]);
+  }, [hostID, token, accessibleHost, fleetView]);
 
-  // The host list is re-fetched on every poll, not once on mount.
-  //
-  // `last_seen_at` is the agent's own last ingest and it is what `hostStale`
-  // below ages. Read once at page load it freezes, so a perfectly healthy
-  // host grew a false "agent last seen 5 min ago" simply because the tab had
-  // been open five minutes. It rides the existing cadence — ADR-0024 forbids
-  // polling faster, and this adds no new timer.
   useEffect(() => {
-    if (!token) return;
-    return startPolling(
-      (alive) => pollInto(fetchHosts, setHosts, alive),
-      POLL_INTERVAL_MS,
-    );
-  }, [token]);
+    const id = window.setInterval(() => setFleetClock(Date.now()), POLL_INTERVAL_MS);
+    return () => window.clearInterval(id);
+  }, []);
 
-  const bootstrapPairing = async () => {
-    setBootstrapping(true);
-    setPairError(null);
+  // Refresh authorization and liveness together on the existing cadence.
+  useEffect(() => startPolling(async (alive) => {
     try {
-      const { code } = await startPairing();
-      const { token: claimed } = await claimPairing(code);
-      setDeviceToken(claimed);
-      setToken(claimed);
-    } catch (err) {
-      setPairError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBootstrapping(false);
+      if (document.hidden) return;
+      const next = await fetchFleet();
+      if (!alive()) return;
+      setFleet(next);
+      setLastFleetSuccess(Date.now());
+      setFleetClock(Date.now());
+      setHosts(next);
+      setHostsLoaded(true);
+      setHostsError(false);
+    } catch {
+      if (alive()) { setHostsError(true); setFleetClock(Date.now()); }
     }
-  };
+  }, POLL_INTERVAL_MS), [token]);
+
+  useEffect(() => {
+    if (!hostsLoaded) return;
+    if (showFleetOverview(fleetView, hosts.length)) return;
+    const next = !hostID && addServerOpen ? "" : selectAccessibleHost(hostID, hosts);
+    if (next && fleetView === "auto") setFleetView("dashboard");
+    if (next !== hostID) {
+      const url = new URL(window.location.href);
+      if (next) url.searchParams.set("host_id", next); else url.searchParams.delete("host_id");
+      window.history.replaceState(null, "", url);
+      setHostID(next);
+      setSummary(null);
+    }
+  }, [hostID, hosts, hostsLoaded, addServerOpen, fleetView]);
 
   const openPairPanel = async () => {
     setPairPanelOpen(true);
@@ -445,63 +508,47 @@ export default function App() {
     );
   }
 
-  if (!hostID) {
+  if (hostsLoaded && hosts.length > 0 && showFleetOverview(fleetView, hosts.length)) {
+    return <main className="dashboard-shell"><header className="fleet-header"><Brand /></header><FleetOverview hosts={fleet} onSelect={goToHost} staleSince={lastFleetSuccess !== null && fleetRefreshIsStale(lastFleetSuccess, fleetClock) ? lastFleetSuccess : undefined} /></main>;
+  }
+
+  if (!accessibleHost) {
     return (
       <main className="auth-shell">
         <section className="auth-panel auth-panel-wide">
           <Brand />
-          {hosts.length > 0 && (
-            <select aria-label={t.hostSelectorLabel} value="" onChange={(event) => event.target.value && goToHost(event.target.value)}>
-              <option value="">{t.hostSelectorLabel}</option>
-              {hosts.map((host) => <option key={host.id} value={host.id}>{host.name || host.hostname || host.id}</option>)}
-            </select>
-          )}
-          <form
-            className="host-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              const value = (e.currentTarget.elements.namedItem("host_id") as HTMLInputElement).value.trim();
-              if (!value) return;
-              goToHost(value);
-            }}
-          >
-            <label htmlFor="host_id">{t.hostIdLabel}</label>
-            <input id="host_id" name="host_id" placeholder={t.hostIdPlaceholder} autoFocus />
-            <button type="submit" className="primary-button">
-              {t.viewButton}
-            </button>
-          </form>
-
-          {addServerOpen ? (
-            <AddServerPanel onClose={() => setAddServerOpen(false)} onViewHost={goToHost} />
-          ) : (
-            <button type="button" onClick={() => setAddServerOpen(true)} className="link-button">
-              {t.addServerButton}
-            </button>
-          )}
-        </section>
-      </main>
-    );
-  }
-
-  if (!token) {
-    return (
-      <main className="auth-shell">
-        <section className="auth-panel">
-          <Brand />
-          <p>{t.notPaired}</p>
           {pairError && <div className="error-panel">{pairError}</div>}
-          <button type="button" onClick={bootstrapPairing} disabled={bootstrapping} className="primary-button">
-            {bootstrapping ? t.pairButtonPending : t.pairButton}
-          </button>
+          {!hostsLoaded ? <p>{hostsError ? t.serverListError : t.serverListLoading}</p> : (
+            <>
+              <h2>{t.hostSelectorLabel}</h2>
+              {hosts.length === 0 ? <p>{t.noServers}</p> : (
+                <ul className="server-list">
+                  {hosts.map((host) => (
+                    <li key={host.id}>
+                      <button type="button" className="server-list-item" onClick={() => goToHost(host.id)}>
+                        <strong>{host.name || host.hostname || host.id}</strong>
+                        <span>{hostReporting(host.last_seen_at) === "reporting" ? t.serverReporting : hostReporting(host.last_seen_at) === "stale" ? t.serverStale : t.serverUnknown}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {addServerOpen ? (
+                <AddServerPanel pollIntervalMs={POLL_INTERVAL_MS} onClose={() => setAddServerOpen(false)} onViewHost={(id) => { void fetchHosts().then((next) => { setHosts(next); goToHost(id); }); }} />
+              ) : (
+                <button type="button" onClick={() => setAddServerOpen(true)} className="link-button">{t.addServerButton}</button>
+              )}
+            </>
+          )}
         </section>
       </main>
     );
   }
 
   return (
-    <main className="dashboard-shell dashboard-shell--tall-portrait">
+    <main className="dashboard-shell">
       <HostBar
+        onFleet={() => { const url = new URL(window.location.href); url.searchParams.delete("host_id"); window.history.replaceState(null, "", url); setFleetView("open"); }}
         hostID={hostID}
         host={selectedHost}
         hosts={hosts}
@@ -519,14 +566,15 @@ export default function App() {
         system={systemIdentity(hardwareIdentity)}
         hostIDCopyStatus={hostIDCopyStatus}
         onCopyHostID={() => { void copyHostID(); }}
-        onAddServer={() => setAddServerOpen((open) => !open)}
+        onAddServer={() => { setReplaceHost(null); setAddServerOpen((open) => !open || replaceHost !== null); }}
+        onReplaceServer={hostID ? () => { setReplaceHost(selectedHost ?? { id: hostID }); setAddServerOpen(true); } : undefined}
         onAddDevice={() => { void openPairPanel(); }}
-        onShowEvents={() => goToView("events")}
-        onShowLogs={() => goToView("logs")}
+        view={view}
+        onNavigate={goToView}
         onSelectHost={goToHost}
       />
 
-      {addServerOpen && <AddServerPanel onClose={() => setAddServerOpen(false)} onViewHost={goToHost} />}
+      {addServerOpen && <AddServerPanel key={replaceHost?.id ?? "new"} replaceHost={replaceHost} pollIntervalMs={POLL_INTERVAL_MS} onClose={() => { setAddServerOpen(false); setReplaceHost(null); }} onViewHost={(id) => { void fetchHosts().then((next) => { setHosts(next); goToHost(id); }); }} />}
 
       {pairPanelOpen && (
         <section className="control-panel pair-panel">
@@ -543,6 +591,7 @@ export default function App() {
               <p>{pairPanel.url}</p>
             </div>
           )}
+          <DevicesPanel />
         </section>
       )}
 
@@ -558,7 +607,7 @@ export default function App() {
 
       {view === "events" ? (
         <article className="control-panel events-history-panel">
-          <div className="panel-title-row"><h2>{t.eventsHistoryHeading}</h2><button type="button" onClick={() => goToView("summary")} className="link-button">{t.dashboardButton}</button></div>
+          <div className="panel-title-row"><h2>{t.eventsHistoryHeading}</h2></div>
           <p>{t.eventsHistoryIntro}</p>
           <p className="events-retention-notice">{t.eventsRetentionNotice}</p>
           <div className="events-history-filters">
@@ -573,7 +622,7 @@ export default function App() {
         </article>
       ) : view === "logs" ? (
         <article className="control-panel events-history-panel">
-          <div className="panel-title-row"><h2>{t.logsHistoryHeading}</h2><button type="button" onClick={() => goToView("summary")} className="link-button">{t.dashboardButton}</button></div>
+          <div className="panel-title-row"><h2>{t.logsHistoryHeading}</h2></div>
           <p>{t.logsHistoryIntro}</p><p className="events-retention-notice">{t.logsRetentionNotice}</p>
           <div className="events-history-filters">
             <label>{t.logsFromLabel}<input type="datetime-local" value={logFrom} onChange={(e) => { setLogOffset(0); setLogFrom(e.target.value); }} /></label>
@@ -633,10 +682,13 @@ export default function App() {
                   it is how this machine meets the outside world, and it is
                   asked exactly when the rest of the page is bad news. */}
               <AccessTunnelsPanel inventory={tunnels} />
-              <MotherboardPanel identity={hardwareIdentity} temperatures={summary.temperatures} />
+              <MotherboardPanel identity={hardwareIdentity} temperatures={summary.temperatures} sensorTemperatures={summary.sensor_temperatures ?? []} fans={summary.fans ?? []} />
             </section>
 
             <section className="overview-column" aria-label={t.columnServicesLabel}>
+              <RunnersPanel runners={summary.runners} />
+              <ServicesPanel services={summary.services} />
+              <UnitVisibilityPanel key={hostID} hostID={hostID} />
               <ContainerPanel containers={summary.containers ?? []} formatBytes={bytes} state={containerState} />
               {/* "What is this host running" is the services column's
                   question, and a VM is the heavier half of the answer, so
@@ -650,7 +702,7 @@ export default function App() {
             </section>
 
             <section className="overview-column" aria-label={t.columnOperationsLabel}>
-              <ScheduledJobsPanel evaluations={summary.scheduled_jobs} now={Date.parse(summary.generated_at) || undefined} />
+              <ScheduledJobsPanel evaluations={summary.scheduled_jobs} />
               <article className="control-panel events-panel">
                 <div className="panel-title-row">
                   <h2>{t.jobsHeading}</h2>

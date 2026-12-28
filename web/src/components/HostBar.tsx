@@ -3,6 +3,7 @@ import type { Host, Inventory } from "../api";
 import { useTranslation } from "../i18n";
 import { ageSeconds, formatAge } from "../relativeTime";
 import { pendingUpdateItems, type LoadAverage, type SystemIdentity, type UptimeParts } from "../overview";
+import type { View } from "../navigation";
 import { PowerChip } from "./PowerPanel";
 
 // Six collector cycles without a sample, the same threshold the processor
@@ -21,6 +22,7 @@ export const HOST_BAR_STALE_AFTER_SECONDS = 60;
 
 interface Props {
   hostID: string;
+  onFleet?: () => void;
   host: Host | undefined;
   sampleAt: string | null;
   // Null until the first summary lands. The averaging window is the hub's
@@ -43,15 +45,19 @@ interface Props {
   hostIDCopyStatus: "idle" | "copied" | "failed";
   onCopyHostID: () => void;
   onAddServer: () => void;
+  // Opens the enrollment panel for this server, so it can be re-enrolled
+  // with a code issued for it. Absent when the caller cannot offer it.
+  onReplaceServer?: () => void;
   onAddDevice: () => void;
-  onShowEvents: () => void;
-  onShowLogs: () => void;
+  view: View;
+  onNavigate: (view: View) => void;
   hosts: Host[];
   onSelectHost: (hostID: string) => void;
 }
 
 export default function HostBar({
   hostID,
+  onFleet,
   host,
   sampleAt,
   windowMinutes,
@@ -65,14 +71,15 @@ export default function HostBar({
   hostIDCopyStatus,
   onCopyHostID,
   onAddServer,
+  onReplaceServer,
   onAddDevice,
-  onShowEvents,
-  onShowLogs,
+  view,
+  onNavigate,
   hosts,
   onSelectHost,
 }: Props) {
   const { t, intlTag } = useTranslation();
-  const name = host?.name || host?.hostname;
+  const name = host?.name || host?.hostname || hostID;
   const lastSeenAge = formatAge(lastSeenAt, intlTag);
   // Absent inventory is "the collector has not reported", which is not
   // "nothing is pending": the count only appears once a list exists.
@@ -84,6 +91,7 @@ export default function HostBar({
       <div className="host-bar-identity">
         <img className="host-bar-mark" src="/bitacora-logo.png" alt="" aria-hidden="true" />
         <h1>{t.brand}</h1>
+        {onFleet && <button type="button" className="link-button fleet-back" onClick={onFleet}>{t.fleetBack}</button>}
         {name && <strong className="host-bar-name">{name}</strong>}
         {hosts.length > 1 && (
           <select
@@ -131,7 +139,6 @@ export default function HostBar({
       </div>
 
       <div className="host-bar-actions">
-        <span className="host-bar-id">{hostID}</span>
         <button type="button" onClick={onCopyHostID} className="host-id-copy-button">
           {hostIDCopyStatus === "copied" ? t.hostIdCopied : hostIDCopyStatus === "failed" ? t.hostIdCopyFailed : t.copyHostId}
         </button>
@@ -139,9 +146,13 @@ export default function HostBar({
           {hostIDCopyStatus === "copied" ? t.hostIdCopied : hostIDCopyStatus === "failed" ? t.hostIdCopyFailed : ""}
         </span>
         <button type="button" onClick={onAddServer} className="link-button">{t.addServerButton}</button>
+        {onReplaceServer && <button type="button" onClick={onReplaceServer} className="link-button">{t.replaceServerButton}</button>}
         <button type="button" onClick={onAddDevice} className="link-button">{t.addDeviceButton}</button>
-        <button type="button" onClick={onShowEvents} className="link-button">{t.eventsHistoryButton}</button>
-        <button type="button" onClick={onShowLogs} className="link-button">{t.logsHistoryButton}</button>
+        <nav aria-label={t.navigationLabel} className="host-bar-navigation">
+          {([ ["summary", t.summaryNav], ["events", t.historyNav], ["logs", t.logsNav] ] as const).map(([destination, label]) => (
+            <button type="button" key={destination} className="link-button" aria-current={view === destination ? "page" : undefined} onClick={() => onNavigate(destination)}>{label}</button>
+          ))}
+        </nav>
       </div>
     </header>
   );

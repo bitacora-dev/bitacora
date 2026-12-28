@@ -198,9 +198,16 @@ func (s *Store) writeBlock(hostID, source string, lines []schema.LogLine) (*Bloc
 		}
 	}
 
+	if err := schema.ValidateHostID(hostID); err != nil {
+		return nil, fmt.Errorf("writing block: %w", err)
+	}
+
 	day := tsMin.UTC()
 	relDir := filepath.Join(hostID, fmt.Sprintf("%04d", day.Year()), fmt.Sprintf("%02d", day.Month()), fmt.Sprintf("%02d", day.Day()))
 	absDir := filepath.Join(s.baseDir, relDir)
+	if !within(s.baseDir, absDir) {
+		return nil, fmt.Errorf("writing block: host_id resolves outside the store root")
+	}
 	if err := os.MkdirAll(absDir, 0o750); err != nil {
 		return nil, fmt.Errorf("creating block dir: %w", err)
 	}
@@ -292,4 +299,10 @@ func DecompressBlock(path string) ([]byte, error) {
 	}
 	defer dec.Close()
 	return dec.DecodeAll(compressed, nil)
+}
+
+// within reports whether path, once cleaned, is root itself or below it.
+func within(root, path string) bool {
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path))
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }

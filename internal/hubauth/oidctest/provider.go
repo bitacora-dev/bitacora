@@ -35,6 +35,12 @@ type Provider struct {
 	Subject string
 	Email   string
 	Name    string
+	// EmailVerified is the email_verified claim: true or false mints it, nil
+	// leaves the claim out. New sets it to true.
+	EmailVerified any
+	// RawName, when non-nil, replaces the name claim with any JSON value, so
+	// a test can send a malformed display name.
+	RawName any
 
 	key *rsa.PrivateKey
 
@@ -57,12 +63,13 @@ func New(clientID string) (*Provider, error) {
 		return nil, fmt.Errorf("generating test key: %w", err)
 	}
 	p := &Provider{
-		ClientID: clientID,
-		Subject:  "test-subject",
-		Email:    "operator@example.test",
-		Name:     "Test Operator",
-		key:      key,
-		codes:    map[string]authRequest{},
+		ClientID:      clientID,
+		Subject:       "test-subject",
+		Email:         "operator@example.test",
+		Name:          "Test Operator",
+		EmailVerified: true,
+		key:           key,
+		codes:         map[string]authRequest{},
 	}
 
 	mux := http.NewServeMux()
@@ -177,6 +184,9 @@ func (p *Provider) SignIDToken(nonce string, expiry time.Time) (string, error) {
 
 func (p *Provider) signIDToken(nonce string, expiry time.Time) (string, error) {
 	header := map[string]any{"alg": "RS256", "typ": "JWT", "kid": "test-key"}
+	p.mu.Lock()
+	verified := p.EmailVerified
+	p.mu.Unlock()
 	claims := map[string]any{
 		"iss":   p.Server.URL,
 		"sub":   p.Subject,
@@ -186,6 +196,13 @@ func (p *Provider) signIDToken(nonce string, expiry time.Time) (string, error) {
 		"nonce": nonce,
 		"email": p.Email,
 		"name":  p.Name,
+	}
+
+	if p.RawName != nil {
+		claims["name"] = p.RawName
+	}
+	if verified != nil {
+		claims["email_verified"] = verified
 	}
 
 	encode := func(v any) (string, error) {

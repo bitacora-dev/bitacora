@@ -294,7 +294,7 @@ func TestAgentRejectsAnUnknownSubcommand(t *testing.T) {
 func TestAgentListReportsPendingEnrollmentCodes(t *testing.T) {
 	dataDir := newHubDataDir(t)
 	store := openDataDirStore(t, dataDir)
-	if err := store.CreateEnrollmentCode(context.Background(), "pending-code", transport.EnrollmentCode{
+	if err := store.CreateEnrollmentCode(context.Background(), "pending-code-aaaaaaaaaaaaaa", transport.EnrollmentCode{
 		Label: "vps", ExpiresAt: time.Now().Add(15 * time.Minute),
 	}); err != nil {
 		t.Fatalf("creating code: %v", err)

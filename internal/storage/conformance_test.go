@@ -121,6 +121,115 @@ func runConformanceTests(t *testing.T, newStore func(t *testing.T) Relational) {
 			t.Fatalf("historical job was not persisted: job=%+v ok=%t err=%v", got, ok, err)
 		}
 	})
+	t.Run("InsertJobFinishesTheRunningJobOfTheSameHost", func(t *testing.T) {
+		// The ingest path stores every job through InsertJob. A job reported
+		// running and later reported terminal (ADR-0022 package operations)
+		// must end terminal, not stay running because the id already exists.
+		s := newStore(t)
+		ctx := context.Background()
+		startedAt := time.Date(2026, 12, 6, 19, 0, 0, 0, time.UTC)
+		running := sampleRunningJob("package-op", startedAt, "host-a")
+		if err := s.InsertJob(ctx, running); err != nil {
+			t.Fatalf("inserting running job: %v", err)
+		}
+		finished := running
+		finished.Status, finished.ExitCode = schema.JobFailed, 100
+		finished.FinishedAt = startedAt.Add(time.Minute)
+		finished.DurationSecond = 60
+		if err := s.InsertJob(ctx, finished); err != nil {
+			t.Fatalf("inserting terminal job: %v", err)
+		}
+		got, ok, err := s.GetJob(ctx, "host-a", running.ID)
+		if err != nil || !ok || got.Status != schema.JobFailed || got.ExitCode != 100 || !got.FinishedAt.Equal(finished.FinishedAt) {
+			t.Fatalf("terminal update was not applied: job=%+v ok=%t err=%v", got, ok, err)
+		}
+
+		// Replays, a different later terminal state and a job from another
+		// host reusing the id are all ignored, as before: terminal is final.
+		other := finished
+		other.Status, other.ExitCode = schema.JobSuccess, 0
+		foreign := finished
+		foreign.HostID = "host-b"
+		for _, job := range []schema.Job{finished, other, foreign} {
+			if err := s.InsertJob(ctx, job); err != nil {
+				t.Fatalf("re-inserting job %+v: %v", job, err)
+			}
+		}
+		got, ok, err = s.GetJob(ctx, "host-a", running.ID)
+		if err != nil || !ok || got.Status != schema.JobFailed || got.ExitCode != 100 {
+			t.Fatalf("terminal job changed after being final: job=%+v ok=%t err=%v", got, ok, err)
+		}
+	})
+
+	t.Run("PackagePickupTransitionsToRunning", func(t *testing.T) {
+		s := newStore(t)
+		ctx := context.Background()
+		now := time.Now().UTC().Truncate(time.Millisecond)
+		picked := sampleRunningJob("package-picked", now, "host-a")
+		picked.JobName = "refresh-package-cache"
+		picked.Trigger = "package-order-picked"
+		if err := s.InsertJob(ctx, picked); err != nil {
+			t.Fatal(err)
+		}
+		got, ok, err := s.GetJob(ctx, "host-a", picked.ID)
+		if err != nil || !ok || got.Trigger != "package-order-picked" {
+			t.Fatalf("picked=%+v %v %v", got, ok, err)
+		}
+		running := picked
+		running.Trigger = "systemd-path"
+		running.StartedAt = now.Add(time.Second)
+		if err := s.InsertJob(ctx, running); err != nil {
+			t.Fatal(err)
+		}
+		got, ok, err = s.GetJob(ctx, "host-a", picked.ID)
+		if err != nil || !ok || got.Trigger != "systemd-path" || !got.StartedAt.Equal(running.StartedAt) {
+			t.Fatalf("running=%+v %v %v", got, ok, err)
+		}
+		stalled := running
+		stalled.Trigger = "package-order-stalled"
+		if err := s.InsertJob(ctx, stalled); err != nil {
+			t.Fatal(err)
+		}
+		// An old marker report cannot hide an unknown systemd state.
+		if err := s.InsertJob(ctx, running); err != nil {
+			t.Fatal(err)
+		}
+		got, ok, err = s.GetJob(ctx, "host-a", picked.ID)
+		if err != nil || !ok || got.Trigger != "package-order-stalled" {
+			t.Fatalf("stalled=%+v %v %v", got, ok, err)
+		}
+		active := running
+		active.Trigger = "package-order-active"
+		if err := s.InsertJob(ctx, active); err != nil {
+			t.Fatal(err)
+		}
+		got, ok, err = s.GetJob(ctx, "host-a", picked.ID)
+		if err != nil || !ok || got.Trigger != "package-order-active" {
+			t.Fatalf("active=%+v %v %v", got, ok, err)
+		}
+	})
+	t.Run("PackageResultFinishesRunningJob", func(t *testing.T) {
+		s := newStore(t)
+		ctx := context.Background()
+		started := time.Date(2026, 9, 19, 3, 0, 0, 0, time.UTC)
+		running := sampleRunningJob("package-live", started, "host-a")
+		running.JobName = "refresh-package-cache"
+		running.Trigger = "systemd-path"
+		if err := s.InsertJob(ctx, running); err != nil {
+			t.Fatal(err)
+		}
+		finished := running
+		finished.Status = schema.JobSuccess
+		finished.FinishedAt = started.Add(time.Minute)
+		finished.DurationSecond = 60
+		if err := s.InsertJob(ctx, finished); err != nil {
+			t.Fatal(err)
+		}
+		got, ok, err := s.GetJob(ctx, "host-a", running.ID)
+		if err != nil || !ok || got.Status != schema.JobSuccess {
+			t.Fatalf("job=%+v ok=%v err=%v", got, ok, err)
+		}
+	})
 	t.Run("InsertAndListEvents", func(t *testing.T) {
 		s := newStore(t)
 		ctx := context.Background()
@@ -497,6 +606,52 @@ func runConformanceTests(t *testing.T, newStore func(t *testing.T) Relational) {
 		}
 		if len(got.Items) != 1 || got.Items[0].ID != "multimedia" || got.Items[0].Attrs["path"] != "/mnt/user/multimedia" {
 			t.Fatalf("unexpected items: %+v", got.Items)
+		}
+	})
+
+	// ADR-0031: the systemd collector's two kinds are stored and read back
+	// per kind, attrs intact, and neither snapshot replaces the other.
+	t.Run("SystemdUnitInventoriesRoundTrip", func(t *testing.T) {
+		s := newStore(t)
+		ctx := context.Background()
+		ts := time.Date(2026, 12, 6, 3, 0, 30, 0, time.UTC)
+
+		timers := schema.Inventory{HostID: "host-a", Kind: schema.InventorySystemdTimer, ReportedAt: ts, Schema: schema.CurrentSchemaVersion,
+			Items: []schema.InventoryItem{{ID: "backup.timer", Name: "backup.timer", Attrs: schema.Labels{
+				"origin": "operator", "fragment_path": "/etc/systemd/system/backup.timer", "unit": "backup.service",
+				"calendar": "OnCalendar=*-*-* 03:00:00", "next_elapse": "2026-12-07T03:00:00Z", "persistent": "true",
+			}}}}
+		services := schema.Inventory{HostID: "host-a", Kind: schema.InventorySystemdService, ReportedAt: ts, Schema: schema.CurrentSchemaVersion,
+			Items: []schema.InventoryItem{
+				{ID: "backup.service", Name: "backup.service", Attrs: schema.Labels{"origin": "operator", "result": "exit-code", "exec_main_status": "3", "invocation_id": "ab000000000000000000000000000002"}},
+				{ID: "ssh.service", Name: "ssh.service", Attrs: schema.Labels{"origin": "vendor", "active_state": "active", "control_group": "/system.slice/ssh.service"}},
+			}}
+		for _, inv := range []schema.Inventory{timers, services} {
+			if err := s.UpsertInventory(ctx, inv); err != nil {
+				t.Fatalf("upserting %s: %v", inv.Kind, err)
+			}
+		}
+
+		gotTimers, ok, err := s.GetInventory(ctx, "host-a", schema.InventorySystemdTimer)
+		if err != nil || !ok {
+			t.Fatalf("timers: ok=%t err=%v", ok, err)
+		}
+		if len(gotTimers.Items) != 1 || gotTimers.Items[0].Attrs["calendar"] != "OnCalendar=*-*-* 03:00:00" || gotTimers.Items[0].Attrs["unit"] != "backup.service" {
+			t.Fatalf("timers round trip: %+v", gotTimers.Items)
+		}
+		gotServices, ok, err := s.GetInventory(ctx, "host-a", schema.InventorySystemdService)
+		if err != nil || !ok {
+			t.Fatalf("services: ok=%t err=%v", ok, err)
+		}
+		if len(gotServices.Items) != 2 {
+			t.Fatalf("services round trip: %+v", gotServices.Items)
+		}
+		byID := map[string]schema.InventoryItem{}
+		for _, it := range gotServices.Items {
+			byID[it.ID] = it
+		}
+		if byID["backup.service"].Attrs["exec_main_status"] != "3" || byID["ssh.service"].Attrs["control_group"] != "/system.slice/ssh.service" {
+			t.Fatalf("service attrs lost: %+v", gotServices.Items)
 		}
 	})
 

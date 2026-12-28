@@ -81,3 +81,32 @@ func TestStore_AppendRejectsInvalidMetric(t *testing.T) {
 		t.Fatal("expected an invalid metric to be rejected before it touches storage")
 	}
 }
+
+func TestQueryLatestReturnsLastTwoPointsPerSeries(t *testing.T) {
+	s := newTestStore(t)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	for _, host := range []string{"b", "a"} {
+		for i := 0; i < 3; i++ {
+			ts := now.Add(time.Duration(i-3) * time.Hour)
+			if host == "a" {
+				ts = now.Add(time.Duration(i-3) * time.Second)
+			}
+			if err := s.Append(context.Background(), schema.Metric{Name: "bitacora_cpu_usage_ratio", HostID: host, Timestamp: ts, Value: float64(i) / 10}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	got, err := s.QueryLatest(context.Background(), "bitacora_cpu_usage_ratio", now.Add(-24*time.Hour), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := map[string][]float64{}
+	for _, sample := range got {
+		values[sample.Labels["host_id"]] = append(values[sample.Labels["host_id"]], sample.Value)
+	}
+	for _, host := range []string{"a", "b"} {
+		if len(values[host]) != 2 || values[host][0] != .1 || values[host][1] != .2 {
+			t.Fatalf("%s: %v", host, values[host])
+		}
+	}
+}

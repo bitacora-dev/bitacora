@@ -36,8 +36,12 @@ Protobuf body compressed with zstd.
   `internal/hubapi/hosts.go`), which mints the `host_id` and token,
   registers the Argon2id hash through the same `AddToken` the CLI uses,
   and shows the plaintext token exactly once.
-  `bitacora-hub -add-token=<host_id>:<token>` remains the offline
-  equivalent for when the UI isn't reachable.
+  `bitacora-hub -add-token=-` (reading `<host_id>:<token>` from stdin) or
+  `-add-token-file=PATH` remain the offline equivalent for when the UI isn't
+  reachable. Typed on a terminal, `-add-token=-` echoes the token: pipe it
+  or use a file with mode 0600 (a group- or world-readable file prints a
+  warning; input over 4 KiB is an error). `-add-token=<host_id>:<token>` still works but is deprecated: the
+  token is visible in the process list.
 - **Immediate send on a `critical` event** (bypassing the 10s/1MB batch
   cadence) — that cadence logic lives in the agent's batching loop, which
   doesn't exist yet either.

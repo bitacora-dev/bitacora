@@ -21,6 +21,7 @@ func TestResourceBudget(t *testing.T) {
 		"-host-id-path", filepath.Join(state, "host_id"),
 		"-spool-dir", filepath.Join(state, "spool"),
 		"-blackbox-path", filepath.Join(state, "blackbox.dat"),
+		"-systemd-cursor-file", filepath.Join(state, "systemd-jobs.json"),
 	)
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("failed to start agent: %v", err)

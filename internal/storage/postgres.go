@@ -23,6 +23,14 @@ import (
 // which ADR-0003 mentions but doesn't require for this task. Flagged as
 // a followup.
 var postgresMigrations = []string{
+	`CREATE TABLE IF NOT EXISTS action_tokens (id TEXT PRIMARY KEY,request_id TEXT NOT NULL UNIQUE,token_hash TEXT NOT NULL,subject TEXT NOT NULL,host_id TEXT NOT NULL,operation INTEGER NOT NULL,expires_at BIGINT NOT NULL,used_at BIGINT,created_at BIGINT NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS action_audit_events (id TEXT PRIMARY KEY,request_id TEXT NOT NULL,subject TEXT NOT NULL,host_id TEXT NOT NULL,operation INTEGER NOT NULL,network_origin TEXT NOT NULL,result TEXT NOT NULL,occurred_at BIGINT NOT NULL)`,
+	`CREATE OR REPLACE FUNCTION reject_action_audit_mutation() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'action audit is append-only'; END $$`,
+	`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname='action_audit_immutable' AND tgrelid='action_audit_events'::regclass) THEN CREATE TRIGGER action_audit_immutable BEFORE UPDATE OR DELETE ON action_audit_events FOR EACH ROW EXECUTE FUNCTION reject_action_audit_mutation(); END IF; END $$`,
+	`CREATE TABLE IF NOT EXISTS pending_package_operations (request_id TEXT PRIMARY KEY,host_id TEXT NOT NULL,operation INTEGER NOT NULL,expires_at BIGINT NOT NULL,created_at BIGINT NOT NULL)`,
+	`CREATE INDEX IF NOT EXISTS idx_pending_package_operations_host_expiry ON pending_package_operations(host_id,expires_at,created_at)`,
+	`CREATE TABLE IF NOT EXISTS package_operation_claims (request_id TEXT PRIMARY KEY,host_id TEXT NOT NULL,claimed_at BIGINT NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS unit_visibility (host_id TEXT NOT NULL, unit TEXT NOT NULL, visible BOOLEAN NOT NULL, PRIMARY KEY (host_id, unit))`,
 	`CREATE TABLE IF NOT EXISTS events (
 		id            TEXT PRIMARY KEY,
 		ts            BIGINT NOT NULL,
@@ -200,8 +208,12 @@ func (s *PostgresStore) ListLatestEvents(ctx context.Context, hostID string, lim
 // ListEventPage implements Relational with database-side filtering and
 // pagination for the event-history API.
 func (s *PostgresStore) ListEventPage(ctx context.Context, from, to time.Time, hostID, severity, eventType string, limit, offset int) ([]schema.Event, int, error) {
+	limit, offset, err := checkEventPage(from, to, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
 	var total int
-	err := s.db.QueryRowContext(ctx, `
+	err = s.db.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM events
 		WHERE ts BETWEEN $1 AND $2
 			AND ($3 = '' OR host_id = $3)
@@ -295,6 +307,15 @@ func (s *PostgresStore) CreateHost(ctx context.Context, hostID, name string) err
 		return fmt.Errorf("creating host %s: %w", hostID, err)
 	}
 	return nil
+}
+
+// HostExists implements Relational.
+func (s *PostgresStore) HostExists(ctx context.Context, hostID string) (bool, error) {
+	var exists bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM hosts WHERE id = $1)`, hostID).Scan(&exists); err != nil {
+		return false, fmt.Errorf("checking host %s: %w", hostID, err)
+	}
+	return exists, nil
 }
 
 // RecordHostManifest implements Relational.

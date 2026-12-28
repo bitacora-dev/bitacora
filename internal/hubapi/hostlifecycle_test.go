@@ -15,12 +15,12 @@ import (
 )
 
 func TestRevokeHostStopsTheAgentAndReportsWhatItRevoked(t *testing.T) {
-	srv, admin, _, deviceToken := newEnrollmentServer(t)
+	srv, admin, _, _ := newEnrollmentServer(t)
 	if _, err := admin.AddLabeledToken(context.Background(), "host-a", "vps", "token-a"); err != nil {
 		t.Fatalf("seeding token: %v", err)
 	}
 
-	rec := post(t, srv, "/v1/hosts/host-a/revoke", deviceToken, "")
+	rec := post(t, srv, "/v1/hosts/host-a/revoke", asOperator, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d (body %q)", rec.Code, http.StatusOK, rec.Body.String())
 	}
@@ -43,13 +43,13 @@ func TestRevokeHostStopsTheAgentAndReportsWhatItRevoked(t *testing.T) {
 
 // Revoking twice is what a retried request or a double-clicked button does.
 func TestRevokeHostIsIdempotent(t *testing.T) {
-	srv, admin, _, deviceToken := newEnrollmentServer(t)
+	srv, admin, _, _ := newEnrollmentServer(t)
 	if _, err := admin.AddLabeledToken(context.Background(), "host-a", "vps", "token-a"); err != nil {
 		t.Fatalf("seeding token: %v", err)
 	}
 
 	for call, want := range []int{1, 0} {
-		rec := post(t, srv, "/v1/hosts/host-a/revoke", deviceToken, "")
+		rec := post(t, srv, "/v1/hosts/host-a/revoke", asOperator, "")
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
 		}
@@ -64,12 +64,12 @@ func TestRevokeHostIsIdempotent(t *testing.T) {
 }
 
 func TestRotateHostReturnsTheNewTokenOnceAndAGraceDeadline(t *testing.T) {
-	srv, admin, _, deviceToken := newEnrollmentServer(t)
+	srv, admin, _, _ := newEnrollmentServer(t)
 	if _, err := admin.AddLabeledToken(context.Background(), "host-a", "vps", "old-token"); err != nil {
 		t.Fatalf("seeding token: %v", err)
 	}
 
-	rec := post(t, srv, "/v1/hosts/host-a/rotate", deviceToken, "")
+	rec := post(t, srv, "/v1/hosts/host-a/rotate", asOperator, "")
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want %d (body %q)", rec.Code, http.StatusCreated, rec.Body.String())
 	}
@@ -94,13 +94,13 @@ func TestRotateHostReturnsTheNewTokenOnceAndAGraceDeadline(t *testing.T) {
 // grace_seconds=0 is the compromised-token path: the old credential must be
 // dead when the response is written, not in fifteen minutes.
 func TestRotateHostWithoutGraceRevokesTheOldCredential(t *testing.T) {
-	srv, admin, _, deviceToken := newEnrollmentServer(t)
+	srv, admin, _, _ := newEnrollmentServer(t)
 	seeded, err := admin.AddLabeledToken(context.Background(), "host-a", "vps", "old-token")
 	if err != nil {
 		t.Fatalf("seeding token: %v", err)
 	}
 
-	rec := post(t, srv, "/v1/hosts/host-a/rotate", deviceToken, `{"grace_seconds":0}`)
+	rec := post(t, srv, "/v1/hosts/host-a/rotate", asOperator, `{"grace_seconds":0}`)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want %d (body %q)", rec.Code, http.StatusCreated, rec.Body.String())
 	}
@@ -124,11 +124,11 @@ func TestRotateHostWithoutGraceRevokesTheOldCredential(t *testing.T) {
 }
 
 func TestRotateHostRejectsANegativeGrace(t *testing.T) {
-	srv, admin, _, deviceToken := newEnrollmentServer(t)
+	srv, admin, _, _ := newEnrollmentServer(t)
 	if _, err := admin.AddLabeledToken(context.Background(), "host-a", "vps", "old-token"); err != nil {
 		t.Fatalf("seeding token: %v", err)
 	}
-	rec := post(t, srv, "/v1/hosts/host-a/rotate", deviceToken, `{"grace_seconds":-60}`)
+	rec := post(t, srv, "/v1/hosts/host-a/rotate", asOperator, `{"grace_seconds":-60}`)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
 	}
@@ -137,8 +137,8 @@ func TestRotateHostRejectsANegativeGrace(t *testing.T) {
 // A host that was never enrolled must look absent, not forbidden: ADR-0023
 // refuses to confirm that someone else's server exists.
 func TestRotateHostAnswers404ForAHostWithNoCredential(t *testing.T) {
-	srv, _, _, deviceToken := newEnrollmentServer(t)
-	rec := post(t, srv, "/v1/hosts/host-unknown/rotate", deviceToken, "")
+	srv, _, _, _ := newEnrollmentServer(t)
+	rec := post(t, srv, "/v1/hosts/host-unknown/rotate", asOperator, "")
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want %d (body %q)", rec.Code, http.StatusNotFound, rec.Body.String())
 	}
@@ -176,14 +176,9 @@ func TestHostMutationsRefuseAHumanWithoutOperateOnThatHost(t *testing.T) {
 }
 
 func TestHostMutationsAnswer503WithoutATokenLifecycle(t *testing.T) {
-	devices := NewDeviceTokenStore()
-	_, deviceToken, _, err := devices.Start(context.Background())
-	if err != nil {
-		t.Fatalf("minting device token: %v", err)
-	}
-	srv := &Server{Devices: devices, Hosts: newFakeTokenAdmin()}
+	srv := &Server{Devices: NewDeviceTokenStore(), Humans: sessionHeaderHuman{}, Hosts: newFakeTokenAdmin()}
 	for _, path := range []string{"/v1/hosts/host-a/revoke", "/v1/hosts/host-a/rotate"} {
-		rec := post(t, srv, path, deviceToken, "")
+		rec := post(t, srv, path, asOperator, "")
 		if rec.Code != http.StatusServiceUnavailable {
 			t.Fatalf("%s: status = %d, want %d", path, rec.Code, http.StatusServiceUnavailable)
 		}
@@ -206,10 +201,7 @@ func TestListHostsReportsCredentialStatus(t *testing.T) {
 	}
 
 	devices := NewDeviceTokenStore()
-	_, deviceToken, _, err := devices.Start(context.Background())
-	if err != nil {
-		t.Fatalf("minting device token: %v", err)
-	}
+	deviceToken := pairDevice(t, devices)
 	srv := &Server{Devices: devices, HostRecords: records, Hosts: admin, Tokens: admin}
 
 	entries := getHostList(t, srv, deviceToken)
@@ -258,10 +250,7 @@ func TestListHostsReportsTheNewestCredentialOfARotatedHost(t *testing.T) {
 	}
 
 	devices := NewDeviceTokenStore()
-	_, deviceToken, _, err := devices.Start(context.Background())
-	if err != nil {
-		t.Fatalf("minting device token: %v", err)
-	}
+	deviceToken := pairDevice(t, devices)
 	srv := &Server{Devices: devices, HostRecords: records, Hosts: admin, Tokens: admin}
 
 	entries := getHostList(t, srv, deviceToken)
@@ -278,10 +267,7 @@ func TestListHostsReportsTheNewestCredentialOfARotatedHost(t *testing.T) {
 func TestListHostsStaysBackwardCompatibleWithoutATokenLifecycle(t *testing.T) {
 	records := &fakeHostRecords{hosts: []schema.Host{{ID: "host-a", Name: "Legacy", Hostname: "legacy.local"}}}
 	devices := NewDeviceTokenStore()
-	_, deviceToken, _, err := devices.Start(context.Background())
-	if err != nil {
-		t.Fatalf("minting device token: %v", err)
-	}
+	deviceToken := pairDevice(t, devices)
 	srv := &Server{Devices: devices, HostRecords: records}
 
 	entries := getHostList(t, srv, deviceToken)
@@ -314,13 +300,13 @@ func getHostList(t *testing.T, srv *Server, deviceToken string) []HostListEntry 
 // A store failure must not be reported as a missing host: that sends an
 // operator looking for a server that is right there.
 func TestRotateHostReportsAStoreFailureAsSuch(t *testing.T) {
-	srv, admin, _, deviceToken := newEnrollmentServer(t)
+	srv, admin, _, _ := newEnrollmentServer(t)
 	if _, err := admin.AddLabeledToken(context.Background(), "host-a", "vps", "token-a"); err != nil {
 		t.Fatalf("seeding token: %v", err)
 	}
 	admin.rotatErr = errors.New("database is locked")
 
-	rec := post(t, srv, "/v1/hosts/host-a/rotate", deviceToken, "")
+	rec := post(t, srv, "/v1/hosts/host-a/rotate", asOperator, "")
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want %d (body %q)", rec.Code, http.StatusInternalServerError, rec.Body.String())
 	}

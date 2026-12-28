@@ -93,3 +93,33 @@ func persistHostID(path, id string) error {
 	}
 	return nil
 }
+
+// HostIDMaxLen bounds a host_id. Generated ids are 26-character ULIDs;
+// operator-supplied ones (enrollment) may be longer but never beyond this.
+const HostIDMaxLen = 64
+
+// ValidateHostID accepts a plain identifier: 1..HostIDMaxLen of ASCII
+// letters, digits, '-', '_' and '.', not starting with '.'. host_id is chosen
+// by the agent and ends up in filesystem paths (logstore), metric labels and
+// storage keys, so separators, "..", absolute paths, NUL and whitespace must
+// never get through.
+func ValidateHostID(id string) error {
+	if id == "" {
+		return fmt.Errorf("host_id is required")
+	}
+	if len(id) > HostIDMaxLen {
+		return fmt.Errorf("host_id is longer than %d characters", HostIDMaxLen)
+	}
+	if id[0] == '.' {
+		return fmt.Errorf("host_id must not start with '.'")
+	}
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '-', r == '_', r == '.':
+		default:
+			return fmt.Errorf("host_id may only contain letters, digits, '-', '_' and '.'")
+		}
+	}
+	return nil
+}

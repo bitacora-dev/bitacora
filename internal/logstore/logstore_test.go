@@ -255,3 +255,32 @@ func TestStore_QueryWithoutABlockFilterStillReadsEveryCandidate(t *testing.T) {
 		t.Fatalf("expected both blocks without a block filter, got %d", page.Total)
 	}
 }
+
+// A host_id comes from the agent: it must never steer the block outside the
+// store root, whichever entry point is used.
+func TestStore_RejectsHostIDsThatEscapeTheStoreRoot(t *testing.T) {
+	ts := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	for _, hostID := range []string{"../escape", "../../escape", "a/b", `a\b`, "..", ".", "/abs"} {
+		root := t.TempDir()
+		base := filepath.Join(root, "logs")
+		s := NewStore(base, WithLimits(1, DefaultMaxAge))
+
+		if _, err := s.Append(sampleLine(hostID, "journald", "x", ts)); err == nil {
+			t.Errorf("Append(%q): expected an error", hostID)
+		}
+		if _, err := s.writeBlock(hostID, "journald", []schema.LogLine{sampleLine(hostID, "journald", "x", ts)}); err == nil {
+			t.Errorf("writeBlock(%q): expected an error", hostID)
+		}
+		if _, err := s.Query(context.Background(), Query{HostID: hostID, From: ts.Add(-time.Hour), To: ts.Add(time.Hour), Limit: 10}); err == nil {
+			t.Errorf("Query(%q): expected an error", hostID)
+		}
+
+		// Nothing may have been created outside (or even inside) the root.
+		entries, _ := os.ReadDir(root)
+		for _, e := range entries {
+			if e.Name() != "logs" {
+				t.Errorf("host_id %q created %q outside the store root", hostID, e.Name())
+			}
+		}
+	}
+}

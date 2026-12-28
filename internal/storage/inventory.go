@@ -14,6 +14,7 @@ import (
 // per (host_id, kind), so it lives in its own single, unsharded file
 // rather than going through monthDB.
 var inventoryMigrations = []string{
+	`CREATE TABLE IF NOT EXISTS unit_visibility (host_id TEXT NOT NULL, unit TEXT NOT NULL, visible BOOLEAN NOT NULL, PRIMARY KEY (host_id, unit))`,
 	`CREATE TABLE IF NOT EXISTS inventories (
 		host_id     TEXT NOT NULL,
 		kind        TEXT NOT NULL,

@@ -75,7 +75,9 @@ polling updates from visually jumping.
 
 The dashboard uses the full viewport width, but it does not stretch every piece
 of content equally. More horizontal room should increase chart and grid reading
-space while text-heavy blocks keep readable line lengths.
+space while text-heavy blocks keep readable line lengths. Layout breakpoints are
+width-only: viewport height and orientation must not change column counts, panel
+order, or visibility. Extra height reveals more content without stretching charts.
 
 The overview is three stacked structures: a one-line **host bar**, a **band of
 constants**, and **three columns** of panels. On a 1440×900 desktop with data
@@ -88,10 +90,9 @@ fold at 1440×900 has broken it.
 |---|---|---|
 | `>= 1181px` | Three columns: system, services, storage-and-operations. | The default. Each column is a flex column; `align-items: start` sits on the grid so a short column is not stretched to the tallest one's height. |
 | `761px`–`1180px` | Two columns; the third spans the full width underneath. | Storage and operations is the column that moves, because disk rows and job rows are the widest content on the page. The band keeps six cells with a smaller context line rather than wrapping to four lines; from `761px` to `979px` they take two rows of three. |
-| `<= 760px` | One column. Band at two cells, containers at two, cores at one. | Secondary table columns (the SMART verdict, the job trigger, the job duration) are hidden, and every interactive control is at least `44px` tall. ADR-0014 makes the phone the primary client, so this is a floor, not a preference. A column may only be hidden when the fact it carries reaches the reader another way: the SMART verdict survives in the disk state cell, and the job trigger and duration are repeated inside the row's disclosure. The tunnel peer and endpoint have no such second home, so they stay on screen and wrap instead. Detail folds into disclosures at this width — see "Folding detail below 760px". |
+| `<= 760px` | One column. Band at two cells, containers at two, cores at one. The scheduled jobs table stacks into labelled cards. | Secondary table columns (the SMART verdict, the job trigger, the job duration) are hidden, and every interactive control is at least `44px` tall. ADR-0014 makes the phone the primary client, so this is a floor, not a preference. A column may only be hidden when the fact it carries reaches the reader another way: the SMART verdict survives in the disk state cell, and the job trigger and duration are repeated inside the row's disclosure. The tunnel peer and endpoint have no such second home, so they stay on screen and wrap instead. Detail folds into disclosures at this width — see "Folding detail below 760px". |
 | `< 560px` | The disks and tunnels tables stack into labelled cards. | A table with no header row has to name each cell: `data-label` carries the heading into the stacked cell. |
 | `>= 1920px` | Wider plots, a four-column container grid, larger band numbers. | Widen plots and data grids; do not turn prose into long horizontal ribbons. |
-| Tall portrait, `900px+` wide and `1500px+` high in portrait orientation (including `1080×1920`) | Columns stack, the band keeps six cells, charts use `clamp(16rem, 18vh, 20rem)`. | Preserve long-form signal reading without forcing narrow landscape charts. |
 
 There is no horizontal scrollbar at any width down to `360px`. This is
 verifiable rather than a matter of opinion: `document.documentElement.scrollWidth`
@@ -150,9 +151,9 @@ Use stable dimensions for fixed-format UI: panel radius is `8px`, panel borders
 are `1px`, and normal dashboard gaps are `1rem`. Chart heights now depend on
 where the chart sits: `150px` inside an overview column (the shape is what is
 being read there; the current value lives in the React readout beside it),
-`220px` for the full-width window-detail charts below the columns, and the
-tall-portrait clamp above. Changing these values is a design change, not
-incidental cleanup.
+`220px` for the full-width window-detail charts below the columns, with
+width-based adjustments at narrower breakpoints. Changing these values is a
+design change, not incidental cleanup.
 
 ## Density And Information Order
 
@@ -529,8 +530,8 @@ Use explicit, dignified empty states:
   watches nothing must not show a reassuring "0 overdue". A declared job with
   no run says "never run" in words and is counted in the header as needing
   attention. An overdue row is red *and* says "overdue 5 days"; the expected
-  instant is labelled "expected" and kept in `title`. The cadence column is
-  hidden at `<= 760px`; the panel is status and is not folded.
+  instant is labelled "expected" and kept in `title`. At `<= 760px` rows
+  stack as labelled cards, keeping cadence visible; the panel is not folded.
 
 - A boolean attribute has three states in the browser: `"true"`, `"false"`, and
   absent. Never collapse absent into `false`. "The UPS did not report its power
@@ -667,12 +668,10 @@ The current baseline comes from [`index.css`](src/index.css),
   invisible to a sweep that reads `getComputedStyle().color` alone. Dim a
   state by choosing a dimmer colour, or by putting the `opacity` on the
   decoration (a bar, a track) rather than on a container that holds words.
-- Interactive controls need stable hit areas. Existing primary buttons are at
-  least `3rem` tall; icon buttons are `2rem` square on a pointer.
-  Below `760px` every interactive control — link buttons, selects, inputs,
-  disclosure summaries **and icon buttons** — is at least `44px` in both axes.
-  There is no exemption: ADR-0014 makes the phone the primary client, and a
-  `2rem` icon button is a `32px` target under a thumb. Only the hit area grows;
+- Interactive controls need stable hit areas. Buttons, links, selects and
+  disclosure summaries are at least `44px` in both axes at every width, so
+  touch screens remain usable even on a wide viewport. Existing primary
+  buttons are at least `3rem` tall. Only the icon button's hit area grows;
   the drawn glyph keeps its size.
 - Close controls draw their X from `.icon-button`'s two rotated pseudo-elements.
   No interactive control carries a unicode glyph as its icon. Disclosures inside
@@ -705,7 +704,6 @@ The current baseline comes from [`index.css`](src/index.css),
 - [ ] Small text uses `--label` or lighter; `--dim` colours no text a reader has to read.
 - [ ] New motion interpolates between two measured samples, respects `prefers-reduced-motion`, and raises no polling cadence (ADR-0024).
 - [ ] No control sends a package name, a path or any inventory value to the agent (ADR-0022).
-- [ ] Tall portrait (`1080×1920`) layouts stack charts and use available height.
 - [ ] Empty, disabled, and pending-collector states are explicit and not treated as broken UI.
 - [ ] Fields the hub already sends are declared in `api.ts` and either rendered or no longer requested.
 - [ ] Inventory kinds the agent emits are either requested and rendered, or deliberately and visibly out of scope.

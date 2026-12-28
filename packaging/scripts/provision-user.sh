@@ -45,7 +45,7 @@ install -d -o bitacora -g bitacora -m 0750 /var/lib/bitacora/spool/outbound
 # root-owned result directory, so it cannot forge completion or output.
 install -d -o root -g bitacora -m 0750 /var/lib/bitacora/package-actions
 install -d -o root -g bitacora -m 0770 /var/lib/bitacora/package-actions/requests
-install -d -o root -g bitacora -m 0750 /var/lib/bitacora/package-actions/results
+install -d -o root -g bitacora -m 2750 /var/lib/bitacora/package-actions/results
 
 # bitacora-run (root, from cron/systemd units) spools finished jobs here when
 # the agent socket is not served. The agent must read, delete and quarantine

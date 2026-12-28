@@ -85,10 +85,16 @@ func New(events EventInserter, cfg Config) (*Processor, error) {
 		return nil, err
 	}
 
+	alertManager := alerting.NewManager(nil)
+	for _, r := range alertRules {
+		// A firing event-rule alert nothing has re-evaluated for a whole
+		// window is stale; the manager may resolve and evict it when full.
+		alertManager.SetRuleWindow(r.ID, time.Duration(r.Threshold.Window))
+	}
 	return &Processor{
 		events:    events,
 		extractor: extraction.NewEngine(rules, extraction.DefaultEnrichers()),
-		alerts:    alerting.NewManager(nil),
+		alerts:    alertManager,
 		rules:     alertRules,
 		router:    router,
 		hubURL:    cfg.HubURL,
@@ -108,6 +114,11 @@ func (p *Processor) Process(ctx context.Context, line schema.LogLine) error {
 		return nil
 	}
 	event.TSReceived = p.now()
+	// A promoted line keeps the line's time only inside the accepted window;
+	// otherwise the event is stored (and counted by rules) at hub time with
+	// the original in attrs, so it cannot create arbitrary month databases or
+	// steer rule state.
+	schema.ClampEventTime(event, event.TSReceived)
 	if err := p.events.InsertEvent(ctx, *event); err != nil {
 		return fmt.Errorf("storing extracted event: %w", err)
 	}
@@ -119,7 +130,7 @@ func (p *Processor) Process(ctx context.Context, line schema.LogLine) error {
 			continue
 		}
 		labels := rule.labelsFor(*event)
-		count := rule.observe(*event, labels)
+		count := rule.observe(*event, labels, p.now())
 		alert, shouldNotify := p.alerts.Evaluate(event.TS, rule.ID, labels, rule.Severity, count >= rule.Threshold.Count, float64(count), 0)
 		if !shouldNotify {
 			continue
@@ -128,6 +139,15 @@ func (p *Processor) Process(ctx context.Context, line schema.LogLine) error {
 			RuleID: rule.ID, Labels: labels, Severity: rule.Severity,
 			State: string(alert.State), Value: alert.Value, At: event.TS,
 			DeepLink: notify.DeepLink(p.hubURL, labels, event.TS),
+		})
+	}
+	// Alerts the manager resolved to make room (stale firing ones): deliver
+	// their normal resolved notification exactly once.
+	for _, resolved := range p.alerts.TakeResolved() {
+		notifications = append(notifications, notify.Notification{
+			RuleID: resolved.RuleID, Labels: resolved.Labels, Severity: resolved.Severity,
+			State: string(resolved.State), Value: resolved.Value, At: event.TS,
+			DeepLink: notify.DeepLink(p.hubURL, resolved.Labels, event.TS),
 		})
 	}
 	p.mu.Unlock()
@@ -166,7 +186,7 @@ type eventRule struct {
 	} `yaml:"threshold"`
 	Severity string `yaml:"severity"`
 
-	occurrences map[string][]time.Time
+	occurrences *occurrenceTable
 }
 
 // duration accepts the human-facing Go duration syntax used by ADR examples,
@@ -189,7 +209,7 @@ func (r *eventRule) validate() error {
 	if r.Threshold.Count < 1 || r.Threshold.Window <= 0 {
 		return fmt.Errorf("event rule %q requires threshold.count >= 1 and a positive threshold.window", r.ID)
 	}
-	r.occurrences = make(map[string][]time.Time)
+	r.occurrences = newOccurrenceTable()
 	return nil
 }
 
@@ -252,19 +272,4 @@ func eventField(event schema.Event, field string) string {
 		}
 		return ""
 	}
-}
-
-func (r *eventRule) observe(event schema.Event, labels map[string]string) int {
-	key := alerting.Fingerprint(r.ID, labels)
-	cutoff := event.TS.Add(-time.Duration(r.Threshold.Window))
-	occurrences := r.occurrences[key]
-	kept := occurrences[:0]
-	for _, at := range occurrences {
-		if !at.Before(cutoff) {
-			kept = append(kept, at)
-		}
-	}
-	kept = append(kept, event.TS)
-	r.occurrences[key] = kept
-	return len(kept)
 }

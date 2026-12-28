@@ -125,6 +125,9 @@ func (a *Alert) EvaluateFor(now time.Time, conditionTrue bool, value float64, fo
 }
 
 func (a *Alert) transition(to State, now time.Time) {
+	if len(a.History) >= MaxAlertHistory {
+		a.History = append(a.History[:0], a.History[len(a.History)-MaxAlertHistory+1:]...)
+	}
 	a.History = append(a.History, Transition{From: a.State, To: to, At: now})
 	a.State = to
 }

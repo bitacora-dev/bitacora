@@ -2,7 +2,10 @@ package hubapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -85,5 +88,49 @@ func TestPackageActionBarrierRejectsObservedDataAndFreeText(t *testing.T) {
 	}
 	if order := actions.NextPendingOrder(t.Context(), "host-a"); order != nil {
 		t.Fatalf("observed/free-text input created an order: %+v", order)
+	}
+}
+
+type orderStatusStore struct {
+	*actionconfirm.Store
+	err error
+}
+
+func (s orderStatusStore) PackageOrderStatus(context.Context, string, string) (actionconfirm.OrderStatus, error) {
+	return actionconfirm.OrderStatus{}, s.err
+}
+
+func TestPackageOrderStatusSeparatesMissingOrdersFromStorageFailures(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"missing order", actionconfirm.ErrOrderNotFound, http.StatusNotFound},
+		{"storage failure", errors.New("database is locked"), http.StatusInternalServerError},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := &Server{Actions: orderStatusStore{Store: actionconfirm.NewStore(), err: tt.err}, Humans: fakeHumanIdentity{identity: localOperator}}
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/actions/package-operations/status?host_id=host-a&request_id=abc", nil))
+			if rec.Code != tt.want {
+				t.Fatalf("status %d, want %d: %s", rec.Code, tt.want, rec.Body.String())
+			}
+		})
+	}
+}
+
+type inProgressConfirmer struct{ *actionconfirm.Store }
+
+func (inProgressConfirmer) Confirm(context.Context, actionconfirm.ConfirmInput) error {
+	return fmt.Errorf("queueing pending order: %w", actionconfirm.ErrOrderInProgress)
+}
+
+func TestPackageActionConfirmationReportsAnOrderAlreadyInProgressAsConflict(t *testing.T) {
+	srv := &Server{Actions: inProgressConfirmer{actionconfirm.NewStore()}, Humans: fakeHumanIdentity{identity: localOperator}}
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/actions/package-operations/confirm", bytes.NewBufferString(`{"host_id":"host-a","operation":"REFRESH_PACKAGE_CACHE","request_id":"abc","action_token":"t"}`)))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status %d, want 409: %s", rec.Code, rec.Body.String())
 	}
 }

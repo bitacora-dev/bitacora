@@ -82,3 +82,42 @@ whole collector.
   replace another installed package are a different concept from a
   version update, and `dnfhelper.parseCheckUpdate` stops before that
   section rather than trying to interpret its different format.
+
+## Network policy (netguard.go)
+
+Registry digests, token realms and Unraid plugin manifests go through one
+guarded HTTP client per check. The first host (the registry named by the image,
+or the plugin URL) is the trusted origin: any single address class is allowed
+except cloud-metadata and link-local addresses, so local registries work. A
+token realm or redirect must be https (unless the check was configured as
+http), at most 3 redirects, and either public or in exactly the origin's class
+(a loopback registry may use loopback only; a 10.x registry 10.x only). The
+check runs at dial time, so DNS rebinding cannot bypass it. The bearer token
+only ever goes to the origin host:port. `HTTP(S)_PROXY`/`NO_PROXY` are
+honoured; the proxy is dialed unrestricted and the policy is applied to the
+URL instead (literal IPs and `localhost` names), so with a proxy protection
+against a name that resolves to an internal address is the proxy's
+responsibility. A refused check leaves a rate-limited warning in the log.
+
+### Names, numeric hosts and proxies
+
+Every host (origin included) must be a well-formed DNS name (lowercase
+letters, digits, hyphens; punycode for IDN; no empty labels or escapes) or a
+canonical IP literal. A name whose last label is all digits or `0x` hex
+(`2130706433`, `0x7f000001`, `0177.0.0.1`, `127.1`) is refused in every mode:
+resolvers and proxies read those as IPv4.
+
+Through a proxy, untrusted hops (token realm, redirects) are also checked by
+name, because the proxy resolves from its own network position: metadata
+names (`metadata.google.internal`, `metadata`, `instance-data`, ...),
+single-label names, and special-use suffixes (`.internal .local .localhost
+.lan .home.arpa .corp .home .test .invalid .example .onion .alt`) are refused
+unless the origin itself is under the same suffix (a private registry keeps
+its own auth service). The name is also resolved locally with a short timeout;
+if any address is outside what the origin's class permits it is refused, and
+if local DNS fails the name rules alone decide. Public realms on another host
+(Docker Hub, ghcr.io, quay.io style) are unaffected.
+
+Residual risk: a public-looking name that only the proxy resolves to an
+internal address cannot be detected by the agent. Enforcing that is the
+proxy's policy.

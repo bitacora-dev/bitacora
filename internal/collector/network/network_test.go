@@ -310,3 +310,19 @@ func TestCollector_RespectsContextCancellation(t *testing.T) {
 		t.Fatal("expected cancellation error")
 	}
 }
+
+// TestParseWireguardDump_SanitizedHelperOutput pins the contract with
+// internal/vpnhelper: the helper replaces the private and preshared keys with
+// a placeholder, and the parser must still find every peer.
+func TestParseWireguardDump_SanitizedHelperOutput(t *testing.T) {
+	dump := "wg0\t(hidden)\tIFACEPUB=\t51820\toff\n" +
+		"wg0\tPEERPUBLICKEYONE=\t(hidden)\t203.0.113.7:51820\t10.0.0.2/32\t1700000000\t1\t2\t25\n" +
+		"wg0\tPEERPUBLICKEYTWO=\t(hidden)\t(none)\t10.0.0.3/32\t0\t0\t0\toff\n"
+	items := parseWireguardDump(dump)
+	if len(items) != 2 {
+		t.Fatalf("expected 2 peers, got %d: %+v", len(items), items)
+	}
+	if items[0].Attrs["endpoint"] != "203.0.113.7:51820" || items[0].Attrs["peer"] != "PEERPUBLICKE…" {
+		t.Fatalf("unexpected first peer: %+v", items[0])
+	}
+}

@@ -11,14 +11,14 @@
   },
   "dependencies": {
     "qrcode": "^1.5.4",
-    "react": "^18.3.1",
+    "react": "^19.3.1",
     "react-dom": "^18.3.1",
     "uplot": "^1.6.31"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.0",
     "@types/qrcode": "^1.5.5",
-    "@types/react": "^18.3.12",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^18.3.1",
     "@types/react-test-renderer": "^18.3.2",
     "@vitejs/plugin-react": "^4.3.4",

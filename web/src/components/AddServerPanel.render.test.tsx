@@ -170,8 +170,9 @@ describe("AddServerView never shows the permanent token", () => {
       expect(html).not.toContain(trace);
     }
     // The two printf are the command's: one sends the single-use code, the
-    // other the constant text that checks the installer started.
-    expect(html.replace(/printf &#x27;(?:export BITACORA_ENROLL_CODE=|\\ns=)/g, "")).not.toContain("printf");
+    // other the constant guard that runs the response only if it is the
+    // installer.
+    expect(html.replace(/printf &#x27;(?:export BITACORA_ENROLL_CODE=|IFS=)/g, "")).not.toContain("printf");
     // The only secret on screen is the single-use code, inside the command.
     expect(html.split(CODE).length - 1).toBeLessThanOrEqual(1);
   });

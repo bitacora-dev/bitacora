@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# bitacora-installer:begin
 # Bitácora agent installer (ADR-0032).
 #
 # Served by the hub on GET /v1/agent/install.sh. It downloads the agent kit
@@ -6,36 +7,46 @@
 # their systemd units, enrolls the machine with a one-time code (ADR-0027)
 # and starts the agent as the unprivileged bitacora user (ADR-0005).
 #
-#   { printf 'export BITACORA_ENROLL_CODE=%s\n' CODE; curl -fsSL https://HUB/v1/agent/install.sh; printf '<tail>'; } \
-#     | sudo bash -s -- --hub https://HUB --require-code
+#   { printf 'export BITACORA_ENROLL_CODE=%s\n' CODE; printf 'IFS= read -rd "" i; case $i in "#!/usr/bin/env bash\n# bitacora-installer:begin\n"*"\n# bitacora-installer:end\n") eval "$i";; *) echo "bitacora: could not download the installer; nothing was installed" >&2; exit 1;; esac; exit\n'; curl -fsSL https://HUB/v1/agent/install.sh || echo x; } | sudo bash -s -- --hub https://HUB --require-code
 #
-# That is the command the panel shows. The code is the first line of the
-# script bash reads from the pipe (printf is a builtin), so it is in no
-# process's argument list and does not depend on what sudo keeps of the
-# environment. The installer reads it once and removes it from the environment.
-# The second printf always appends a short tail to the script bash reads (the
-# panel renders it in full): if BITACORA_INSTALL_STARTED, which the first
-# statement of bitacora_install_main sets, is not 1, the installer never ran
-# (curl failed, the body was empty or not this script, or it was cut before the
-# call), so the tail reports "could not download the installer; nothing was
-# installed" on stderr and exits 1; otherwise it exits with the installer's own
-# status, and a failed install keeps its own message.
+# That is the command the panel shows, on one line. The code
+# is the first line of the script bash reads from the pipe (printf is a
+# builtin), so it is in no process's argument list and does not depend on what
+# sudo keeps of the environment. The installer reads it once and removes it
+# from the environment.
+#
+# The guard, the second printf, is the next line bash reads, and nothing of
+# what curl delivers is ever read by bash as script: the guard reads the whole
+# response into a variable with the read builtin and evaluates it only if it
+# starts with the two lines above this paragraph (the shebang, then
+# "# bitacora-installer:begin") and ends with the line "# bitacora-installer:end"
+# and its newline, which is the last line of this file. Anything else (curl
+# failed, the body was empty, a portal's or a proxy's page, JSON, another
+# script, this file cut short or followed by something else) gets "could not
+# download the installer; nothing was installed" on stderr and exit 1 before
+# a byte of it is interpreted; otherwise the line exits with the installer's
+# own status, and a failed install keeps its own message. Keep the first two
+# lines and the last line of this file exactly as they are: the command
+# matches them byte for byte (web/src/agentInstall.ts, INSTALLER_GUARD).
 #
 # Run it again without --code to update binaries and units on a working
 # installation: identity, token, agent.env, drop-ins and actions.json are left
 # alone. It never enables the package executor (ADR-0022).
 #
-# The whole body is one function called on the last line, so a truncated
-# download defines at most part of a function and runs nothing. Keep it that
-# way: the tail above relies on it, the first statement of the function must
-# stay the assignment of BITACORA_INSTALL_STARTED, and the call must stay the
-# last line (a cut right after its name calls the function without arguments,
-# which stops at "--hub is required" before changing anything).
+# The whole body is still one function called on the line before the end
+# marker, so a truncated download defines at most part of a function and runs
+# nothing even when this file is piped straight into bash, as the commands
+# before the guard did (curl ... | bash, or with the BITACORA_INSTALL_STARTED
+# tail below). Keep it that way, keep the first statement of the function the
+# assignment of BITACORA_INSTALL_STARTED, and keep the call the line right
+# before the end marker.
 
 bitacora_install_main() {
-  # Plain, not exported: the command that pipes this script into bash checks it
-  # after the call to tell an installer that never started from one that failed.
-  # shellcheck disable=SC2034 # read by the tail of the command, outside this file
+  # Plain, not exported: the command the panel rendered before the guard
+  # (ADR-0032, amended 2026-12-29) checks it after the call to tell an
+  # installer that never started from one that failed. Kept so that a command
+  # copied from an older panel or page still reports truthfully.
+  # shellcheck disable=SC2034 # read by the tail of that command, outside this file
   BITACORA_INSTALL_STARTED=1
   set -Eeuo pipefail
   umask 022
@@ -704,3 +715,4 @@ RESTORE
 }
 
 bitacora_install_main "$@"
+# bitacora-installer:end

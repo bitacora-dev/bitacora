@@ -67,25 +67,37 @@ Create a one-time enrollment code in the panel ("Add server", or
 `POST /v1/enrollments`) and run, as root, on the new machine:
 
 ```sh
-{ printf 'export BITACORA_ENROLL_CODE=%s\n' CODE; curl -fsSL https://HUB/v1/agent/install.sh; printf '\ns=$?; [ "${BITACORA_INSTALL_STARTED-}" = 1 ] || { echo "bitacora: could not download the installer; nothing was installed" >&2; exit 1; }; exit "$s"\n'; } | sudo bash -s -- --hub https://HUB --require-code
+{ printf 'export BITACORA_ENROLL_CODE=%s\n' CODE; printf 'IFS= read -rd "" i; case $i in "#!/usr/bin/env bash\n# bitacora-installer:begin\n"*"\n# bitacora-installer:end\n") eval "$i";; *) echo "bitacora: could not download the installer; nothing was installed" >&2; exit 1;; esac; exit\n'; curl -fsSL https://HUB/v1/agent/install.sh || echo x; } | sudo bash -s -- --hub https://HUB --require-code
 ```
 
 The code is single-use and expires after 15 minutes. It is not an argument of
 any process, so it does not show in `ps` or `/proc/PID/cmdline`: `printf` is a
 shell builtin, and its output is the first line of the script that `bash`
-reads from the pipe, followed by the installer. The second `printf` (also a
-builtin, with a constant text that holds neither the code nor the hub) always
-appends a short check after whatever `curl` delivered. The first statement of
-the installer sets `BITACORA_INSTALL_STARTED`; if it is not set when the check
-runs, the installer never ran (`curl` failed: hub unreachable, DNS, TLS, an
-HTTP error; or the answer was empty, was not this script, or was cut before
-the end), and the check prints "could not download the installer; nothing was
-installed" on stderr and exits 1. If it ran, the check exits with the
-installer's own status and adds nothing, so a failed install keeps its own
-message. Either way the line does not look like a silent success. The
-installer reads
-`BITACORA_ENROLL_CODE` once and removes it from the environment before it
-starts anything (the agent service never inherits it). It does not depend on
+reads from the pipe.
+
+What `curl` downloads is never read by `bash` as script directly. The second
+`printf` (also a builtin, with a constant text that holds neither the code nor
+the hub) is the next thing `bash` reads: a guard that takes the whole response
+into a variable with the `read` builtin and runs it only if it is the complete
+installer, that is, if it starts with the installer's first two lines (its
+shebang and `# bitacora-installer:begin`) and ends with its last line
+(`# bitacora-installer:end`). Anything else gets "could not download the
+installer; nothing was installed" on stderr and exit 1, before a single byte of
+it is interpreted: `curl` failing (hub unreachable, DNS, TLS, an HTTP error;
+`curl` prints its own error first), an empty answer, a page from a captive
+portal, a proxy, a login gateway or a CDN answering 200, any other file, or the
+installer cut short or followed by something else. If the installer ran, the
+line exits with its own status and the guard adds nothing, so a failed install
+keeps its own message. Either way the line does not look like a silent success.
+
+The guard protects against accidents, not against an attacker: a response
+forged by someone who can impersonate the hub over TLS would simply carry the
+markers. Only HTTPS stands against that (the panel offers no command for an
+`http://` hub, and the installer refuses one); neither the installer nor the
+kit is signed, and the kit's checksums come from the same hub.
+
+The installer reads `BITACORA_ENROLL_CODE` once and removes it from the
+environment before it starts anything (the agent service never inherits it). It does not depend on
 what `sudo` preserves, so `env_reset` and the default sudoers of
 Debian, Ubuntu and RHEL-family systems do not matter. The pasted command stays
 in your shell history with the code; what expires is the code (single use,

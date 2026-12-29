@@ -192,13 +192,15 @@ run_installer() { # extra installer arguments...
 # run_panel_command runs the command the panel renders (web/src/agentInstall.ts,
 # installCommand), minus sudo: this script already runs as root. The code
 # travels on the pipe as the first line of the script bash reads, never in an
-# argument; --require-code makes a lost code an error; the trailing printf is
-# the panel's check that the installer was downloaded at all.
+# argument; --require-code makes a lost code an error; the second printf is
+# the panel's guard, which evaluates the response only if it is the whole
+# installer. PANEL_SOURCE overrides the URL curl downloads, to point the
+# command at a 200 that is not the installer.
 run_panel_command() { # code extra installer arguments...
-  local code=$1
+  local code=$1 source=${PANEL_SOURCE:-$HUB/v1/agent/install.sh}
   shift
   # shellcheck disable=SC2016 # the text is for the bash that reads the pipe
-  { printf 'export BITACORA_ENROLL_CODE=%s\n' "$code"; curl -fsSL "$HUB/v1/agent/install.sh"; printf '\ns=$?; [ "${BITACORA_INSTALL_STARTED-}" = 1 ] || { echo "bitacora: could not download the installer; nothing was installed" >&2; exit 1; }; exit "$s"\n'; } |
+  { printf 'export BITACORA_ENROLL_CODE=%s\n' "$code"; printf 'IFS= read -rd "" i; case $i in "#!/usr/bin/env bash\n# bitacora-installer:begin\n"*"\n# bitacora-installer:end\n") eval "$i";; *) echo "bitacora: could not download the installer; nothing was installed" >&2; exit 1;; esac; exit\n'; curl -fsSL "$source"; } |
     bash -s -- --hub "$HUB" "$TEST_HTTP" --require-code "$@"
 }
 
@@ -258,6 +260,23 @@ fi
 grep -q 'no enrollment code arrived' "$work/nocode.log" || { cat "$work/nocode.log"; fail "the refusal is not the missing code"; }
 pass "--require-code without a code refused"
 assert_nothing_installed "after --require-code without a code"
+
+step "a 200 response that is not the installer is never run by the panel's command"
+# The hub answers 200 with its panel page on / and with a checksum line on the
+# .sha256 path: neither is the installer, and not one line of either may reach
+# the root shell. The guard refuses them before bash reads them as script.
+code=$(new_code)
+for source in "$HUB/" "$HUB/v1/agent/linux-amd64.tar.gz.sha256"; do
+  curl -fsS -o /dev/null "$source" || fail "$source does not answer 200; the step would test nothing"
+  status=0
+  PANEL_SOURCE=$source run_panel_command "$code" >"$work/foreign.log" 2>&1 || status=$?
+  [ "$status" -eq 1 ] || { cat "$work/foreign.log"; fail "$source: the command exited $status, want 1"; }
+  [ "$(cat "$work/foreign.log")" = "bitacora: could not download the installer; nothing was installed" ] ||
+    { cat "$work/foreign.log"; fail "$source: the output is not exactly the download message (was the body interpreted?)"; }
+  pass "$source: refused with the message alone, exit 1"
+  assert_nothing_installed "after $source"
+done
+assert_no_secrets "$work/foreign.log" "$code"
 
 step "a kit with one byte flipped is refused before anything is installed"
 curl -fsS -o "$work/kit.tar.gz" "$HUB/v1/agent/linux-amd64.tar.gz"

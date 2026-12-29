@@ -72,12 +72,13 @@ exec "$real_env" -i PATH="$PATH" "\$@"
 STUB
 
 # The stand-in for install.sh: records what the real one would act on. Like
-# the real one, it is a function called on the last line, it marks that it
-# started (the command's tail checks that) and it reads and unsets
-# BITACORA_ENROLL_CODE.
+# the real one, it starts with the shebang and the start marker and ends with
+# the end marker (the command's guard runs nothing else), it is a function
+# called on its own line, and it reads and unsets BITACORA_ENROLL_CODE.
 cat >"$work/installer.sh" <<STUB
+#!/usr/bin/env bash
+# bitacora-installer:begin
 fake_installer() {
-  BITACORA_INSTALL_STARTED=1
   $snapshot_def
   printf '%s\n' "\$*" >"$work/out/installer-args"
   printf '%s' "\${BITACORA_ENROLL_CODE:-}" >"$work/out/received"
@@ -85,6 +86,7 @@ fake_installer() {
   snapshot "$work/out/procs"
 }
 fake_installer "\$@"
+# bitacora-installer:end
 STUB
 for tool in printf env echo; do
   real=$(command -v "$tool")
@@ -126,18 +128,26 @@ run() { # name command
 }
 
 # An absolute path cannot be intercepted by a PATH stub, and a wrapper
-# (`command`, `env`, `exec`) changes what starts, so the text must keep the
-# shape that makes printf the shell builtin: it starts with `{ printf ` and
-# names no path or wrapper.
+# (`command`, `env`, `exec`, `builtin`) changes what starts, so the text must
+# keep the shape that makes the printf that carries the code the bare shell
+# builtin: it starts with exactly `{ printf 'export BITACORA_ENROLL_CODE=%s\n' `
+# followed by the code, and the code appears nowhere else in the text. (The
+# rest of the command is not searched for wrapper names: the guard bash reads
+# contains `/usr/bin/env bash` as text it compares with, and the stubs above
+# catch any external printf, env or echo at run time.)
+prefix="{ printf 'export BITACORA_ENROLL_CODE=%s\\n' "
 case "$command_text" in
-  "{ printf "*) ;;
-  *) echo "FAIL: the command must start with '{ printf ' (the builtin)" >&2; exit 1 ;;
+  "$prefix"*) ;;
+  *) echo "FAIL: the command must start with \"$prefix\" (the bare printf builtin, then the code)" >&2; exit 1 ;;
 esac
-case "$command_text" in
-  */printf* | *"command "* | *"env "* | *"exec "* | *"builtin "*)
-    echo "FAIL: the command names a printf path or a wrapper (command, env, exec, builtin); printf must be the bare builtin" >&2
-    exit 1
-    ;;
+after_prefix=${command_text#"$prefix"}
+case "$after_prefix" in
+  "$code;"* | "'$code';"*) ;;
+  *) echo "FAIL: the code must be the only argument of the first printf" >&2; exit 1 ;;
+esac
+after_code=${after_prefix#*"$code"}
+case "$after_code" in
+  *"$code"*) echo "FAIL: the code appears more than once in the command" >&2; exit 1 ;;
 esac
 
 status=0

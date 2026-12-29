@@ -1,7 +1,11 @@
 # ADR-0033: Atribución del consumo de CPU por consumidor
 
-- **Estado:** Propuesto
+- **Estado:** Aceptado
 - **Fecha:** 2026-12-19
+- **Aceptado por el propietario:** 2026-12-29
+- **Enmienda parcialmente:** ADR-0015 (admite inventarios de medición, abre
+  el registro de `kind` y permite un extracto de tamaño fijo en el resumen) y
+  ADR-0008 (una sola foto pendiente por `kind` para esos inventarios).
 
 ## Contexto
 
@@ -712,6 +716,26 @@ Camino posterior, cada paso con su propio ADR o enmienda:
    plantilla, los nombra gracias a la bajada en `system-*.slice`; si son
    servicios de usuario, solo se verá el usuario (punto 1).
 
+## Decisiones del propietario al aceptar (2026-12-29)
+
+El propietario aceptó este ADR con sus recomendaciones y con las enmiendas
+propuestas a ADR-0015 y ADR-0008. Respuestas a las preguntas abiertas:
+
+1. **N = 10 en la foto y 3 en el extracto del resumen.** Aceptado.
+2. **`user_name`:** se mantiene la regla del punto 2, sin distinguir cuentas
+   de sistema.
+3. **Propiedad `User=` en `systemd_service`:** no entra en la primera versión.
+4. **Extracto fijo en `/v1/summary`:** aceptado (enmienda 2).
+5. **UnRaid:** sigue sin verificar. No se promete la función allí hasta
+   comprobarlo en un host.
+6. **Historia acotada:** no entra en la primera versión. Será una decisión
+   posterior.
+7. **Agrupación por familia en la interfaz:** no entra en la primera versión.
+8. **Ruta de los ejecutores en el host del incidente:** verificada en solo
+   lectura. Son servicios de sistema normales en
+   `system.slice/<unidad>.service`, con cgroup v2 unificado. La primera
+   versión los nombra uno a uno; el supuesto del punto 1 queda confirmado.
+
 ## Notas de implementación
 
 - Paquete `internal/collector/cpuconsumers`, interfaz de ADR-0007 sin
@@ -732,8 +756,8 @@ Camino posterior, cada paso con su propio ADR o enmienda:
   núcleos de 32»), y
   un desplegable con la foto completa y su ventana. Si se toca `web/src/`, hay
   que reconstruir y commitear `internal/webui/dist` (ADR-0021).
-- La implementación no empieza hasta que este ADR y las enmiendas de
-  ADR-0015 y ADR-0008 estén aceptados.
+- La implementación no empezaba hasta que este ADR y las enmiendas de
+  ADR-0015 y ADR-0008 estuvieran aceptados. Lo están desde el 2026-12-29.
 
 ## Fuentes
 

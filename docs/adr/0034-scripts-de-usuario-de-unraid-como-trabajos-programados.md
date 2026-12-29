@@ -13,13 +13,16 @@
 Si aceptas este documento, estás diciendo que sí a esto:
 
 - En los servidores Unraid que tengan instalado el plugin «User Scripts»,
-  Bitácora **lee** la lista de scripts y muestra, junto a las demás tareas
-  programadas y para todos los servidores en una sola pantalla: el nombre, la
-  descripción, cuándo está programado, cuándo empezó y terminó la última vez,
-  cuánto duró, si está ejecutándose ahora mismo y un aviso en el panel cuando
-  uno que tenía que haberse ejecutado no lo hizo.
+  Bitácora **lee** la lista de scripts y la muestra junto a las demás tareas
+  programadas, de todos los servidores en una sola pantalla.
+- De cada script verás: el nombre, la descripción, cuándo está programado,
+  cuándo empezó y terminó la última vez, cuánto duró y si está ejecutándose
+  ahora mismo.
+- El panel te avisa cuando un script que tenía que haberse ejecutado no lo
+  hizo.
 - Bitácora **no** ejecuta, para, crea, edita ni borra scripts. Desde la web no
-  se puede tocar nada. Eso no cambia (ADR-0012).
+  se puede tocar nada. Eso no cambia: la norma de que Bitácora solo observa y
+  nunca actúa sobre el servidor (ADR-0012) se mantiene.
 - El **contenido** de los scripts (donde suele haber contraseñas y tokens) no
   sale nunca del servidor. Tampoco salen sus registros (lo que el script
   escribe por pantalla). Solo salen los datos de la lista cerrada de este
@@ -27,7 +30,9 @@ Si aceptas este documento, estás diciendo que sí a esto:
 - Hay una limitación que no se puede esconder: **el plugin no guarda si el
   script terminó bien o mal**. Bitácora mostrará «terminó, resultado
   desconocido», nunca un «OK» inventado. Si quieres el resultado real de un
-  script concreto, la vía es la que ya existe: envolverlo con `bitacora-run`.
+  script concreto, la vía es la que ya existe: lanzarlo a través de
+  `bitacora-run`, el pequeño programa de Bitácora que ejecuta una tarea y
+  anota cómo terminó.
 - El aviso de «no se ejecutó cuando tocaba» es, en esta fase, un aviso **en el
   panel**. El envío de notificaciones (correo, Telegram…) para tareas atrasadas
   es una pieza pendiente común a todas las tareas, no algo de este documento.
@@ -82,9 +87,17 @@ pedido.
   de una línea `#description=` de la cabecera; los saltos de línea se muestran
   como `<br>` (pkg:Userscripts.page:41-46).
 - [verificado] La «cabecera» son las líneas `#clave=valor` del principio del
-  script, hasta la primera línea que no es comentario
-  (pkg:helpers.php:24-57). Además de `name` y `description`, el plugin
-  reconoce `foregroundOnly`, `backgroundOnly`, `arrayStarted`, `clearLog`,
+  script. `getRawVariables` (pkg:helpers.php:24-57) lee el fichero entero,
+  quita los `\r` y lo recorre línea a línea: salta las que empiezan por `#!`,
+  las vacías o solo con espacios y las que empiezan por `<?` (líneas 28-36);
+  de una línea que empieza por `#` y no contiene `=` no extrae nada pero sigue
+  (línea 38); de una que empieza por `#` y contiene `=` borra **todos** los
+  `#`, recorta espacios y elimina **todos** los `(` y `)` (líneas 39-43); la
+  primera línea que no es ninguna de esas termina la cabecera (líneas 45-46).
+  Después parte cada línea por `=`: la clave es lo anterior al primer `=`,
+  recortado, y el valor **solo** el texto entre el primer y el segundo `=`, sin
+  recortar (líneas 50-55); si una clave se repite, gana la última. Además de
+  `name` y `description`, el plugin reconoce `foregroundOnly`, `backgroundOnly`, `arrayStarted`, `clearLog`,
   `noParity` y `directPHP` como booleanos (pkg:helpers.php:61), y
   `argumentDescription` y `argumentDefault` (pkg:Userscripts.page:165-170 y 558-568).
   `argumentDefault` son los argumentos con los que se lanza el script
@@ -153,7 +166,13 @@ como se guardan (pkg:Userscripts.page:58-66):
   limita; solo se vacía si el script declara `clearLog` (líneas 14-15) o si el
   usuario lo borra desde la página (pkg:exec.php:137).
 - [supuesto] `/tmp` vive en memoria en Unraid: los registros y marcadores se
-  pierden al reiniciar. (La desinstalación borra `/tmp/user.scripts`, plg:292.)
+  pierden al reiniciar.
+- [verificado] La desinstalación del plugin borra `/tmp/user.scripts`
+  (`rm -rf /tmp/user.scripts`, plg:292), registros incluidos.
+- [verificado] Los directorios `/tmp/user.scripts/{running,finished,tmpScripts}`
+  se crean con `mkdir -p` sin modo explícito (pkg:startCustom.php:12-14;
+  pkg:Userscripts.page:16). [supuesto] Con la máscara habitual de root quedan
+  como propiedad de root y no escribibles por otros usuarios.
 - [verificado] Mientras corre, existe `/tmp/user.scripts/running/<carpeta>`,
   que contiene el PID del proceso PHP `startBackground.php`, no el del script.
   Se crea justo antes de lanzar el script (línea 23) y se borra al volver
@@ -257,10 +276,17 @@ agente (docs/adr/0033-…:323-374).
 
 Los scripts del plugin «User Scripts» son **una fuente de descubrimiento más**
 para el modelo existente de trabajos programados (ADR-0030 y ADR-0031). No se
-crea un modelo paralelo: el agente publica entradas de inventario
-`scheduled_job` con `source: unraid_user_scripts` y `Job` por cada ejecución
-observada, y el hub las evalúa y las muestra en el mismo panel que los
-temporizadores de systemd y los trabajos declarados.
+crea un modelo paralelo: el agente publica un inventario de scripts y un `Job`
+por cada ejecución observada, y el hub los evalúa con `source:
+unraid_user_scripts` y los muestra en el mismo panel que los temporizadores de
+systemd y los trabajos declarados.
+
+El inventario usa una clase propia, `unraid_user_script`, igual que systemd usa
+`systemd_timer` (internal/schema/inventory.go:72): cada inventario sustituye
+entero al anterior del mismo host y la misma clase
+(internal/schema/inventory.go:86-91), así que compartir `scheduled_job` con los
+trabajos declarados (internal/collector/scheduledjobs/scheduledjobs.go:99)
+haría que cada colector borrase lo del otro.
 
 ### 1. Qué lee el agente, y solo eso
 
@@ -273,7 +299,7 @@ capacidad del punto 4. Hace únicamente lecturas de ficheros, sin `os/exec`
 | Listado de `/boot/config/plugins/user.scripts/scripts/` | Nombres de carpeta con fichero `script` | 200 carpetas |
 | `<carpeta>/name` | Nombre | 1 KiB |
 | `<carpeta>/description` | Descripción | 4 KiB |
-| Cabecera de `<carpeta>/script` | Solo las claves `name`, `description`, `foregroundOnly`, `arrayStarted`, `noParity` | Hasta la primera línea que no sea comentario, máximo 64 líneas y 8 KiB |
+| Cabecera de `<carpeta>/script` | Solo las claves `name`, `description`, `foregroundOnly`, `arrayStarted`, `noParity` | Línea a línea hasta la primera que no sea de cabecera; tope de seguridad de 64 líneas y 8 KiB |
 | `/boot/config/plugins/user.scripts/schedule.json` | `frequency` y `custom` de cada script | 256 KiB |
 | Existencia, `mtime` y contenido de `/tmp/user.scripts/running/<carpeta>` | Si corre y desde cuándo; PID para comprobarlo | 32 bytes |
 | `/proc/<pid>/cmdline` de ese PID | Solo si contiene `startBackground.php`, para descartar marcadores huérfanos | 4 KiB, se descarta tras comparar |
@@ -281,18 +307,43 @@ capacidad del punto 4. Hace únicamente lecturas de ficheros, sin `os/exec`
 
 Reglas de lectura:
 
-- **El cuerpo del script no se lee más allá de su cabecera**, y de la cabecera
-  solo se retienen las cinco claves de la tabla. `argumentDefault`,
-  `argumentDescription` y cualquier otra clave se descartan al leerlas. La
-  copia que el plugin deja en `/tmp/user.scripts/tmpScripts/<carpeta>/script`
-  no se lee nunca.
+- **La cabecera se lee línea a línea y la lectura se detiene en la primera
+  línea que no es de cabecera.** Para no traer a memoria bytes del cuerpo por
+  adelantado, la lectura no usa un búfer que lea por delante: avanza hasta cada
+  salto de línea y nada más. Esa primera línea que no es de cabecera sí se lee
+  entera, porque hay que verla para saber que la cabecera terminó: es el único
+  fragmento del cuerpo que llega a memoria, y se descarta sin retenerse. Los
+  64 líneas y 8 KiB son solo un tope de seguridad; si se alcanzan antes de que
+  termine la cabecera, la cabecera cuenta como «no se puede leer» para esa
+  entrada.
+- **La cabecera se interpreta exactamente como `getRawVariables`** (ver
+  «Contexto»): mismas líneas saltadas (`#!`, vacías, `<?`), mismo borrado de
+  `#`, `(` y `)`, valor igual al texto entre el primer y el segundo `=`, y la
+  última aparición de una clave gana. Los booleanos se leen con las reglas de
+  `FILTER_VALIDATE_BOOLEAN` de PHP (pkg:helpers.php:66). Así el agente ve el
+  mismo nombre, descripción y opciones que muestra la página del plugin.
+- De la cabecera solo se retienen las cinco claves de la tabla.
+  `argumentDefault`, `argumentDescription` y cualquier otra clave se descartan
+  al leerlas. La copia que el plugin deja en
+  `/tmp/user.scripts/tmpScripts/<carpeta>/script` no se lee nunca.
 - **Del registro solo se retienen las tres líneas marcadoras**, reconocidas por
   coincidencia exacta con su formato. El resto del texto se descarta del búfer
   en el mismo ciclo y no se guarda en el estado del colector ni se envía.
-- Las lecturas se abren en solo lectura y sin seguir enlaces simbólicos
-  (`O_NOFOLLOW`); `/tmp` es escribible por cualquier usuario y el agente corre
-  como root. Un enlace simbólico o un fichero que no sea regular cuenta como
-  «no se puede leer» para esa entrada.
+- Las lecturas se abren en solo lectura y sin seguir enlaces simbólicos;
+  `/tmp` es escribible por cualquier usuario y el agente corre como root.
+  `O_NOFOLLOW` solo protege el último componente de la ruta, así que bajo
+  `/tmp` la ruta se recorre componente a componente desde `/tmp`, abriendo cada
+  directorio relativo al anterior con `O_NOFOLLOW|O_DIRECTORY`, y se exige que
+  `/tmp/user.scripts` y cada directorio por debajo sean de root y no
+  escribibles por grupo ni por otros. Un enlace simbólico, un fichero que no
+  sea regular o un directorio que no cumpla eso cuenta como «no se puede leer»
+  para esa entrada.
+- Riesgo residual: cualquier proceso que ya corra como root puede preparar
+  esos ficheros, y en Unraid casi todo corre como root. Eso no se mitiga, pero
+  quien ya es root controla el host de todas formas; lo que se evita es que un
+  usuario sin privilegios haga leer al agente un fichero ajeno. Y aunque lo
+  lograra, del registro solo se retienen líneas con el formato exacto de los
+  tres marcadores.
 - Las fechas de los marcadores no llevan zona horaria; se interpretan en la
   zona del host. [supuesto] PHP usa la misma zona que el sistema en Unraid.
 
@@ -328,8 +379,28 @@ agente emite un `Job` con `trigger: unraid-user-scripts`:
 |---|---|---|---|
 | `Starting` y luego `Finished` | `unknown` (terminó, resultado desconocido) | fecha de `Finished` | nulo |
 | `Starting` y luego `aborted` | `killed` | `mtime` del registro (aproximado, marcado así) | nulo |
-| `Starting` sin cierre y sin proceso vivo | `unknown` (interrumpida o sin cierre) | nulo | nulo |
+| `Starting` sin cierre y sin proceso vivo | `unknown` (interrumpida o sin cierre) | nulo (no se conoce) | nulo |
 | `Starting` sin cierre y proceso vivo | `running` | nulo | nulo |
+
+`unknown` es un estado **terminal** y es el único terminal que admite
+`finished_at` nulo. Hoy `Terminal()` es cierto para todo estado válido salvo
+`running` (internal/schema/job.go:33-35) y `Validate` exige `finished_at` a
+todo estado terminal (internal/schema/job.go:129-131); la enmienda de ADR-0010
+(punto 6) cambia esa regla solo para `unknown`. Se descarta hacerlo no
+terminal: el almacenamiento solo cierra un `Job` con un estado terminal
+(internal/storage/jobs.go:134-136; internal/storage/postgres_jobs.go:42-44) y
+la consulta de una ejecución da por completa la que tiene estado terminal
+(internal/hubapi/summary.go:656). Un `unknown` no terminal quedaría «en
+curso» para siempre, que es justo lo que no es: sin proceso vivo, la ejecución
+ya no va a cambiar. Con `finished_at` nulo, la duración también es nula.
+
+Que una ejecución abortada por el usuario sea `killed` es una elección
+deliberada, y tiene una consecuencia: el contador de atención de la flota
+cuenta como problema el último `killed` (internal/hubapi/fleet.go:258), así que
+el host aparece como «necesita atención» hasta que empiece la siguiente
+ejecución. Se acepta porque una ejecución abortada no hizo su trabajo (una
+copia de seguridad abortada es una copia que no existe), aunque el
+propietario lo sepa; la pregunta abierta 8 le deja decidir lo contrario.
 
 El identificador del `Job` se deriva del host, de la carpeta y de la fecha de
 inicio, de modo que releer el mismo registro no duplica ejecuciones. El
@@ -338,6 +409,26 @@ publicada por script. Como `/tmp` se borra al reiniciar, la historia vive en
 el hub: una entrada sin registro tras un reinicio usa el último `Job` que el
 hub ya guardó, y si no hay ninguno, el estado es `never_run` con la nota «sin
 registro desde el arranque», nunca «nunca se ejecutó» sin más.
+
+**Scripts borrados o renombrados.** Todo se identifica por el nombre de la
+carpeta. Cada ciclo que lee el directorio con éxito publica el inventario
+completo, y el hub lo sustituye entero (internal/schema/inventory.go:86-91):
+
+- Una carpeta que ya no existe (o ya no tiene fichero `script`) desaparece del
+  inventario. Su expectativa desaparece con ella: deja de poder estar atrasada
+  y, si lo estaba, el aviso se va. Sus `Job` ya guardados se conservan con la
+  retención normal; como ya no hay programación que los respalde, el hub los
+  muestra con el estado existente `undeclared`, que no cuenta para la atención
+  (internal/schedule/schedule.go:44-46 y 141-147; internal/hubapi/fleet.go:255-257).
+- Renombrar la carpeta es borrar un trabajo y crear otro: el nuevo empieza sin
+  historial. Cambiar solo el nombre visible (fichero `name` o cabecera) no
+  cambia la identidad.
+- Una **lectura fallida** es otra cosa: no se publica inventario nuevo, se
+  conserva el último marcado como antiguo y se informa la capacidad como
+  degradada (punto 4). El hub distingue los dos casos porque un borrado llega
+  como un inventario nuevo y completo sin esa entrada, y una lectura fallida no
+  trae inventario. Si falla la lectura de una sola carpeta, esa entrada se
+  publica marcada como ilegible, no se omite.
 
 **Atraso y avisos.** El atraso lo calcula el hub con las reglas existentes; el
 panel lo marca como necesidad de atención y lo cuenta en la cabecera de la
@@ -360,9 +451,9 @@ Inventario (`scheduled_job`, uno por script):
 
 | Campo | Contenido | Límite |
 |---|---|---|
-| `id` | Nombre de la carpeta, saneado | 128 bytes |
-| `name` | Nombre visible, saneado | 128 bytes |
-| `description` | Descripción, saneada, saltos de línea convertidos en espacios | 256 bytes |
+| `id` | Nombre de la carpeta, saneado | 128 runas |
+| `name` | Nombre visible, saneado | 128 runas |
+| `description` | Descripción, saneada, saltos de línea convertidos en espacios antes de sanear | 256 runas |
 | `source` | `unraid_user_scripts` | — |
 | `schedule_kind` | Valor de la tabla del punto 2 | enumerado cerrado |
 | `schedule` | Solo si `schedule_kind` es `cron`: la expresión, si solo contiene `[0-9A-Za-z*,/ -]` | 64 bytes; si no cumple, se omite y se marca `schedule_unreadable` |
@@ -384,10 +475,14 @@ ADR-0033.
 
 **Saneado.** El nombre, la descripción y el nombre de carpeta son entrada no
 confiable (ADR-0005, notas de implementación): los escribe cualquiera con
-acceso a la página del plugin o al pendrive. Se aplica el mismo saneado que
+acceso a la página del plugin o al pendrive. Se aplican las reglas de
 `cleanDescription` (internal/collector/systemd/props.go:62-69): se eliminan
 caracteres de control, separadores de línea y párrafo y caracteres de
-dirección bidireccional, y se trunca por bytes sin partir un carácter UTF-8. El
+dirección bidireccional, y se trunca por runas, no por bytes (`truncate`,
+props.go:71-76). Por eso los límites de la tabla van en runas. No es una
+reutilización directa: la función es privada del paquete `systemd` y fija su
+límite en 256 (props.go:40); la implementación la mueve a un sitio común con el
+límite como parámetro, sin cambiar su comportamiento para systemd. El
 `<br>` que el plugin pinta no se interpreta: es texto. El panel los
 **muestra** y nada más: no los interpreta como HTML ni Markdown, no los usa
 como URL, ni como selector, ni como parte de una regla o acción. Ninguna
@@ -404,10 +499,11 @@ instala el plugin]. El panel distingue:
 |---|---|
 | El host no es Unraid | Nada: la capacidad no aplica y no se menciona. |
 | Unraid sin el plugin | «Plugin User Scripts no instalado» (capacidad no disponible, con motivo). |
-| Plugin instalado, ninguna carpeta con `script` | «Sin scripts». Es un cero comprobado leyendo el directorio, no inventado. |
-| No se puede leer el directorio, `schedule.json` o una entrada | «No se pueden leer los scripts» con el motivo (capacidad degradada). El último inventario válido se conserva marcado como antiguo; una lectura fallida no hace desaparecer la expectativa. |
-| `schedule.json` ilegible pero carpetas legibles | Scripts visibles con programación «desconocida», sin aviso de atraso. |
-| El agente no informa (versión antigua, colector desactivado, dato antiguo tras tres intervalos) | «No informado», como fija ADR-0033 para sus estados. |
+| Plugin instalado, ninguna carpeta con `script` | «Sin scripts»: un cero comprobado leyendo el directorio. |
+| No se puede leer el directorio de scripts | «No se pueden leer los scripts», con el motivo (capacidad degradada); se conserva el último inventario, marcado como antiguo (punto 2). |
+| No se puede leer una carpeta concreta | Ese script, marcado como ilegible; los demás, normales. |
+| `schedule.json` ilegible | Scripts visibles con programación «desconocida», sin aviso de atraso. |
+| El agente no informa (versión antigua, colector desactivado, dato antiguo tras tres intervalos) | «No informado», como en ADR-0033. |
 
 ### 5. Cadencia y presupuesto
 
@@ -432,13 +528,15 @@ instala el plugin]. El panel distingue:
   solo `every`. El motivo del descarte original («una lectura fallida haría
   desaparecer la expectativa») se resuelve conservando el último inventario y
   marcándolo como antiguo.
-- **ADR-0031:** `source` admite `unraid_user_scripts`; nuevo estado
-  `event_triggered`; `timer_inactive` pasa a significar «programación inactiva
+- **ADR-0031:** `source` admite `unraid_user_scripts`, con su clase de
+  inventario propia `unraid_user_script`; nuevo estado `event_triggered`; `timer_inactive` pasa a significar «programación inactiva
   en el origen» (el valor de la API no cambia, el texto del panel sí).
 - **ADR-0010:** nuevo estado `unknown` para ejecuciones cuyo resultado no puede
-  demostrarse (aplica el principio que ADR-0031 ya escribió), `exit_code`
-  opcional en `schema.Job` y en el tipo del panel, y valor de `trigger`
-  `unraid-user-scripts`.
+  demostrarse (aplica el principio que ADR-0031 ya escribió). `unknown` es
+  terminal y es el único terminal en que `finished_at` puede ser nulo
+  (`Validate` y el cierre en almacenamiento lo admiten; si existe, no puede
+  ser anterior a `started_at`). Además, `exit_code` opcional en `schema.Job` y
+  en el tipo del panel, y valor de `trigger` `unraid-user-scripts`.
 - **ADR-0004:** capacidad `jobs.unraid_user_scripts`.
 
 ### 7. «Ejecutar ahora», en el futuro
@@ -507,36 +605,32 @@ ejecuciones).
 
 ### Negativas
 
-- **El resultado real no se conoce.** Cada ejecución aparece como «terminó,
-  resultado desconocido». Un script que falla todas las noches se ve igual que
-  uno que funciona. Es una limitación del plugin, no de Bitácora, y solo
-  `bitacora-run` la resuelve.
-- Las ejecuciones lanzadas con «Run Script» desde la página del plugin no se
-  ven, porque no dejan rastro.
+- **El resultado real no se conoce**: un script que falla todas las noches se
+  ve igual que uno que funciona. Solo `bitacora-run` lo resuelve.
+- No se ven las ejecuciones lanzadas con «Run Script», que no dejan rastro.
 - Un script puede imprimir una línea idéntica a `Script Finished …` y engañar
-  al colector sobre el fin de su ejecución. Se acepta: el dato solo se muestra
-  y nunca se presenta como éxito.
+  sobre el fin de su ejecución. Se acepta: el dato solo se muestra.
 - Las fechas del registro no tienen zona horaria: en la hora repetida del
-  cambio de horario de otoño, el inicio de una ejecución es ambiguo.
-- Si un script escribe más de 64 KiB en una ejecución, su línea de inicio
-  puede quedar fuera de la cola leída; si no se vio el marcador `running/`, esa
-  ejecución se pierde.
+  cambio de horario de otoño, el inicio es ambiguo.
+- Si un script escribe más de 64 KiB en una ejecución y no se vio su marcador
+  `running/`, esa ejecución se pierde.
+- Renombrar la carpeta de un script hace perder su historial en el panel.
+- Una ejecución abortada a mano marca el host como «necesita atención» hasta la
+  siguiente.
 - El nombre, la descripción y el nombre de carpeta pueden revelar nombres
   internos (servidores, recursos compartidos, clientes); a partir de ahora
   viajan al hub y los ve cualquiera con acceso al panel.
-- El agente lee ficheros de `/tmp` como root. Se mitiga sin seguir enlaces
-  simbólicos y extrayendo solo marcadores, pero es superficie nueva.
+- Superficie nueva: el agente lee ficheros de `/tmp` como root (riesgo
+  residual en el punto 1).
 - Añade un evaluador cron, con sus casos difíciles (zona horaria, cambios de
   hora, días del mes y de la semana a la vez), que ADR-0030 evitó a propósito.
 - Las cadencias de `hourly`…`monthly` usan un margen genérico: un script diario
   que se retrasa una hora y media no avisa.
-- El colector depende del formato interno de un plugin de terceros que puede
-  cambiar sin aviso; un cambio en las líneas marcadoras deja las ejecuciones en
-  «desconocido» hasta adaptar el colector.
+- Depende del formato interno de un plugin de terceros que puede cambiar sin
+  aviso.
 - Añade consumo a un agente que ya supera su presupuesto.
-- La discrepancia con ADR-0005 (agente como root en Unraid) sigue abierta, y
-  este ADR se apoya en ella: si el agente dejara de ser root, `/boot` podría
-  dejar de ser legible y haría falta un helper.
+- Se apoya en la discrepancia abierta con ADR-0005 (agente como root en
+  Unraid): si dejara de ser root, haría falta un helper para leer `/boot`.
 
 ## Notas de implementación
 
@@ -576,3 +670,7 @@ ejecuciones).
    propio, o lo descartamos?
 7. ¿Hay scripts que lances a mano con «Run Script» y que esperes ver en
    Bitácora? Esos no dejan rastro y no aparecerán.
+8. Si abortas un script a mano desde la página del plugin, ¿quieres que el
+   servidor aparezca como «necesita atención» hasta la siguiente ejecución
+   (lo que propone este documento) o prefieres que un aborto manual no cuente
+   como problema?

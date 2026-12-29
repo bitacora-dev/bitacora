@@ -199,7 +199,7 @@ type Server struct {
 // Handler returns the http.Handler serving /v1/summary (device-token
 // authenticated when Devices is set), host enrollment (always device-token
 // authenticated), the pairing bootstrap endpoints, and, if WebUI is set,
-// the single-page UI at "/".
+// the single-page UI at "/". Unknown paths under /v1/ answer a JSON 404.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/summary", s.requireDeviceToken(s.handleSummary))
@@ -234,12 +234,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/actions/package-operations/token", s.handleActionToken)
 	mux.HandleFunc("/v1/actions/package-operations/status", s.handlePackageOrderStatus)
 	mux.HandleFunc("/v1/actions/package-operations/confirm", s.handleActionConfirmation)
-	if s.WebUI != nil {
-		// The UI is the surface ADR-0019 calls out: reaching the origin
-		// directly used to be enough to receive it. With OIDC configured it
-		// now needs a session of its own.
-		mux.Handle("/", s.requireHuman(http.FileServer(http.FS(s.WebUI))))
-	}
+	// Everything unclaimed above: an API error under /v1/, the single-page UI
+	// (when WebUI is set) anywhere else. See fallback.
+	mux.Handle("/", s.fallback(mux))
 	return s.failClosed(mux)
 }
 
@@ -250,7 +247,7 @@ func (s *Server) Handler() http.Handler {
 // otherwise hand a stranger a working token. Only the routes the setup screen
 // and the agents need stay reachable. /v1/ingest is mounted outside this
 // handler and is never affected.
-func (s *Server) failClosed(next http.Handler) http.Handler {
+func (s *Server) failClosed(next *http.ServeMux) http.Handler {
 	setup, ok := s.Humans.(humanSetupStatus)
 	if !ok {
 		return next
@@ -263,6 +260,12 @@ func (s *Server) failClosed(next http.Handler) http.Handler {
 		switch r.URL.Path {
 		case "/v1/auth/session", "/v1/enroll":
 			next.ServeHTTP(w, r)
+			return
+		}
+		// A path no route serves is a 404 in setup mode too: it withholds
+		// nothing, because there is nothing behind it to withhold.
+		if isUnknownAPIPath(next, r) {
+			writeJSONError(w, http.StatusNotFound, "not found")
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/v1/") || (r.Method != http.MethodGet && r.Method != http.MethodHead) {

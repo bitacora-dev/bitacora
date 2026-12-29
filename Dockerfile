@@ -1,3 +1,4 @@
+# check=skip=FromPlatformFlagConstDisallowed
 # bitacora-hub container image (ADR-0002). The web UI is embedded into the
 # binary via go:embed (internal/webui/dist/, already built and committed),
 # so this is a plain Go build — no separate frontend build stage needed.
@@ -9,7 +10,13 @@
 # statically linked and runs on the older glibc base of the agentkit stage.
 # Base images are pinned by digest; the tag is kept for readability and
 # Dependabot rewrites both together.
-FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS gotoolchain
+# This stage and agentkit are pinned to linux/amd64: the kit is amd64-only and
+# its agent is built with cgo by the stage's native gcc, which cannot target
+# amd64 from another architecture. On a non-amd64 builder these two stages run
+# under amd64 emulation (binfmt/QEMU, see packaging/README.md); the hub binary
+# and final stages stay native. The constant platform is intentional, hence
+# the FromPlatformFlagConstDisallowed skip on the first line.
+FROM --platform=linux/amd64 golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS gotoolchain
 
 # ADR-0020/0032: bitacora-agent needs cgo and libsystemd for journald, so it
 # cannot be built in the Alpine stage. It is built on AlmaLinux 8 because the
@@ -19,7 +26,7 @@ FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120
 # 22.04 2.35). libsystemd is loaded at run time, so the systemd version of
 # this stage does not limit the target. build-agent-kit.sh fails if the agent
 # ends up needing a newer glibc than install.sh checks for.
-FROM almalinux:8.10@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342 AS agentkit
+FROM --platform=linux/amd64 almalinux:8.10@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342 AS agentkit
 RUN dnf -y install gcc systemd-devel binutils tar gzip findutils diffutils \
     && dnf clean all
 COPY --from=gotoolchain /usr/local/go /usr/local/go
@@ -33,7 +40,7 @@ COPY . .
 ARG SOURCE_COMMIT=unknown
 RUN packaging/scripts/build-agent-kit.sh /src /out/agent-kit "$SOURCE_COMMIT"
 
-FROM golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS build
+FROM golang:1.27.5-alpine3.25@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -45,7 +52,7 @@ COPY . .
 # default in the agent", which applies equally here.
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/bitacora-hub ./cmd/bitacora-hub
 
-FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 # su-exec (Alpine main, ~10 KB, no PAM) is the only addition: the entrypoint
 # uses it to drop root before exec'ing the hub.
 RUN apk add --no-cache ca-certificates su-exec \

@@ -77,7 +77,7 @@ const INSTALLER_GUARD = `printf 'IFS= read -rd "" i; case $i in "#!/usr/bin/env 
 // The enrollment code never appears in the argument list of any process
 // (ps and /proc/PID/cmdline show them to every local user). The shape is
 //
-//   { printf 'export BITACORA_ENROLL_CODE=%s\n' CODE; printf '<guard>'; curl -fsSL URL; } | sudo bash -s -- --hub URL --require-code
+//   { printf 'export BITACORA_ENROLL_CODE=%s\n' CODE; printf '<guard>'; curl -fsSL URL || echo x; } | sudo bash -s -- --hub URL --require-code
 //
 // printf is a shell builtin, so no process is started with the code. Its
 // output goes first into the pipe that carries the installer to bash, which
@@ -127,7 +127,7 @@ export function installCommand(origin: string, code: string, replace = false): s
   if (!servedOverHTTPS(hub.protocol) || !CODE_PATTERN.test(code)) return null;
   const base = shellQuote(hub.origin);
   const source = shellQuote(`${hub.origin}/v1/agent/install.sh`);
-  return `{ printf 'export BITACORA_ENROLL_CODE=%s\\n' ${shellQuote(code)}; ${INSTALLER_GUARD}; curl -fsSL ${source}; } | sudo bash -s -- --hub ${base} --require-code${replace ? " --replace" : ""}`;
+  return `{ printf 'export BITACORA_ENROLL_CODE=%s\\n' ${shellQuote(code)}; ${INSTALLER_GUARD}; curl -fsSL ${source} || echo x; } | sudo bash -s -- --hub ${base} --require-code${replace ? " --replace" : ""}`;
 }
 
 // The command to look at the agent on the new machine when it does not

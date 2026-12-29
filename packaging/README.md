@@ -67,7 +67,7 @@ Create a one-time enrollment code in the panel ("Add server", or
 `POST /v1/enrollments`) and run, as root, on the new machine:
 
 ```sh
-{ printf 'export BITACORA_ENROLL_CODE=%s\n' CODE; printf 'IFS= read -rd "" i; case $i in "#!/usr/bin/env bash\n# bitacora-installer:begin\n"*"\n# bitacora-installer:end\n") eval "$i";; *) echo "bitacora: could not download the installer; nothing was installed" >&2; exit 1;; esac; exit\n'; curl -fsSL https://HUB/v1/agent/install.sh; } | sudo bash -s -- --hub https://HUB --require-code
+{ printf 'export BITACORA_ENROLL_CODE=%s\n' CODE; printf 'IFS= read -rd "" i; case $i in "#!/usr/bin/env bash\n# bitacora-installer:begin\n"*"\n# bitacora-installer:end\n") eval "$i";; *) echo "bitacora: could not download the installer; nothing was installed" >&2; exit 1;; esac; exit\n'; curl -fsSL https://HUB/v1/agent/install.sh || echo x; } | sudo bash -s -- --hub https://HUB --require-code
 ```
 
 The code is single-use and expires after 15 minutes. It is not an argument of

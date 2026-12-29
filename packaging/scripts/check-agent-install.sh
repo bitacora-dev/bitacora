@@ -200,7 +200,7 @@ run_panel_command() { # code extra installer arguments...
   local code=$1 source=${PANEL_SOURCE:-$HUB/v1/agent/install.sh}
   shift
   # shellcheck disable=SC2016 # the text is for the bash that reads the pipe
-  { printf 'export BITACORA_ENROLL_CODE=%s\n' "$code"; printf 'IFS= read -rd "" i; case $i in "#!/usr/bin/env bash\n# bitacora-installer:begin\n"*"\n# bitacora-installer:end\n") eval "$i";; *) echo "bitacora: could not download the installer; nothing was installed" >&2; exit 1;; esac; exit\n'; curl -fsSL "$source"; } |
+  { printf 'export BITACORA_ENROLL_CODE=%s\n' "$code"; printf 'IFS= read -rd "" i; case $i in "#!/usr/bin/env bash\n# bitacora-installer:begin\n"*"\n# bitacora-installer:end\n") eval "$i";; *) echo "bitacora: could not download the installer; nothing was installed" >&2; exit 1;; esac; exit\n'; curl -fsSL "$source" || echo x; } |
     bash -s -- --hub "$HUB" "$TEST_HTTP" --require-code "$@"
 }
 

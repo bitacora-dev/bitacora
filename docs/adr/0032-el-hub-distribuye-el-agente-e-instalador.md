@@ -498,7 +498,7 @@ texto final dijera «could not download the installer».
 La orden que muestra el panel pasa a ser, en una línea:
 
 ```sh
-{ printf 'export BITACORA_ENROLL_CODE=%s\n' CODE; printf 'IFS= read -rd "" i; case $i in "#!/usr/bin/env bash\n# bitacora-installer:begin\n"*"\n# bitacora-installer:end\n") eval "$i";; *) echo "bitacora: could not download the installer; nothing was installed" >&2; exit 1;; esac; exit\n'; curl -fsSL https://HUB/v1/agent/install.sh; } | sudo bash -s -- --hub https://HUB --require-code
+{ printf 'export BITACORA_ENROLL_CODE=%s\n' CODE; printf 'IFS= read -rd "" i; case $i in "#!/usr/bin/env bash\n# bitacora-installer:begin\n"*"\n# bitacora-installer:end\n") eval "$i";; *) echo "bitacora: could not download the installer; nothing was installed" >&2; exit 1;; esac; exit\n'; curl -fsSL https://HUB/v1/agent/install.sh || echo x; } | sudo bash -s -- --hub https://HUB --require-code
 ```
 
 `--replace` se sigue añadiendo al final para un servidor que ya existe.
@@ -516,6 +516,8 @@ La orden que muestra el panel pasa a ser, en una línea:
   detecta el corte; el inicial, otro guion que por azar acabara igual. Un byte
   NUL detiene `read` antes y el marcador final falla. Tras el instalador,
   `exit` conserva su estado: un fallo propio mantiene su estado y su mensaje.
+  Si `curl` termina con error, `|| echo x` añade bytes después del cuerpo para
+  que el marcador final no coincida, incluso si ya llegó el instalador entero.
 - **`install.sh`:** su segunda línea es `# bitacora-installer:begin` y la
   última `# bitacora-installer:end`, tras la llamada a `bitacora_install_main`.
   Sigue siendo una sola función llamada en su penúltima línea, de modo que una

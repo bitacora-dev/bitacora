@@ -72,13 +72,13 @@ describe("installCommand", () => {
 
   it("is one line that sends the code, then the guard, then the installer, into the pipe that feeds bash", () => {
     expect(installCommand("https://hub.example:8443", CODE)).toBe(
-      `{ printf 'export BITACORA_ENROLL_CODE=%s\\n' ${CODE}; printf 'IFS= read -rd "" i; case $i in "#!/usr/bin/env bash\\n# bitacora-installer:begin\\n"*"\\n# bitacora-installer:end\\n") eval "$i";; *) echo "bitacora: could not download the installer; nothing was installed" >&2; exit 1;; esac; exit\\n'; curl -fsSL https://hub.example:8443/v1/agent/install.sh; } | sudo bash -s -- --hub https://hub.example:8443 --require-code`,
+      `{ printf 'export BITACORA_ENROLL_CODE=%s\\n' ${CODE}; printf 'IFS= read -rd "" i; case $i in "#!/usr/bin/env bash\\n# bitacora-installer:begin\\n"*"\\n# bitacora-installer:end\\n") eval "$i";; *) echo "bitacora: could not download the installer; nothing was installed" >&2; exit 1;; esac; exit\\n'; curl -fsSL https://hub.example:8443/v1/agent/install.sh || echo x; } | sudo bash -s -- --hub https://hub.example:8443 --require-code`,
     );
   });
 
   it("adds --replace when the code was issued for an existing server", () => {
     expect(installCommand("https://hub.example", CODE, true)).toBe(
-      `{ printf 'export BITACORA_ENROLL_CODE=%s\\n' ${CODE}; printf 'IFS= read -rd "" i; case $i in "#!/usr/bin/env bash\\n# bitacora-installer:begin\\n"*"\\n# bitacora-installer:end\\n") eval "$i";; *) echo "bitacora: could not download the installer; nothing was installed" >&2; exit 1;; esac; exit\\n'; curl -fsSL https://hub.example/v1/agent/install.sh; } | sudo bash -s -- --hub https://hub.example --require-code --replace`,
+      `{ printf 'export BITACORA_ENROLL_CODE=%s\\n' ${CODE}; printf 'IFS= read -rd "" i; case $i in "#!/usr/bin/env bash\\n# bitacora-installer:begin\\n"*"\\n# bitacora-installer:end\\n") eval "$i";; *) echo "bitacora: could not download the installer; nothing was installed" >&2; exit 1;; esac; exit\\n'; curl -fsSL https://hub.example/v1/agent/install.sh || echo x; } | sudo bash -s -- --hub https://hub.example --require-code --replace`,
     );
   });
 
@@ -120,7 +120,7 @@ describe("installCommand", () => {
     expect(read("docs/adr/0032-el-hub-distribuye-el-agente-e-instalador.md")).toContain(`\n${documented}\n`);
     const command = installCommand("https://hub.example", CODE)!;
     const guard = command.slice(command.indexOf(GUARD_START) + 2, command.indexOf("; curl "));
-    expect(read("packaging/scripts/check-agent-install.sh")).toContain(`"$code"; ${guard}; curl -fsSL "$source"; } |`);
+    expect(read("packaging/scripts/check-agent-install.sh")).toContain(`"$code"; ${guard}; curl -fsSL "$source" || echo x; } |`);
   });
 
   it("is never generated for a hub served over plain HTTP", () => {

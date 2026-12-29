@@ -29,6 +29,7 @@ const BASH_ONLY = { BITACORA_TEST_SHELLS: "bash", BITACORA_TEST_SWEEP: "0" };
 // Every body that is not the whole installer.
 const REFUSED = [
   "curl fails, no output",
+  "curl fails after the whole installer",
   "HTTP 200 with an empty body",
   "HTTP 200 with an HTML page from a proxy",
   "HTTP 200 with JSON",
@@ -126,6 +127,7 @@ describe.skipIf(process.platform === "win32" || !existsSync(SCRIPT))("the render
   });
 
   describe.each([
+    ["ignores a curl failure", (guard: string) => guard.replace(" || echo x; }", "; }"), ["curl fails after the whole installer"]],
     ["does not check the start", (guard: string) => guard.replace('"#!/usr/bin/env bash\\n# bitacora-installer:begin\\n"*', "*"), ["HTTP 200 with the end marker only"]],
     ["does not check the end", (guard: string) => guard.replace('*"\\n# bitacora-installer:end\\n")', "*)"), ["HTTP 200 with the start marker only", "cut inside the function", "cut before the final newline"]],
     ["accepts anything after the end marker", (guard: string) => guard.replace('# bitacora-installer:end\\n")', '# bitacora-installer:end\\n"*)'), ["the installer followed by trailing garbage"]],

@@ -7,7 +7,7 @@
 # their systemd units, enrolls the machine with a one-time code (ADR-0027)
 # and starts the agent as the unprivileged bitacora user (ADR-0005).
 #
-#   { printf 'export BITACORA_ENROLL_CODE=%s\n' CODE; printf 'IFS= read -rd "" i; case $i in "#!/usr/bin/env bash\n# bitacora-installer:begin\n"*"\n# bitacora-installer:end\n") eval "$i";; *) echo "bitacora: could not download the installer; nothing was installed" >&2; exit 1;; esac; exit\n'; curl -fsSL https://HUB/v1/agent/install.sh; } | sudo bash -s -- --hub https://HUB --require-code
+#   { printf 'export BITACORA_ENROLL_CODE=%s\n' CODE; printf 'IFS= read -rd "" i; case $i in "#!/usr/bin/env bash\n# bitacora-installer:begin\n"*"\n# bitacora-installer:end\n") eval "$i";; *) echo "bitacora: could not download the installer; nothing was installed" >&2; exit 1;; esac; exit\n'; curl -fsSL https://HUB/v1/agent/install.sh || echo x; } | sudo bash -s -- --hub https://HUB --require-code
 #
 # That is the command the panel shows, on one line. The code
 # is the first line of the script bash reads from the pipe (printf is a

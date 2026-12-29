@@ -178,6 +178,7 @@ mid_end_marker=$((after_call + 14))
 # download message, nothing on stdout, no side effect, the installer not run.
 scenarios=(
   "curl fails, no output|22|0"
+  "curl fails after the whole installer|56|all"
   "HTTP 200 with an empty body|0|0"
   "HTTP 200 with an HTML page from a proxy|0|html"
   "HTTP 200 with JSON|0|json"
@@ -350,6 +351,7 @@ run_cut() { # dir cut
   case "$2" in
     all) "$real_cat" "$real_installer" ;;
     garbage) "$real_cat" "$real_installer"; printf ': >"%s/side"\n' "$d" ;;
+    0) : ;; # BSD head rejects a zero byte count.
     *) head -c "$2" "$real_installer" ;;
   esac >"$d/payload"
   st=0

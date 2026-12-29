@@ -66,6 +66,9 @@ export interface Dictionary {
   fleetPending: string;
   fleetNoIssues: string;
   fleetUnreported: string;
+  fleetNoIssueData: string;
+  fleetReportedClear: string;
+  fleetCurrentUnavailable: string;
   fleetCauseUpdates: (count: number) => string;
   fleetCauseJobs: (count: number) => string;
   fleetCauseServices: (count: number) => string;

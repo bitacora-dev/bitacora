@@ -374,7 +374,8 @@ por cualquier usuario local mientras el proceso vive (`ps`,
 instalador ya aceptaba `--code-file` y `BITACORA_ENROLL_CODE`, pero la orden
 del panel seguía usando el argumento.
 
-La orden que muestra el panel pasa a ser, en una línea:
+La orden que muestra el panel pasa a ser, en una línea (sustituida por la de la
+enmienda 2026-12-29, que conserva el modo de pasar el código):
 
 ```sh
 { printf 'export BITACORA_ENROLL_CODE=%s\n' CODE; curl -fsSL https://HUB/v1/agent/install.sh; printf '\ns=$?; [ "${BITACORA_INSTALL_STARTED-}" = 1 ] || { echo "bitacora: could not download the installer; nothing was installed" >&2; exit 1; }; exit "$s"\n'; } | sudo bash -s -- --hub https://HUB --require-code
@@ -482,3 +483,78 @@ cierto.
   rechazado»: el instalador dice que el hub pudo haberlo aceptado y que, si el
   servidor aparece en el panel sin que el agente informe, hay que emitir un
   código nuevo.
+
+## Enmienda 2026-12-29: nada que no sea el instalador entero llega al shell
+
+La orden de la enmienda 2026-12-14 entregaba a `bash`, como root, todo lo que
+devolviera `curl`, y el texto añadido al final solo detectaba el fallo después.
+`curl -f` solo se detiene ante errores HTTP. Desde la PR #184 el hub responde 404
+a rutas desconocidas, pero cualquier cosa entre la máquina y el hub que responda
+200 con su propio cuerpo (portal cautivo, página de bloqueo de un proxy, página
+de acceso de una pasarela, página de error de una CDN, otro servicio con ese
+nombre) seguía ejecutándose línea a línea en un shell de root antes de que el
+texto final dijera «could not download the installer».
+
+La orden que muestra el panel pasa a ser, en una línea:
+
+```sh
+{ printf 'export BITACORA_ENROLL_CODE=%s\n' CODE; printf 'IFS= read -rd "" i; case $i in "#!/usr/bin/env bash\n# bitacora-installer:begin\n"*"\n# bitacora-installer:end\n") eval "$i";; *) echo "bitacora: could not download the installer; nothing was installed" >&2; exit 1;; esac; exit\n'; curl -fsSL https://HUB/v1/agent/install.sh; } | sudo bash -s -- --hub https://HUB --require-code
+```
+
+`--replace` se sigue añadiendo al final para un servidor que ya existe.
+
+- **Cómo:** el segundo `printf` (interno, con texto constante, sin el código ni
+  la URL, sin `%` ni comillas simples) va ahora *antes* de `curl`, y es una sola
+  orden que termina en `exit`. `bash` lee el guion de una tubería byte a byte,
+  así que, al ejecutar esa orden, la orden interna `read` recibe intacto el
+  resto de la tubería, es decir, la respuesta entera, en una variable; `bash`
+  nunca vuelve a leer la tubería como guion. La variable solo se evalúa
+  (`eval`) si empieza por las dos primeras líneas de `install.sh` (el shebang y
+  `# bitacora-installer:begin`) y termina en su última línea
+  (`# bitacora-installer:end`) con su salto de línea. Si no, imprime el mismo
+  mensaje de siempre y `exit 1` sin interpretar un solo byte. El marcador final
+  detecta el corte; el inicial, otro guion que por azar acabara igual. Un byte
+  NUL detiene `read` antes y el marcador final falla. Tras el instalador,
+  `exit` conserva su estado: un fallo propio mantiene su estado y su mensaje.
+- **`install.sh`:** su segunda línea es `# bitacora-installer:begin` y la
+  última `# bitacora-installer:end`, tras la llamada a `bitacora_install_main`.
+  Sigue siendo una sola función llamada en su penúltima línea, de modo que una
+  descarga cortada tampoco ejecuta nada si se canaliza directamente a `bash`
+  (`curl … | bash`). `BITACORA_INSTALL_STARTED` se mantiene para que una orden
+  copiada de un panel o una página anteriores siga informando con verdad.
+- **Se conserva** todo lo de las enmiendas 2026-12-14 y 2026-12-15: el código
+  solo viaja por la tubería y no aparece en la línea de órdenes de ningún
+  proceso; funciona pegada en bash, dash y zsh, con `sudo` o como root; no se
+  crea ningún fichero temporal (ni con el código ni sin él); los mensajes y el
+  estado de salida que describen el panel y la documentación siguen siendo
+  ciertos. La orden crece unos 75 caracteres.
+- **Alternativas descartadas:**
+  - Descargar a un fichero temporal, comprobarlo y ejecutarlo: añade
+    `mktemp`, su limpieza con `trap` y una orden más larga, sin ventaja sobre
+    la variable.
+  - Comprobar en el shell del operador (`i=$(curl …)`): la sintaxis tendría que
+    servir a la vez en bash, dash y zsh, y la sustitución de órdenes se come
+    los saltos de línea finales.
+  - Comprobar solo el marcador final: un cuerpo ajeno que terminara igual se
+    ejecutaría; con los dos marcadores, también un cuerpo con solo el inicial
+    queda fuera.
+  - `$(cat)` en lugar de `read`: lanza un proceso y pierde los bytes NUL y los
+    saltos de línea finales en silencio.
+- **Lo que no protege:** es una protección contra accidentes, no contra quien
+  pueda falsificar la respuesta TLS del hub: esa respuesta llevaría los
+  marcadores. Contra eso solo está HTTPS; ni el instalador ni el kit están
+  firmados (fuera de alcance aquí), y las sumas del kit vienen del mismo hub.
+  Tampoco detecta un cuerpo que conserve el principio y el final del instalador
+  y pierda bytes en medio.
+- **Comprobación:** `packaging/scripts/check-install-command-download-failure.sh`
+  (lanzado desde `agentInstall.download.test.ts`) ejecuta la orden en bash, dash
+  y zsh con un hub falso que responde 200 con HTML, vacío, JSON, otro guion,
+  solo el marcador inicial, solo el final, el instalador cortado por varios
+  puntos y el instalador con basura detrás; cada cuerpo ajeno lleva una línea
+  con efecto secundario, y se exige estado 1, exactamente el mensaje en stderr
+  y ningún efecto. Un barrido de prefijos del `install.sh` real, con un PATH de
+  programas que registran la llamada y fallan, exige lo mismo, y el instalador
+  real entero debe aceptarse y arrancar. `check-agent-install.sh` (trabajo de
+  CI `agent-install-systemd`, como root) apunta la orden a dos respuestas 200
+  del hub real que no son el instalador (la página del panel y el `.sha256`) y
+  comprueba que no se instala nada.

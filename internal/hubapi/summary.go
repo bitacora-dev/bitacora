@@ -545,6 +545,12 @@ type Summary struct {
 	// Events and Jobs are newest first and have no lower time bound.
 	Events []schema.Event `json:"events"`
 	Jobs   []schema.Job   `json:"jobs"`
+	// CollectorStops are the collectors the agent stopped while running
+	// (agent.collector_disabled with stage=runtime, ADR-0007) and that
+	// have not reported since, sorted by collector name. Unlike the series
+	// above it is not bounded by the window: a stop from two days ago is
+	// still current until the agent restarts. Never null.
+	CollectorStops []CollectorStop `json:"collector_stops"`
 	// ScheduledJobs is the ADR-0030 evaluation of the host's declared jobs
 	// as of GeneratedAt, most urgent first. Empty means the host declares
 	// no scheduled job (not that everything is fine): the dashboard hides
@@ -986,6 +992,27 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Which collectors the agent stopped at runtime and that have not
+	// reported since. The newest sample each collector already produced in
+	// this window rules a stop out without another query.
+	lastSample := map[string]time.Time{}
+	for name, sets := range map[string][][]metricstore.Sample{
+		"cpu":        {cpu, cpuCores},
+		"diskio":     {diskRead, diskWritten},
+		"memory":     {mem, memTotal},
+		"network":    {networkRX, networkTX},
+		"hostvitals": {gauges["uptime"], gauges["load_1m"]},
+	} {
+		if newest, ok := newestSample(sets...); ok {
+			lastSample[name] = newest
+		}
+	}
+	stops, err := collectorStops(r.Context(), s.Events, hostID, now, lastSample)
+	if err != nil {
+		http.Error(w, "querying collector stops", http.StatusInternalServerError)
+		return
+	}
+
 	scheduled, services, runners, err := s.evaluateSystemdAndScheduledJobs(r.Context(), hostID, jobs, now, r.URL.Query().Get("all_units") == "true")
 	if err != nil {
 		http.Error(w, "evaluating scheduled jobs", http.StatusInternalServerError)
@@ -1031,6 +1058,8 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		VMs:        vmSeries(vmCPU),
 		Events:     events,
 		Jobs:       jobs,
+
+		CollectorStops: stops,
 
 		ScheduledJobs: scheduled,
 		Services:      services,

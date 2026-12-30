@@ -1,7 +1,8 @@
 # ADR-0036: Reintento de los collectors desactivados en ejecución
 
-- **Estado:** Propuesto
+- **Estado:** Aceptado
 - **Fecha:** 2026-12-30
+- **Aceptado por el propietario:** 2026-12-31
 - **Enmienda parcialmente:** ADR-0007, regla 2 («Timeout duro»): la
   desactivación en ejecución deja de ser «para el resto de la vida del
   proceso». El resto de ADR-0007 no cambia.
@@ -174,6 +175,13 @@ propuesta (15 min, 4 h, 6 reintentos).
   si se agrupan las escrituras por ciclo, que cambiaría la unidad de
   durabilidad de ADR-0008. Necesita su propia medición y su propio ADR.
 
-## Preguntas abiertas para el propietario
+## Decisiones del propietario al aceptar (2026-12-31)
 
-Las lecturas que se ejecutan cada 6 o 24 horas se reintentan cada hora tras detenerse, más a menudo que su ritmo normal. ¿Mantenemos esta solución, más sencilla y con un pequeño coste, o evitamos reintentar más a menudo que su propio ritmo?
+El propietario aceptó este ADR el 2026-12-31. La pregunta que quedaba abierta
+era:
+
+> Las lecturas que se ejecutan cada 6 o 24 horas se reintentan cada hora tras detenerse, más a menudo que su ritmo normal. ¿Mantenemos esta solución, más sencilla y con un pequeño coste, o evitamos reintentar más a menudo que su propio ritmo?
+
+Respuesta: **se deja así.** Las lecturas de 6 y 24 horas se reintentan cada
+hora tras detenerse, igual que las demás. No se añade ninguna regla especial
+para ellas.

@@ -2,7 +2,7 @@
 
 - **Estado:** Aceptado
 - **Fecha:** 2026-08-28
-- **Enmendado parcialmente por:** ADR-0036, propuesto (la desactivación en
+- **Enmendado parcialmente por:** ADR-0036 (la desactivación en
   ejecución de la regla 2 deja de ser terminal: el collector se reintenta
   tras un enfriamiento).
 

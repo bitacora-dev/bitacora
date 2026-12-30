@@ -71,7 +71,32 @@ const (
 	// an instant that never happened, is absent rather than empty.
 	InventorySystemdTimer   InventoryKind = "systemd_timer"
 	InventorySystemdService InventoryKind = "systemd_service"
+	// InventoryCPUConsumers is who consumed the CPU over the last window
+	// (ADR-0033): the top consumers by cgroup v2, in cores. It is the first
+	// measurement inventory (see IsMeasurement); its closed field lists are
+	// in cpuconsumers.go.
+	InventoryCPUConsumers InventoryKind = "cpu_consumers"
 )
+
+// Header attributes every measurement inventory carries (ADR-0033,
+// amendment 1 to ADR-0015). RFC 3339 instants on the agent's clock.
+const (
+	AttrWindowStart = "window_start"
+	AttrWindowEnd   = "window_end"
+)
+
+// measurementKinds are the kinds whose items carry a measure over a
+// declared window instead of declarative state (ADR-0033, amendment 1 to
+// ADR-0015). They are resent every cycle, only the latest snapshot is
+// kept, and they are never treated as history: the agent buffer keeps at
+// most one pending snapshot per kind and the hub ignores a snapshot whose
+// window ends before the stored one (amendment 6, to ADR-0008).
+var measurementKinds = map[InventoryKind]bool{
+	InventoryCPUConsumers: true,
+}
+
+// IsMeasurement reports whether k is a measurement inventory.
+func (k InventoryKind) IsMeasurement() bool { return measurementKinds[k] }
 
 // InventoryItem is one entry of an Inventory snapshot — one share, one VM,
 // one user, one outdated package. Attrs is free-form per Kind, same
@@ -83,18 +108,37 @@ type InventoryItem struct {
 	Attrs Labels `json:"attrs,omitempty"`
 }
 
-// Inventory is a declarative snapshot of list-shaped data (ADR-0015): the
+// Inventory is a snapshot of list-shaped data (ADR-0015): the
 // fourth canonical data shape alongside Metric, Event and LogLine, for
 // data that's neither a time series nor a discrete occurrence. Resent in
 // full each time it's collected — a receiver replaces its stored copy for
 // (HostID, Kind), it never appends, same as the capability manifest
 // (ADR-0004).
+//
+// Attrs is the snapshot header. Declarative inventories leave it empty; a
+// measurement inventory (IsMeasurement) must carry window_start and
+// window_end in it, plus whatever its own ADR lists.
 type Inventory struct {
 	HostID     string          `json:"host_id"`
 	Kind       InventoryKind   `json:"kind"`
 	ReportedAt time.Time       `json:"reported_at"`
 	Schema     int             `json:"schema"`
+	Attrs      Labels          `json:"attrs,omitempty"`
 	Items      []InventoryItem `json:"items"`
+}
+
+// WindowEnd returns the end of a measurement inventory's window. ok is
+// false for a declarative inventory or a header without a parseable
+// window_end.
+func (inv Inventory) WindowEnd() (time.Time, bool) {
+	if !inv.Kind.IsMeasurement() {
+		return time.Time{}, false
+	}
+	end, err := time.Parse(time.RFC3339Nano, inv.Attrs[AttrWindowEnd])
+	if err != nil {
+		return time.Time{}, false
+	}
+	return end, true
 }
 
 // Validate enforces the required fields. Items may be empty — an empty
@@ -117,6 +161,28 @@ func (inv Inventory) Validate() error {
 		if item.ID == "" {
 			return fmt.Errorf("inventory %q/%q: item %d: id is required", inv.HostID, inv.Kind, i)
 		}
+	}
+	if inv.Kind.IsMeasurement() {
+		return inv.validateWindow()
+	}
+	return nil
+}
+
+func (inv Inventory) validateWindow() error {
+	var bounds [2]time.Time
+	for i, field := range []string{AttrWindowStart, AttrWindowEnd} {
+		raw, ok := inv.Attrs[field]
+		if !ok || raw == "" {
+			return fmt.Errorf("inventory %q/%q: measurement inventory requires %s", inv.HostID, inv.Kind, field)
+		}
+		ts, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			return fmt.Errorf("inventory %q/%q: %s: %w", inv.HostID, inv.Kind, field, err)
+		}
+		bounds[i] = ts
+	}
+	if bounds[1].Before(bounds[0]) {
+		return fmt.Errorf("inventory %q/%q: window_end is before window_start", inv.HostID, inv.Kind)
 	}
 	return nil
 }

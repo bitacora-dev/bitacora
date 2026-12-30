@@ -571,6 +571,11 @@ func (x *InventoryItem) GetAttrs() map[string]string {
 // (not a time series) or Event (not a discrete occurrence). Resent in
 // full each time, like the capability manifest (ADR-0004): the hub always
 // replaces its stored copy for (host_id, kind), never appends.
+//
+// attrs is the snapshot header. Declarative inventories leave it empty; a
+// measurement inventory such as cpu_consumers (ADR-0033) carries its
+// window_start and window_end there, and the hub keeps only the snapshot
+// whose window ends last.
 type Inventory struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	HostId        string                 `protobuf:"bytes,1,opt,name=host_id,json=hostId,proto3" json:"host_id,omitempty"`
@@ -578,6 +583,7 @@ type Inventory struct {
 	ReportedAtMs  int64                  `protobuf:"varint,3,opt,name=reported_at_ms,json=reportedAtMs,proto3" json:"reported_at_ms,omitempty"`
 	Schema        int32                  `protobuf:"varint,4,opt,name=schema,proto3" json:"schema,omitempty"`
 	Items         []*InventoryItem       `protobuf:"bytes,5,rep,name=items,proto3" json:"items,omitempty"`
+	Attrs         map[string]string      `protobuf:"bytes,6,rep,name=attrs,proto3" json:"attrs,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -643,6 +649,13 @@ func (x *Inventory) GetSchema() int32 {
 func (x *Inventory) GetItems() []*InventoryItem {
 	if x != nil {
 		return x.Items
+	}
+	return nil
+}
+
+func (x *Inventory) GetAttrs() map[string]string {
+	if x != nil {
+		return x.Attrs
 	}
 	return nil
 }
@@ -1065,13 +1078,18 @@ const file_proto_ingest_proto_rawDesc = "" +
 	"\n" +
 	"AttrsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xa8\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x9b\x02\n" +
 	"\tInventory\x12\x17\n" +
 	"\ahost_id\x18\x01 \x01(\tR\x06hostId\x12\x12\n" +
 	"\x04kind\x18\x02 \x01(\tR\x04kind\x12$\n" +
 	"\x0ereported_at_ms\x18\x03 \x01(\x03R\freportedAtMs\x12\x16\n" +
 	"\x06schema\x18\x04 \x01(\x05R\x06schema\x120\n" +
-	"\x05items\x18\x05 \x03(\v2\x1a.bitacora.v1.InventoryItemR\x05items\"\xff\x02\n" +
+	"\x05items\x18\x05 \x03(\v2\x1a.bitacora.v1.InventoryItemR\x05items\x127\n" +
+	"\x05attrs\x18\x06 \x03(\v2!.bitacora.v1.Inventory.AttrsEntryR\x05attrs\x1a8\n" +
+	"\n" +
+	"AttrsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xff\x02\n" +
 	"\x03Job\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x19\n" +
 	"\bjob_name\x18\x02 \x01(\tR\ajobName\x12\x17\n" +
@@ -1125,7 +1143,7 @@ func file_proto_ingest_proto_rawDescGZIP() []byte {
 }
 
 var file_proto_ingest_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_proto_ingest_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_proto_ingest_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
 var file_proto_ingest_proto_goTypes = []any{
 	(PackageOperation)(0),           // 0: bitacora.v1.PackageOperation
 	(*Metric)(nil),                  // 1: bitacora.v1.Metric
@@ -1142,6 +1160,7 @@ var file_proto_ingest_proto_goTypes = []any{
 	nil,                             // 12: bitacora.v1.Metric.LabelsEntry
 	nil,                             // 13: bitacora.v1.Event.AttrsEntry
 	nil,                             // 14: bitacora.v1.InventoryItem.AttrsEntry
+	nil,                             // 15: bitacora.v1.Inventory.AttrsEntry
 }
 var file_proto_ingest_proto_depIdxs = []int32{
 	12, // 0: bitacora.v1.Metric.labels:type_name -> bitacora.v1.Metric.LabelsEntry
@@ -1150,18 +1169,19 @@ var file_proto_ingest_proto_depIdxs = []int32{
 	3,  // 3: bitacora.v1.Event.log_refs:type_name -> bitacora.v1.LogRef
 	14, // 4: bitacora.v1.InventoryItem.attrs:type_name -> bitacora.v1.InventoryItem.AttrsEntry
 	6,  // 5: bitacora.v1.Inventory.items:type_name -> bitacora.v1.InventoryItem
-	1,  // 6: bitacora.v1.Batch.metrics:type_name -> bitacora.v1.Metric
-	4,  // 7: bitacora.v1.Batch.events:type_name -> bitacora.v1.Event
-	5,  // 8: bitacora.v1.Batch.log_lines:type_name -> bitacora.v1.LogLine
-	7,  // 9: bitacora.v1.Batch.inventories:type_name -> bitacora.v1.Inventory
-	8,  // 10: bitacora.v1.Batch.jobs:type_name -> bitacora.v1.Job
-	0,  // 11: bitacora.v1.PendingPackageOperation.operation:type_name -> bitacora.v1.PackageOperation
-	10, // 12: bitacora.v1.IngestResponse.pending_package_operation:type_name -> bitacora.v1.PendingPackageOperation
-	13, // [13:13] is the sub-list for method output_type
-	13, // [13:13] is the sub-list for method input_type
-	13, // [13:13] is the sub-list for extension type_name
-	13, // [13:13] is the sub-list for extension extendee
-	0,  // [0:13] is the sub-list for field type_name
+	15, // 6: bitacora.v1.Inventory.attrs:type_name -> bitacora.v1.Inventory.AttrsEntry
+	1,  // 7: bitacora.v1.Batch.metrics:type_name -> bitacora.v1.Metric
+	4,  // 8: bitacora.v1.Batch.events:type_name -> bitacora.v1.Event
+	5,  // 9: bitacora.v1.Batch.log_lines:type_name -> bitacora.v1.LogLine
+	7,  // 10: bitacora.v1.Batch.inventories:type_name -> bitacora.v1.Inventory
+	8,  // 11: bitacora.v1.Batch.jobs:type_name -> bitacora.v1.Job
+	0,  // 12: bitacora.v1.PendingPackageOperation.operation:type_name -> bitacora.v1.PackageOperation
+	10, // 13: bitacora.v1.IngestResponse.pending_package_operation:type_name -> bitacora.v1.PendingPackageOperation
+	14, // [14:14] is the sub-list for method output_type
+	14, // [14:14] is the sub-list for method input_type
+	14, // [14:14] is the sub-list for extension type_name
+	14, // [14:14] is the sub-list for extension extendee
+	0,  // [0:14] is the sub-list for field type_name
 }
 
 func init() { file_proto_ingest_proto_init() }
@@ -1175,7 +1195,7 @@ func file_proto_ingest_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_ingest_proto_rawDesc), len(file_proto_ingest_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   14,
+			NumMessages:   15,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

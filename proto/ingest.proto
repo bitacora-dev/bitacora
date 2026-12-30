@@ -67,12 +67,18 @@ message InventoryItem {
 // (not a time series) or Event (not a discrete occurrence). Resent in
 // full each time, like the capability manifest (ADR-0004): the hub always
 // replaces its stored copy for (host_id, kind), never appends.
+//
+// attrs is the snapshot header. Declarative inventories leave it empty; a
+// measurement inventory such as cpu_consumers (ADR-0033) carries its
+// window_start and window_end there, and the hub keeps only the snapshot
+// whose window ends last.
 message Inventory {
   string host_id = 1;
   string kind = 2;
   int64 reported_at_ms = 3;
   int32 schema = 4;
   repeated InventoryItem items = 5;
+  map<string, string> attrs = 6;
 }
 
 // Job is a completed scheduled operation. Statistics are intentionally absent

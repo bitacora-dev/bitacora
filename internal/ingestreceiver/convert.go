@@ -95,11 +95,19 @@ func protoToInventory(i *bitacorapb.Inventory) schema.Inventory {
 			Attrs: attrs,
 		})
 	}
+	var header schema.Labels
+	if len(i.GetAttrs()) > 0 {
+		header = make(schema.Labels, len(i.GetAttrs()))
+		for key, value := range i.GetAttrs() {
+			header[key] = value
+		}
+	}
 	return schema.Inventory{
 		HostID:     i.GetHostId(),
 		Kind:       schema.InventoryKind(i.GetKind()),
 		ReportedAt: time.UnixMilli(i.GetReportedAtMs()).UTC(),
 		Schema:     int(i.GetSchema()),
+		Attrs:      header,
 		Items:      items,
 	}
 }

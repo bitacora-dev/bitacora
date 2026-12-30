@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { ScheduledJobEvaluation } from "../api";
+import { parseCadence } from "../scheduleCadence";
 import { useTranslation } from "../i18n";
-import { formatAge, formatRelativeInstant, formatSpan } from "../relativeTime";
+import { formatAge, formatRelativeInstant, formatSpan, instantMillis } from "../relativeTime";
 
 // Scheduled jobs (ADR-0030 and ADR-0031). The hub evaluates each declared job against
 // the runs it knows and sends the verdict; this panel renders that verdict and
@@ -79,7 +80,9 @@ export default function ScheduledJobsPanel({ evaluations, now }: Props) {
 
 function ScheduleRow({ evaluation: e, now }: { evaluation: ScheduledJobEvaluation; now: number }) {
   const { t, intlTag } = useTranslation();
-  const expectedAt = e.next_expected_at ? new Date(e.next_expected_at) : null;
+  const expectedMillis = instantMillis(e.next_expected_at);
+  const expectedAt = expectedMillis === null ? null : new Date(expectedMillis);
+  const cadence = e.schedule ? parseCadence(e.schedule) : null;
   const exact = expectedAt && Number.isFinite(expectedAt.getTime()) ? t.scheduleExpectedAria(expectedAt.toLocaleString(intlTag)) : undefined;
   const lastRelative = e.stale && e.state === "running" ? null : formatAge(e.last_started_at, intlTag, now);
 
@@ -91,9 +94,8 @@ function ScheduleRow({ evaluation: e, now }: { evaluation: ScheduledJobEvaluatio
   } else if (e.state === "running") {
     const since = formatAge(e.running_since, intlTag, now);
     const start = e.running_since ? new Date(e.running_since) : null;
-    const time = start && Number.isFinite(start.getTime()) ? start.toLocaleTimeString(intlTag, { hour: "2-digit", minute: "2-digit" }) : null;
-    const relative = formatRelativeInstant(e.next_expected_at, intlTag, now);
-    next = <><span className={e.stale ? "schedule-state schedule-state--none" : "schedule-state"} title={start?.toLocaleString(intlTag)}>{!e.stale && since ? t.scheduleRunningSince(since) : t.scheduleRunning}{time && ` · ${time}`}</span>{relative && <span className="schedule-last-age">{t.scheduleExpectedIn(relative)}</span>}</>;
+    const relative = expectedMillis !== null && expectedMillis > now ? formatRelativeInstant(e.next_expected_at, intlTag, now) : null;
+    next = <><span className={e.stale ? "schedule-state schedule-state--none" : "schedule-state"} title={start?.toLocaleString(intlTag)}>{!e.stale && since ? t.scheduleRunningSince(since) : t.scheduleRunning}</span>{relative && <span className="schedule-last-age">{t.scheduleExpectedIn(relative)}</span>}</>;
   } else if (e.state === "timer_inactive") {
     next = <span className="schedule-state schedule-state--never" title={t.scheduleTimerInactiveDetail}>{t.scheduleTimerInactive}</span>;
   } else if (e.state === "on_time") {
@@ -107,7 +109,7 @@ function ScheduleRow({ evaluation: e, now }: { evaluation: ScheduledJobEvaluatio
     <tr className={`schedule-row schedule-row--${e.state}`}>
       <th scope="row" className="schedule-cell-job">{e.job}{e.stale && <span className="schedule-last-age schedule-state--never">{t.systemdStale}</span>}</th>
       <td className="schedule-col-cadence" data-label={t.scheduleColumn.cadence}>
-        {e.schedule || (e.every_seconds ? t.scheduleCadence(formatSpan(e.every_seconds, intlTag, true)) : "")}
+        {cadence ? cadence.kind === "daily" ? t.scheduleDailyAt(cadence.value) : <code className="schedule-cadence-raw">{cadence.value.split(/;\s*/).map((entry, index) => <span key={index}>{entry.replace(/^OnCalendar=/, "")}</span>)}</code> : (e.every_seconds ? t.scheduleCadence(formatSpan(e.every_seconds, intlTag, true)) : "")}
       </td>
       <td data-label={t.scheduleColumn.next}>{next}</td>
       <td data-label={t.scheduleColumn.last}>

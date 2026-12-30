@@ -109,8 +109,15 @@ type Identity struct {
 	allowed bool
 }
 
+// session is created only by mintSession (ADR-0035 §6).
 type session struct {
-	identity  Identity
+	identity Identity
+	// method is how the session was obtained: methodPassword, methodOIDC
+	// or methodSetup.
+	method string
+	// scope is the host scope the session was minted with; mintSession
+	// guarantees it equals ScopeFor(identity).
+	scope     HostScope
 	expiresAt time.Time
 	// emailVerified is the id_token's email_verified claim, kept so the
 	// allowlist can be re-evaluated against the live session.
@@ -462,21 +469,15 @@ func (a *Authenticator) handleLocalLogin(w http.ResponseWriter, r *http.Request)
 		writeJSONError(w, status, "invalid local credentials")
 		return
 	}
-	sid, err := randomToken()
-	if err != nil {
+	if err := a.mintSession(w, r, sessionGrant{
+		identity:   localOperatorIdentity(),
+		method:     methodPassword,
+		scope:      wholeInstallationScope,
+		generation: &generation,
+	}); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "could not create the session")
 		return
 	}
-	a.mu.Lock()
-	a.sweepLocked()
-	a.sessions[sid] = session{
-		identity:        Identity{Source: sourceLocal, Subject: localOperatorSubject, Name: "Local operator"},
-		expiresAt:       a.now().Add(DefaultSessionTTL),
-		localGeneration: &generation,
-	}
-	a.mu.Unlock()
-	slog.Info("authentication event", "event", "auth_login_success", "method", "local", "subject", localOperatorSubject, "ip", ip)
-	http.SetCookie(w, a.cookie(sessionCookie, sid, DefaultSessionTTL))
 	if acceptsHTML(r) || r.Header.Get("Content-Type") == "application/x-www-form-urlencoded" {
 		http.Redirect(w, r, safeReturnTo(returnTo), http.StatusFound)
 		return
@@ -727,23 +728,16 @@ func (a *Authenticator) handleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sid, err := randomToken()
-	if err != nil {
+	if err := a.mintSession(w, r, sessionGrant{
+		identity:      Identity{Source: sourceOIDC, Subject: idToken.Subject, Email: email, Name: name},
+		method:        methodOIDC,
+		scope:         wholeInstallationScope,
+		emailVerified: emailVerified,
+	}); err != nil {
 		auditLoginFailure(r, "oidc", "session_creation_failed")
 		writeJSONError(w, http.StatusInternalServerError, "could not create the session")
 		return
 	}
-	a.mu.Lock()
-	a.sweepLocked()
-	a.sessions[sid] = session{
-		identity:      Identity{Source: sourceOIDC, Subject: idToken.Subject, Email: email, Name: name},
-		emailVerified: emailVerified,
-		expiresAt:     a.now().Add(a.ttl),
-	}
-	a.mu.Unlock()
-
-	slog.Info("authentication event", "event", "auth_login_success", "method", "oidc", "subject", idToken.Subject, "ip", websecurity.ClientIPString(r))
-	http.SetCookie(w, a.cookie(sessionCookie, sid, a.ttl))
 	http.Redirect(w, r, p.returnTo, http.StatusFound)
 }
 

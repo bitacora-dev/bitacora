@@ -208,28 +208,23 @@ func (a *Authenticator) handleSetupComplete(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	sid, err := randomToken()
-	a.mu.Lock()
 	// Every earlier local session belongs to a credential that no longer
-	// exists. The generation check would reject them anyway; dropping them
-	// here makes the revocation immediate and unconditional.
-	for id, s := range a.sessions {
-		if s.localGeneration != nil {
-			delete(a.sessions, id)
-		}
+	// exists. The generation check would reject them anyway; revokeLocal
+	// makes the revocation immediate and unconditional, even when no new
+	// session can be minted.
+	grant := sessionGrant{
+		identity:    localOperatorIdentity(),
+		method:      methodSetup,
+		scope:       wholeInstallationScope,
+		generation:  &generation,
+		revokeLocal: true,
+		setupKind:   kind,
 	}
-	if err == nil {
-		a.sweepLocked()
-		a.sessions[sid] = session{
-			identity:        Identity{Source: sourceLocal, Subject: localOperatorSubject, Name: "Local operator"},
-			expiresAt:       a.now().Add(DefaultSessionTTL),
-			localGeneration: &generation,
-		}
-	}
-	a.mu.Unlock()
-	slog.Info("authentication event", "event", "local_setup_completed", "kind", string(kind), "subject", localOperatorSubject, "ip", ip)
-	if err == nil {
-		http.SetCookie(w, a.cookie(sessionCookie, sid, DefaultSessionTTL))
+	if err := a.mintSession(w, r, grant); err != nil {
+		// The credential is already written and its recovery codes exist
+		// only in this response: hand them over without a session, and
+		// record the completed setup as before. The operator signs in.
+		slog.Info("authentication event", grant.auditAttrs(ip)...)
 	}
 	writeJSON(w, http.StatusOK, setupCompleteResponse{RecoveryCodes: recovery})
 }

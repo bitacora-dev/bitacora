@@ -249,13 +249,14 @@ func TestFirstRunWebSetupOpensTheHub(t *testing.T) {
 	}
 
 	fresh := noRedirectClient(t)
-	// Different code window from the one setup consumed is not required: the
-	// login simply verifies the TOTP again.
-	response, _ = postJSON(t, fresh, baseURL+"/auth/local/login", map[string]string{"username": "someone", "password": password, "totp": totpCode(t, secret, time.Now())})
+	// The code that confirmed the setup is spent (ADR-0035): signing in
+	// needs a later step, which the ±1 window accepts right away.
+	next := totpCode(t, secret, time.Now().Add(30*time.Second))
+	response, _ = postJSON(t, fresh, baseURL+"/auth/local/login", map[string]string{"username": "someone", "password": password, "totp": next})
 	if response.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("login with the wrong username = %d, want 401", response.StatusCode)
 	}
-	response, payload := postJSON(t, fresh, baseURL+"/auth/local/login", map[string]string{"username": "first-operator", "password": password, "totp": totpCode(t, secret, time.Now())})
+	response, payload := postJSON(t, fresh, baseURL+"/auth/local/login", map[string]string{"username": "first-operator", "password": password, "totp": next})
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("login after setup = %d %s", response.StatusCode, payload)
 	}
@@ -312,7 +313,9 @@ func TestLocalRecoveryCommandReplacesTheCredentialThroughTheWeb(t *testing.T) {
 	if response.StatusCode == http.StatusOK {
 		t.Fatal("the replaced credential still signs in")
 	}
-	response, payload := postJSON(t, noRedirectClient(t), baseURL+"/auth/local/login", map[string]string{"username": "after", "password": "a brand new password", "totp": totpCode(t, newSecret, time.Now())})
+	// The code that confirmed the recovery is spent (ADR-0035): sign in
+	// with the next step's code.
+	response, payload := postJSON(t, noRedirectClient(t), baseURL+"/auth/local/login", map[string]string{"username": "after", "password": "a brand new password", "totp": totpCode(t, newSecret, time.Now().Add(30*time.Second))})
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("the recovered credential does not sign in: %d %s", response.StatusCode, payload)
 	}

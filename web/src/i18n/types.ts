@@ -180,6 +180,7 @@ export interface Dictionary {
   cpuTotalLoadUsage: (mean: string, peak: string) => string;
   cpuHistoryLabel: string;
   cpuRefreshedAge: (age: string) => string;
+  cpuLastSampleAge: (age: string) => string;
   cpuAveragingLabel: string;
   cpuAveragingWindow: (seconds: number) => string;
   cpuIsolated: string;

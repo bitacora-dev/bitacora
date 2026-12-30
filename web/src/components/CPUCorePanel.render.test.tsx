@@ -92,6 +92,21 @@ describe("CPUCorePanel", () => {
       expect(html).not.toContain("El agente todavía no ha reportado carga por núcleo.");
     });
 
+    it("labels the age of the last sample as such, next to the stopped line", () => {
+      const lastSample = new Date(Date.now() - 4 * 24 * 60 * 60 * 1000).toISOString();
+      const cores: CPUSeries[] = [{ cpu: "0", points: [{ ts: lastSample, value: 0.61 }] }];
+
+      const en = renderStopped("en", cores);
+      expect(en).toContain("Reading stopped by the agent");
+      expect(en).toContain("Last sample 4 days ago");
+      expect(en).not.toContain("Updated");
+
+      const es = renderStopped("es", cores);
+      expect(es).toContain("Lectura detenida por el agente");
+      expect(es).toContain("Última muestra hace 4 días");
+      expect(es).not.toContain("Actualizado");
+    });
+
     it("does not draw per-core values read before the stop as live", () => {
       const html = renderStopped("en", sampled({ 0: 0.61, 1: 0.12 }));
       expect(html).not.toContain("61%");

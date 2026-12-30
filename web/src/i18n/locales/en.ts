@@ -208,6 +208,7 @@ export const en: Dictionary = {
   cpuTotalLoadUsage: (mean, peak) => `Total load: mean ${mean}, peak ${peak}`,
   cpuHistoryLabel: "Total load history",
   cpuRefreshedAge: (age) => `Updated ${age}`,
+  cpuLastSampleAge: (age) => `Last sample ${age}`,
   cpuAveragingLabel: "Average",
   cpuAveragingWindow: (seconds) => seconds < 60 ? `${seconds} s` : `${seconds / 60} min`,
   cpuIsolated: "reserved",

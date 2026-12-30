@@ -333,7 +333,7 @@ export default function CPUCorePanel({ cores, topology, identity, total, tempera
           {CPU_AVERAGING_WINDOWS.map((seconds) => <option key={seconds} value={seconds}>{t.cpuAveragingWindow(seconds)}</option>)}
         </select>
       </label>
-      {latestSample && <CPURefreshAge generatedAt={latestSample} />}
+      {latestSample && <CPURefreshAge generatedAt={latestSample} stopped={stop !== null} />}
     </div>
 
     {(isolatedCount > 0 || offlineCount > 0) && <p className="cpu-core-reservations">
@@ -398,8 +398,10 @@ export default function CPUCorePanel({ cores, topology, identity, total, tempera
 // re-renders every second instead of every core row, meter and formatter of
 // the panel. The agent's cadence is what it is; the tick only keeps the
 // "updated N seconds ago" line honest between polls, so the operator can tell
-// a quiet host from a stalled page.
-export function CPURefreshAge({ generatedAt }: { generatedAt: string | null }) {
+// a quiet host from a stalled page. Once the agent stopped the collector the
+// same age is the age of the last sample, so it says that and drops the live
+// pulse instead of reading as a recent update.
+export function CPURefreshAge({ generatedAt, stopped = false }: { generatedAt: string | null; stopped?: boolean }) {
   const { t, intlTag } = useTranslation();
   const [now, setNow] = useState(() => Date.now());
 
@@ -412,7 +414,7 @@ export function CPURefreshAge({ generatedAt }: { generatedAt: string | null }) {
   const refreshedSeconds = ageSeconds(generatedAt, now);
   const refreshStale = refreshedSeconds !== null && refreshedSeconds > CPU_REFRESH_STALE_AFTER_SECONDS;
   return <p className={`cpu-core-refresh${refreshStale ? " cpu-core-refresh--stale" : ""}`}>
-    <span className="cpu-core-pulse" aria-hidden="true" />
-    {refreshedAge === null ? t.noSamples : t.cpuRefreshedAge(refreshedAge)}
+    {!stopped && <span className="cpu-core-pulse" aria-hidden="true" />}
+    {refreshedAge === null ? t.noSamples : stopped ? t.cpuLastSampleAge(refreshedAge) : t.cpuRefreshedAge(refreshedAge)}
   </p>;
 }

@@ -94,15 +94,17 @@ func (c *Collector) Requires() []collector.Capability {
 	return []collector.Capability{capabilities.CPUConsumers}
 }
 
-// Init implements collector.Collector. cfg["cgroup_root"], cfg["proc_stat"]
-// and cfg["passwd_file"] override the real paths (tests point them at
-// testdata/). The capability gate already keeps the collector off a cgroup
+// Init implements collector.Collector. cfg["cpuconsumers_cgroup_root"],
+// cfg["cpuconsumers_proc_stat"] and cfg["cpuconsumers_passwd_file"] override
+// the real paths (tests point them at testdata/). The keys carry the
+// collector's name because Resolve hands every collector the same flat
+// Config, and docker already reads a "cgroup_root" with another meaning. The capability gate already keeps the collector off a cgroup
 // v1 or hybrid host; Init refuses one as well, so a misconfigured root
 // fails loudly instead of publishing an empty attribution.
 func (c *Collector) Init(ctx context.Context, cfg collector.Config, host *collector.HostInfo) error {
-	c.cgroupRoot = stringConfig(cfg, "cgroup_root", defaultCgroupRoot)
-	c.procStat = stringConfig(cfg, "proc_stat", defaultProcStat)
-	c.passwd = stringConfig(cfg, "passwd_file", defaultPasswd)
+	c.cgroupRoot = stringConfig(cfg, "cpuconsumers_cgroup_root", defaultCgroupRoot)
+	c.procStat = stringConfig(cfg, "cpuconsumers_proc_stat", defaultProcStat)
+	c.passwd = stringConfig(cfg, "cpuconsumers_passwd_file", defaultPasswd)
 	if host != nil {
 		c.hostID = host.ID
 	}

@@ -142,9 +142,9 @@ func newTestCollector(t *testing.T, root string, clock *fakeClock) *Collector {
 	c := New()
 	c.now = clock.Now
 	err := c.Init(context.Background(), collector.Config{
-		"cgroup_root": filepath.Join(root, "sys/fs/cgroup"),
-		"proc_stat":   filepath.Join(root, "proc/stat"),
-		"passwd_file": filepath.Join(root, "etc/passwd"),
+		"cpuconsumers_cgroup_root": filepath.Join(root, "sys/fs/cgroup"),
+		"cpuconsumers_proc_stat":   filepath.Join(root, "proc/stat"),
+		"cpuconsumers_passwd_file": filepath.Join(root, "etc/passwd"),
 	}, &collector.HostInfo{ID: "01J8X0000000000000000000", Hostname: "lab-host"})
 	if err != nil {
 		t.Fatalf("Init: %v", err)
@@ -773,8 +773,8 @@ func TestV1AndHybridHostsAreUnavailable(t *testing.T) {
 			}
 			c := New()
 			err := c.Init(context.Background(), collector.Config{
-				"cgroup_root": filepath.Join("testdata", host, "sys/fs/cgroup"),
-				"proc_stat":   filepath.Join("testdata", host, "proc/stat"),
+				"cpuconsumers_cgroup_root": filepath.Join("testdata", host, "sys/fs/cgroup"),
+				"cpuconsumers_proc_stat":   filepath.Join("testdata", host, "proc/stat"),
 			}, &collector.HostInfo{ID: "01HOST"})
 			if err == nil {
 				t.Fatal("Init accepted a non-unified cgroup hierarchy")

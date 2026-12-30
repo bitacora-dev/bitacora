@@ -107,6 +107,7 @@ Las cuatro primeras incrementan la generación de sesión y **revocan todas las 
 
 - La pantalla de acceso está en `/auth/login`, servida desde el binario por `go:embed`: no depende de red ni de CDN.
 - El segundo factor es el código TOTP o, en su lugar, **uno de los diez códigos de recuperación**, que vale para un único inicio de sesión.
+- **Cada código TOTP vale una sola vez** (ADR-0035): el hub recuerda el período de 30 s del último código aceptado y rechaza ese mismo código y cualquiera de un período anterior, también tras reiniciar. Un código repetido cuenta como un intento fallido más, indistinguible de un código erróneo. Si acabas de entrar, espera al código siguiente. El código con el que confirmas la instalación web tampoco sirve para el primer inicio de sesión.
 - **Cinco intentos fallidos consecutivos bloquean al operador durante 15 minutos.** El bloqueo se persiste: reiniciar el hub no lo esquiva. Un usuario incorrecto cuenta como un intento fallido más, indistinguible de una contraseña incorrecta.
 - Una sesión humana dura **12 horas absolutas** y se invalida al cerrar sesión, al vencer, al rotar la credencial o al **reiniciar el hub**.
 - Perder el TOTP teniendo la contraseña **no** es una pérdida total: usa un código de recuperación y luego `rotate-totp`.

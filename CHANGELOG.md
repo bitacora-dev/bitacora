@@ -153,6 +153,20 @@ it ships a first tagged release.
   instead of "No events in this range", and errors no longer print the
   request URL or the host id.
 
+- A TOTP code can no longer be used twice (ADR-0035, step 1). The local
+  credential file remembers the time step of the last accepted code
+  (`last_totp_step`) and the hub accepts a code only for a later step, in
+  login and in the web setup/recovery confirmation; the state survives a
+  restart and concurrent submissions of one code succeed once. A reused code
+  fails exactly like a wrong one and counts toward the lockout and the global
+  delay. `rotate-totp` clears the remembered step; recovery codes are
+  unchanged; a credential file without the field loads as before.
+- Every human session (local password login, OIDC callback, setup/recovery
+  redemption) is now minted by one function that applies the lifetime of the
+  source, binds local sessions to the credential generation, records the
+  scope and writes the audit line; a test fails if a session is created
+  anywhere else. Cookies, lifetimes, revocation and audit lines are unchanged
+  (ADR-0035, step 1).
 - Bounded hub memory: per-client login/pairing limiters are an LRU keyed by
   IPv6 /64, the validation-rejection limiter has a per-host budget (one
   aggregated line when exceeded), and alert and event-rule state is pruned

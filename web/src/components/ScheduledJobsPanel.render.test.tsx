@@ -127,7 +127,7 @@ describe("ScheduledJobsPanel", () => {
   it("marks stale discovered jobs and includes next run while running", () => {
     const html = render([evaluation({source: "systemd", state: "running", schedule: "daily", stale: true, running_since: "2026-12-01T11:50:00Z"})]);
     expect(html).toContain("desactualizado");
-    expect(html).toMatch(/(?:11|12):50/);
+    expect(html).not.toContain(" · 11:50");
     expect(html).toContain("esperada dentro de 14 horas");
   });
 
@@ -140,7 +140,7 @@ it("renders seven daily times in order and leaves complex cadence raw", () => {
   const times = ["20", "18", "16", "14", "12", "10", "08"].map(h => `OnCalendar=*-*-* ${h}:45:00`).join("; ");
   const html = render([evaluation({job: "lunar-data-archive-job-with-several-parts", schedule: times}), evaluation({job: "solar-collector", schedule: "OnCalendar=Mon *-*-* 08:00:00"})]);
   expect(html).toContain("cada día a las 08:45, 10:45, 12:45, 14:45, 16:45, 18:45, 20:45");
-  expect(html).toContain('<code class="schedule-cadence-raw">OnCalendar=Mon *-*-* 08:00:00</code>');
+  expect(html).toContain('<code class="schedule-cadence-raw"><span>Mon *-*-* 08:00:00</span></code>');
   expect(html).toContain("lunar-data-archive-job-with-several-parts");
 });
 
@@ -150,3 +150,8 @@ it.each(["1970-01-01T00:00:00Z", "2026-11-30T12:00:00Z"])("does not show past ex
   expect(html).not.toContain("esperada hace");
   expect(html).not.toContain("1970");
 });
+
+ it("renders complex calendar entries on separate lines while retaining monotonic keys", () => {
+  const html = render([evaluation({schedule: "OnCalendar=Mon *-*-* 08:00:00; OnCalendar=Tue *-*-* 09:00:00; OnBootUSec=5min"})]);
+  expect(html).toContain("<span>Mon *-*-* 08:00:00</span><span>Tue *-*-* 09:00:00</span><span>OnBootUSec=5min</span>");
+ });

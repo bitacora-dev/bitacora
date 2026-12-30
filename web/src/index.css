@@ -3051,7 +3051,8 @@ body {
 .schedule-cell-job { color: var(--text); font-size: 0.78rem; font-weight: 650; overflow-wrap: break-word; }
 .schedule-table td { color: var(--muted); font-size: 0.78rem; }
 .schedule-table td::before { content: attr(data-label) ": "; color: var(--label); font-size: 0.6875rem; }
-.schedule-cadence-raw { white-space: pre-wrap; overflow-wrap: break-word; }
+.schedule-cadence-raw { display: block; max-width: 100%; overflow-x: auto; }
+.schedule-cadence-raw span { display: block; white-space: nowrap; }
 .schedule-last-age { display: block; color: var(--label); font-size: 0.6875rem; }
 .schedule-state--overdue { color: var(--red); font-weight: 650; }
 .schedule-state--never { color: var(--gold); font-weight: 650; }

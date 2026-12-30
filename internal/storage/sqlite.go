@@ -331,6 +331,10 @@ func (s *SQLiteStore) inventoryDB() (*sql.DB, error) {
 			return nil, fmt.Errorf("migrating inventory db: %w", err)
 		}
 	}
+	if err := ensureSQLiteColumns(db, inventoryColumns); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrating inventory db: %w", err)
+	}
 
 	s.invDB = db
 	return db, nil
@@ -342,9 +346,9 @@ func (s *SQLiteStore) UpsertInventory(ctx context.Context, inv schema.Inventory)
 		return fmt.Errorf("invalid inventory: %w", err)
 	}
 
-	itemsJSON, err := json.Marshal(inv.Items)
+	row, err := newInventoryRow(inv)
 	if err != nil {
-		return fmt.Errorf("marshaling items: %w", err)
+		return err
 	}
 
 	return s.enqueueWrite(ctx, func(ctx context.Context) error {
@@ -353,13 +357,16 @@ func (s *SQLiteStore) UpsertInventory(ctx context.Context, inv schema.Inventory)
 			return err
 		}
 		_, err = db.ExecContext(ctx, `
-			INSERT INTO inventories (host_id, kind, reported_at, schema, items_json)
-			VALUES (?, ?, ?, ?, ?)
+			INSERT INTO inventories (host_id, kind, reported_at, schema, items_json, attrs_json, window_end)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(host_id, kind) DO UPDATE SET
 				reported_at = excluded.reported_at,
 				schema = excluded.schema,
-				items_json = excluded.items_json
-		`, inv.HostID, string(inv.Kind), inv.ReportedAt.UnixMilli(), inv.Schema, string(itemsJSON))
+				items_json = excluded.items_json,
+				attrs_json = excluded.attrs_json,
+				window_end = excluded.window_end
+			`+inventoryUpsertGuard,
+			inv.HostID, string(inv.Kind), inv.ReportedAt.UnixMilli(), inv.Schema, row.items, row.attrs, row.windowEnd)
 		if err != nil {
 			return fmt.Errorf("upserting inventory %s/%s: %w", inv.HostID, inv.Kind, err)
 		}
@@ -373,11 +380,7 @@ func (s *SQLiteStore) GetInventory(ctx context.Context, hostID string, kind sche
 	if err != nil {
 		return schema.Inventory{}, false, err
 	}
-	row := db.QueryRowContext(ctx, `
-		SELECT host_id, kind, reported_at, schema, items_json
-		FROM inventories
-		WHERE host_id = ? AND kind = ?
-	`, hostID, string(kind))
+	row := db.QueryRowContext(ctx, inventorySelect+` WHERE host_id = ? AND kind = ?`, hostID, string(kind))
 	return scanInventory(row)
 }
 
@@ -402,6 +405,10 @@ func (s *SQLiteStore) hostDatabase() (*sql.DB, error) {
 			db.Close()
 			return nil, fmt.Errorf("migrating hosts db: %w", err)
 		}
+	}
+	if err := ensureSQLiteColumns(db, hostColumns); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrating hosts db: %w", err)
 	}
 	s.hostsDB = db
 	return db, nil
@@ -448,6 +455,30 @@ func (s *SQLiteStore) RecordHostManifest(ctx context.Context, hostID, hostname, 
 		}
 		return nil
 	})
+}
+
+// RecordHostCapabilities implements Relational.
+func (s *SQLiteStore) RecordHostCapabilities(ctx context.Context, hostID string, capabilities []byte) error {
+	return s.enqueueWrite(ctx, func(ctx context.Context) error {
+		db, err := s.hostDatabase()
+		if err != nil {
+			return err
+		}
+		_, err = db.ExecContext(ctx, `INSERT INTO hosts (id, capabilities_json) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET capabilities_json = excluded.capabilities_json`, hostID, string(capabilities))
+		if err != nil {
+			return fmt.Errorf("recording capabilities for host %s: %w", hostID, err)
+		}
+		return nil
+	})
+}
+
+// GetHostCapabilities implements Relational.
+func (s *SQLiteStore) GetHostCapabilities(ctx context.Context, hostID string) ([]byte, bool, error) {
+	db, err := s.hostDatabase()
+	if err != nil {
+		return nil, false, err
+	}
+	return scanHostCapabilities(db.QueryRowContext(ctx, `SELECT capabilities_json FROM hosts WHERE id = ?`, hostID), hostID)
 }
 
 // RecordHostSeen implements Relational.

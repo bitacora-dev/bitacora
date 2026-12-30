@@ -107,7 +107,9 @@ type Relational interface {
 	// UpsertInventory replaces the stored Inventory for (inv.HostID,
 	// inv.Kind) with inv in full (ADR-0015: a declarative snapshot, never
 	// appended). Unlike events, an Inventory has no history here — only
-	// its latest snapshot.
+	// its latest snapshot. A measurement inventory (ADR-0033) whose
+	// window_end is earlier than the stored one's is ignored without
+	// error, so a late backfill never replaces a newer snapshot.
 	UpsertInventory(ctx context.Context, inv schema.Inventory) error
 
 	// GetInventory returns the latest stored Inventory for hostID/kind, or
@@ -123,6 +125,17 @@ type Relational interface {
 	// RecordHostManifest updates the agent-reported identity and the time at
 	// which the hub received its authenticated manifest.
 	RecordHostManifest(ctx context.Context, hostID, hostname, agentVersion string, receivedAt time.Time) error
+
+	// RecordHostCapabilities stores the capability object of the host's
+	// latest manifest (ADR-0004), replacing the previous one in full. The
+	// hub keeps it so the panel can tell a capability the agent never
+	// declared from one it declared unavailable, with its reason
+	// (ADR-0033 section 5). capabilities is the manifest's JSON object.
+	RecordHostCapabilities(ctx context.Context, hostID string, capabilities []byte) error
+
+	// GetHostCapabilities returns the stored capability object, or
+	// ok=false when the host never sent one.
+	GetHostCapabilities(ctx context.Context, hostID string) (capabilities []byte, ok bool, err error)
 
 	// RecordHostSeen records an authenticated ingestion without requiring a
 	// manifest. It creates legacy hosts on first ingest and preserves any

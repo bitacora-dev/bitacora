@@ -1,8 +1,9 @@
 # ADR-0035: Inicio de sesión con passkeys (WebAuthn) para el operador local
 
-- **Estado:** Propuesto
+- **Estado:** Aceptado
 - **Fecha:** 2026-12-30
-- **Enmienda (solo si se acepta):** ADR-0023 y ADR-0025, exclusivamente en las cláusulas citadas en «Enmiendas».
+- **Aceptado por el propietario:** 2026-12-30
+- **Enmienda parcialmente:** ADR-0023 y ADR-0025, exclusivamente en las cláusulas citadas en «Enmiendas».
 
 ## Resumen para el propietario
 
@@ -253,3 +254,24 @@ ADR-0014 no se enmienda: el emparejamiento exige una sesión humana y una sesió
 4. ¿Te parece bien que cambiar la contraseña, regenerar los códigos de recuperación o inicializar de nuevo la cuenta también borre las passkeys?
 5. ¿Te sirven 10 passkeys como máximo?
 6. ¿Cuándo, y con qué prueba previa en el panel de pruebas, quieres activarlo en producción?
+
+## Decisiones del propietario al aceptar (2026-12-30)
+
+El propietario aceptó este ADR con las enmiendas propuestas a ADR-0023 y
+ADR-0025. Respuestas a las preguntas abiertas:
+
+1. **Passkeys sincronizadas por el llavero de iCloud:** aceptadas, con la
+   consecuencia declarada (son tan seguras como la cuenta de Apple).
+2. **Dirección del panel en producción:** la que ya usa hoy. No se publica en
+   este documento; se fija en la configuración al activar la función.
+3. **Canales para los avisos de seguridad:** sin canal designado todavía. Se
+   decide al activar la función; mientras no haya ruta configurada, el aviso
+   queda solo en el registro del servidor, como prevé el punto 11.
+4. **Ampliación de la purga:** aceptada. `rotate-password`,
+   `regenerate-recovery-codes` e `init` también borran todas las passkeys e
+   incrementan la generación. Donde este ADR dice «pendiente de la respuesta
+   4», rige la variante «si se acepta», incluida la enmienda de ADR-0023
+   `:67-70` y la fila de purgas del plan de pruebas.
+5. **Máximo de 10 passkeys:** aceptado.
+6. **Activación en producción:** solo por decisión expresa del propietario y
+   después de probarlo él mismo en el panel de pruebas con sus dispositivos.

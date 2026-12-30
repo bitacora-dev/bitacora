@@ -344,19 +344,32 @@ func actionConfigurationDisabledEvent(hostID, path string, loadErr error, now ti
 	}, true
 }
 
+// highFrequencyInterval is ADR-0007's high-frequency class (CPU, RAM, load,
+// network: 10 s) and highFrequencyTimeout its hard-timeout cap. ADR-0007
+// rule 2 (docs/adr/0007-interfaz-collector.md, "Timeout duro") cancels a
+// Collect at min(interval × 0.8, configured timeout), so 8 s is the most the
+// ADR allows for this class; the 5 s these collectors were registered with
+// was a value of this file, not of the ADR (ADR-0036). It gives a loaded
+// host 60 % more headroom before a timeout counts; it is not a fix for the
+// unproven cause of the timeouts seen in production.
+const (
+	highFrequencyInterval = 10 * time.Second
+	highFrequencyTimeout  = highFrequencyInterval * 8 / 10
+)
+
 func buildRegistry(requestCollection func(string), actionLists ...agentactions.Allowlist) collector.Registry {
 	reg := collector.Registry{}
 	actions := agentactions.Allowlist{}
 	if len(actionLists) > 0 {
 		actions = actionLists[0]
 	}
-	reg.Register(cpu.New(), 10*time.Second, 5*time.Second)
-	reg.Register(memory.New(), 10*time.Second, 5*time.Second)
+	reg.Register(cpu.New(), highFrequencyInterval, highFrequencyTimeout)
+	reg.Register(memory.New(), highFrequencyInterval, highFrequencyTimeout)
 	// diskio, like network, reports raw cumulative counters the hub
 	// differentiates, so it shares their 10s cadence: a rate needs
 	// consecutive samples close enough to say what the disks do now.
-	reg.Register(diskio.New(), 10*time.Second, 5*time.Second)
-	reg.Register(hostvitals.New(), 10*time.Second, 5*time.Second)
+	reg.Register(diskio.New(), highFrequencyInterval, highFrequencyTimeout)
+	reg.Register(hostvitals.New(), highFrequencyInterval, highFrequencyTimeout)
 	// network runs at the same 10s cadence as cpu and memory, not the 30s
 	// it used to: the traffic panel derives a rate from consecutive
 	// samples, so a third of the resolution meant a third of the detail
@@ -367,9 +380,9 @@ func buildRegistry(requestCollection func(string), actionLists ...agentactions.A
 	// host, not nineteen): fewer metrics per cycle than before even at
 	// three times the frequency. The VPN inventory in the same collector
 	// keeps its own 30s cadence — see vpnReportInterval.
-	reg.Register(network.New(), 10*time.Second, 5*time.Second)
+	reg.Register(network.New(), highFrequencyInterval, highFrequencyTimeout)
 	reg.Register(docker.New(), 30*time.Second, 10*time.Second)
-	reg.Register(journald.New(), 10*time.Second, 5*time.Second)
+	reg.Register(journald.New(), highFrequencyInterval, highFrequencyTimeout)
 	reg.Register(publicsurface.New(), 5*time.Minute, 30*time.Second)
 	reg.Register(shares.New(), 5*time.Minute, 10*time.Second)
 	reg.Register(users.New(), 5*time.Minute, 10*time.Second)
@@ -385,7 +398,7 @@ func buildRegistry(requestCollection func(string), actionLists ...agentactions.A
 	// the same order as docker's cgroup reads.
 	reg.Register(vm.New(), 30*time.Second, 10*time.Second)
 	reg.Register(hwidentity.New(), 5*time.Minute, 10*time.Second)
-	reg.Register(hwmon.New(), 10*time.Second, 5*time.Second)
+	reg.Register(hwmon.New(), highFrequencyInterval, highFrequencyTimeout)
 	reg.Register(diskarray.New(), 5*time.Minute, 10*time.Second)
 	// shareusage walks share directories (like `du -sh`), which can take
 	// minutes on large media shares — ADR-0016 calls for a low-frequency

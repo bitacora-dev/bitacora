@@ -107,6 +107,12 @@ func (b *Buffer) Ack(upToSeq uint64) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	for kind, seq := range b.pendingMeasurement {
+		if seq <= upToSeq {
+			delete(b.pendingMeasurement, kind)
+		}
+	}
+
 	var kept []sealedSegment
 	for _, seg := range b.sealed {
 		switch {

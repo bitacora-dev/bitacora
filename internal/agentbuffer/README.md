@@ -9,6 +9,11 @@ or host restart — never loses what happened in the meantime.
   segment (fsynced on every write) rotates into a sealed `.wal.zst` file
   once it crosses `DefaultSegmentBytes` (4 MB). `Open` recovers both sealed
   segments and an orphaned active segment left by an unclean shutdown.
+- Measurement inventories (ADR-0033, amendment 6 to ADR-0008): the
+  buffer keeps at most one pending snapshot per measurement kind
+  (`cpu_consumers` today). `Append` writes the new one and then removes the
+  one it replaces; `Open` coalesces any leftover duplicates after a crash.
+  Every other item is still backfilled in full, oldest first.
 - `capacity.go` — `EnforceCapacity`: discards by priority (log lines, then
   raw metrics, **never events**), oldest first within a tier, until back
   within the 2h/256MB default budget. `BuildOverflowEvent` builds the

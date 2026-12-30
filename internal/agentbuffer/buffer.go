@@ -66,6 +66,11 @@ type Buffer struct {
 	active   *segmentWriter
 	sealed   []sealedSegment // oldest first
 	totalLen int             // count of unacked items across all segments, for quick empty checks
+
+	// pendingMeasurement is the sequence of the one buffered snapshot of
+	// each measurement inventory kind (ADR-0033, amendment 6 to ADR-0008).
+	// A new snapshot of the same kind replaces it.
+	pendingMeasurement map[schema.InventoryKind]uint64
 }
 
 type sealedSegment struct {
@@ -113,6 +118,10 @@ func Open(dir string, opts ...Option) (*Buffer, error) {
 	if err := b.recover(); err != nil {
 		_ = b.closeLock()
 		return nil, fmt.Errorf("recovering buffer at %s: %w", dir, err)
+	}
+	if err := b.coalesceMeasurementsLocked(); err != nil {
+		_ = b.closeLock()
+		return nil, fmt.Errorf("coalescing measurement snapshots at %s: %w", dir, err)
 	}
 	return b, nil
 }
@@ -175,6 +184,12 @@ func (b *Buffer) closeLock() error {
 // Append durably writes item to the WAL, assigning it the next sequence
 // number, and returns that sequence. It fsyncs before returning: a crash
 // immediately after Append returns must not lose the item.
+//
+// A measurement inventory (schema.InventoryKind.IsMeasurement) replaces the
+// pending snapshot of its kind instead of queuing behind it: after a long
+// outage only the newest one is worth sending (ADR-0033, amendment 6 to
+// ADR-0008). The new snapshot is written first and the old one removed
+// after, so a crash in between leaves two, which Open coalesces.
 func (b *Buffer) Append(item Item) (uint64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -204,7 +219,88 @@ func (b *Buffer) Append(item Item) (uint64, error) {
 		b.active = nil
 	}
 
+	if err := b.replaceMeasurementLocked(item); err != nil {
+		return item.Seq, err
+	}
 	return item.Seq, nil
+}
+
+// replaceMeasurementLocked records item as the pending snapshot of its
+// measurement kind and removes the one it supersedes, if still buffered.
+func (b *Buffer) replaceMeasurementLocked(item Item) error {
+	if item.Inventory == nil || !item.Inventory.Kind.IsMeasurement() {
+		return nil
+	}
+	if b.pendingMeasurement == nil {
+		b.pendingMeasurement = make(map[schema.InventoryKind]uint64)
+	}
+	kind := item.Inventory.Kind
+	prev, ok := b.pendingMeasurement[kind]
+	b.pendingMeasurement[kind] = item.Seq
+	if !ok || prev == item.Seq || !b.holdsSeqLocked(prev) {
+		return nil
+	}
+	if err := b.removeItemLocked(prev); err != nil {
+		return fmt.Errorf("replacing pending %s snapshot: %w", kind, err)
+	}
+	return nil
+}
+
+// holdsSeqLocked reports whether seq can still be in the buffer: within
+// the range of some segment. A false positive only costs removeItemLocked
+// a segment scan.
+func (b *Buffer) holdsSeqLocked(seq uint64) bool {
+	if b.active != nil {
+		for _, it := range b.active.items {
+			if it.Seq == seq {
+				return true
+			}
+		}
+	}
+	for _, seg := range b.sealed {
+		if seq >= seg.minSeq && seq <= seg.maxSeq {
+			return true
+		}
+	}
+	return false
+}
+
+// coalesceMeasurementsLocked runs once at Open: it keeps the newest
+// buffered snapshot of each measurement kind and removes the rest, so a
+// crash between Append's write and its removal, or a buffer written by an
+// agent that predates the rule, still leaves one pending snapshot per kind.
+func (b *Buffer) coalesceMeasurementsLocked() error {
+	seen := make(map[schema.InventoryKind][]uint64)
+	visit := func(items []Item) {
+		for _, it := range items {
+			if it.Inventory != nil && it.Inventory.Kind.IsMeasurement() {
+				seen[it.Inventory.Kind] = append(seen[it.Inventory.Kind], it.Seq)
+			}
+		}
+	}
+	for _, seg := range b.sealed {
+		items, err := readSealedSegment(seg.path)
+		if err != nil {
+			return err
+		}
+		visit(items)
+	}
+	if b.active != nil {
+		visit(b.active.items)
+	}
+	for kind, seqs := range seen {
+		newest := seqs[len(seqs)-1]
+		for _, seq := range seqs[:len(seqs)-1] {
+			if err := b.removeItemLocked(seq); err != nil {
+				return err
+			}
+		}
+		if b.pendingMeasurement == nil {
+			b.pendingMeasurement = make(map[schema.InventoryKind]uint64)
+		}
+		b.pendingMeasurement[kind] = newest
+	}
+	return nil
 }
 
 // Len returns how many unacknowledged items are currently buffered.

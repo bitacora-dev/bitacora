@@ -27,7 +27,7 @@ func EmitDisabledEvents(sink Sink, hostID string, disabled []Disabled, now time.
 			Type:     disabledEventType,
 			Severity: schema.SeverityInfo,
 			Title:    fmt.Sprintf("collector %q disabled: %s", d.Name, d.Reason),
-			Attrs:    Labels{"collector": d.Name, "reason": d.Reason},
+			Attrs:    Labels{"collector": d.Name, "reason": d.Reason, "stage": DisabledStageStartup},
 			Schema:   schema.CurrentSchemaVersion,
 		})
 	}

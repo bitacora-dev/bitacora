@@ -440,6 +440,12 @@ export interface Dictionary {
   eventsPage: (start: number, end: number, total: number) => string;
   eventsHistoryEmptyHeading: string;
   eventsHistoryEmptyBody: string;
+  // Inline validation of the history range, next to its fields.
+  eventsRangeInvalid: string;
+  eventsRangeReversed: string;
+  // A history request that failed: never shown as an empty range.
+  eventsHistoryFailedHeading: string;
+  eventsHistoryFailedBody: (status: number | null) => string;
   logsHistoryHeading: string;
   logsHistoryIntro: string;
   logsRetentionNotice: string;
@@ -508,6 +514,13 @@ export interface Dictionary {
   bandArraysDegraded: (count: number) => string;
   bandDiskIoLabel: string;
   bandDiskIoUnreported: string;
+  // A reading the agent stopped at runtime (collector disabled after
+  // repeated timeouts, ADR-0007): value, "since" line, restart hint and the
+  // exact instant for the tooltip.
+  collectorStopped: string;
+  collectorStoppedSince: (age: string) => string;
+  collectorStoppedHint: string;
+  collectorStoppedAt: (instant: string) => string;
   bandDiskRead: (rate: string) => string;
   bandDiskWritten: (rate: string) => string;
   bandDiskReadUnreported: string;

@@ -514,6 +514,12 @@ export const en: Dictionary = {
   eventsPage: (start, end, total) => `${start}–${end} of ${total}`,
   eventsHistoryEmptyHeading: "No events in this range",
   eventsHistoryEmptyBody: "No events matched the selected range and filters.",
+  eventsRangeInvalid: "Enter a valid date and time in both fields.",
+  eventsRangeReversed: "“To” must be later than “From”.",
+  eventsHistoryFailedHeading: "Couldn't load the events",
+  eventsHistoryFailedBody: (status) => status === null
+    ? "The hub could not be reached. Nothing was loaded, so this does not mean the range is empty."
+    : `The hub answered with an error (${status}). Nothing was loaded, so this does not mean the range is empty.`,
   logsHistoryHeading: "Log viewer",
   logsHistoryIntro: "Query durable blocks with an explicit time range. Source and unit filters reduce blocks before text is searched.",
   logsRetentionNotice: "No automatic log retention is configured. An operator manages storage space and deletion.",
@@ -581,6 +587,10 @@ export const en: Dictionary = {
   bandTemperatureHottestCore: (temperature) => `${temperature} °C on the hottest core`,
   bandDiskIoLabel: "Disk · I/O",
   bandDiskIoUnreported: "Disk I/O not reported",
+  collectorStopped: "Reading stopped by the agent",
+  collectorStoppedSince: (age) => age,
+  collectorStoppedHint: "restarting the agent resumes it",
+  collectorStoppedAt: (instant) => `Stopped by the agent at ${instant}`,
   bandDiskRead: (rate) => `Read ${rate}`,
   bandDiskWritten: (rate) => `Write ${rate}`,
   bandDiskReadUnreported: "Read not reported",

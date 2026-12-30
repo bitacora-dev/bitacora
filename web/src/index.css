@@ -538,6 +538,11 @@ body {
   font-size: 0.78rem;
 }
 
+/* A reading the agent stopped is a fault to act on, not a quiet host: gold,
+   like the stale refresh line. */
+.cpu-core-stopped strong { color: var(--gold); font-weight: 600; }
+.collector-stop-note time { text-decoration: underline dotted; text-underline-offset: 2px; }
+
 .cpu-core-power {
   color: var(--gold);
   font-size: 0.88rem;
@@ -1624,6 +1629,18 @@ body {
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0.75rem;
 }
+
+.events-history-range-problem {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--red);
+  font-size: 0.85rem;
+}
+
+.events-history-filters input[aria-invalid="true"] { border-color: var(--red); }
+
+.events-history-failure h3 { margin: 0 0 0.35rem; font-size: 0.95rem; }
+.events-history-failure p { margin: 0; }
 
 .events-history-filters label {
   display: grid;

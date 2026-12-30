@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
-import type { CPUSeries, Inventory, InventoryItem, SeriesPoint, TemperatureSeries } from "../api";
+import type { CollectorStop, CPUSeries, Inventory, InventoryItem, SeriesPoint, TemperatureSeries } from "../api";
 import { useTranslation } from "../i18n";
 import { ageSeconds, formatAge } from "../relativeTime";
 import CPULoadSparkline from "./CPULoadSparkline";
+import CollectorStopNote from "./CollectorStopNote";
 
 const CPU_PANEL_PREFERENCES_KEY = "bitacora_cpu_panel_preferences";
 export const CPU_AVERAGING_WINDOWS = [30, 60, 300, 900] as const;
@@ -255,9 +256,13 @@ interface Props {
   total: SeriesPoint[];
   temperatures: TemperatureSeries[];
   generatedAt: string | null;
+  // The agent stopped the cpu collector at runtime (summary.collector_stops).
+  // The panel then says so instead of "no samples yet", and draws no value
+  // read before the stop as a live one.
+  stop?: CollectorStop | null;
 }
 
-export default function CPUCorePanel({ cores, topology, identity, total, temperatures }: Props) {
+export default function CPUCorePanel({ cores, topology, identity, total, temperatures, generatedAt, stop = null }: Props) {
   const { t, intlTag } = useTranslation();
   const [preferences, setPreferences] = useState(readCPUPanelPreferences);
   const groups = groupCPUCores(cores, topology);
@@ -278,6 +283,9 @@ export default function CPUCorePanel({ cores, topology, identity, total, tempera
   const latestSample = [...total, ...cores.flatMap(core => core.points)]
     .filter(point => Number.isFinite(point.value) && Number.isFinite(Date.parse(point.ts)))
     .reduce<string | null>((latest, point) => latest === null || Date.parse(point.ts) > Date.parse(latest) ? point.ts : latest, null);
+  // Whatever was read before the agent stopped the collector is history, not
+  // the current load.
+  const liveStats = stop === null ? totalStats : null;
   // Intl formatters are comparatively expensive to build and only depend on
   // the locale; every row reuses the same two.
   const percentage = useMemo(() => new Intl.NumberFormat(intlTag, { style: "percent", minimumFractionDigits: 0, maximumFractionDigits: 1 }), [intlTag]);
@@ -306,15 +314,15 @@ export default function CPUCorePanel({ cores, topology, identity, total, tempera
     <div className="cpu-total-load">
       <div className="cpu-total-load-head">
         <span>{t.cpuTotalLoadLabel}</span>
-        <strong>{totalStats === null ? t.noSamples : percentage.format(totalStats.mean)}</strong>
+        <strong>{stop !== null ? t.collectorStopped : liveStats === null ? t.noSamples : percentage.format(liveStats.mean)}</strong>
       </div>
       <div
-        className={`cpu-meter cpu-meter--total cpu-meter--${totalStats === null ? "empty" : severity(totalStats.mean)}`}
+        className={`cpu-meter cpu-meter--total cpu-meter--${liveStats === null ? "empty" : severity(liveStats.mean)}`}
         role="img"
-        aria-label={totalStats === null ? t.noSamples : t.cpuTotalLoadUsage(percentage.format(totalStats.mean), percentage.format(totalStats.max))}
+        aria-label={stop !== null ? t.collectorStopped : liveStats === null ? t.noSamples : t.cpuTotalLoadUsage(percentage.format(liveStats.mean), percentage.format(liveStats.max))}
       >
-        <span className="cpu-meter-fill" style={{ width: meterWidth(totalStats?.mean ?? 0), transitionDuration: `${CPU_METER_TRANSITION_MS}ms` }} />
-        {totalStats !== null && <i className="cpu-meter-peak" style={{ "--cpu-peak": meterWidth(totalStats.max) } as CSSProperties} aria-hidden="true" />}
+        <span className="cpu-meter-fill" style={{ width: meterWidth(liveStats?.mean ?? 0), transitionDuration: `${CPU_METER_TRANSITION_MS}ms` }} />
+        {liveStats !== null && <i className="cpu-meter-peak" style={{ "--cpu-peak": meterWidth(liveStats.max) } as CSSProperties} aria-hidden="true" />}
       </div>
     </div>
 
@@ -333,7 +341,9 @@ export default function CPUCorePanel({ cores, topology, identity, total, tempera
       {isolatedCount > 0 && <span className="cpu-core-isolated">{t.cpuIsolatedCount(isolatedCount)}</span>}
     </p>}
 
-    {groups.length === 0 ? <p className="cpu-core-empty">{t.cpuCoresPending}</p> : <>
+    {stop !== null ? <p className="cpu-core-empty cpu-core-stopped">
+      <strong>{t.collectorStopped}</strong>{" · "}<CollectorStopNote stop={stop} />
+    </p> : groups.length === 0 ? <p className="cpu-core-empty">{t.cpuCoresPending}</p> : <>
       <ul className={`cpu-core-rows cpu-core-rows--${layout}${isolatedCount > 0 ? " cpu-core-rows--reserved" : ""}`} aria-label={t.cpuCoreRowsLabel}>
         {groups.map((group) => {
           const siblings = group.cpus.slice(1).map((cpu) => cpu.cpu);

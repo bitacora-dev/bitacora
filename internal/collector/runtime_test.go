@@ -308,7 +308,7 @@ func TestRuntime_AbandonedCollectNeverOverlapsTheNextOne(t *testing.T) {
 	rt := &Runtime{Clock: &fakeClock{}, Sink: noopSink{}}
 	var abandoned <-chan error
 	for i := 0; i < 3; i++ {
-		if _, timedOut := rt.collectOnce(context.Background(), c, time.Millisecond, &abandoned); !timedOut {
+		if _, outcome := rt.collectOnce(context.Background(), c, time.Millisecond, &abandoned); outcome != collectTimedOut {
 			t.Fatal("expected timeout")
 		}
 	}
@@ -332,13 +332,13 @@ func TestRuntime_AbandonedCollectThatFinishesLetsTheNextCycleRun(t *testing.T) {
 	}}
 	rt := &Runtime{Clock: &fakeClock{}, Sink: noopSink{}}
 	var abandoned <-chan error
-	if _, timedOut := rt.collectOnce(context.Background(), c, time.Millisecond, &abandoned); !timedOut {
+	if _, outcome := rt.collectOnce(context.Background(), c, time.Millisecond, &abandoned); outcome != collectTimedOut {
 		t.Fatal("expected timeout")
 	}
 	close(release)
 	<-returned
-	if err, timedOut := rt.collectOnce(context.Background(), c, time.Second, &abandoned); timedOut || err != nil {
-		t.Fatalf("fresh call: timeout=%v err=%v", timedOut, err)
+	if err, outcome := rt.collectOnce(context.Background(), c, time.Second, &abandoned); outcome != collectReturned || err != nil {
+		t.Fatalf("fresh call: outcome=%v err=%v", outcome, err)
 	}
 	if calls.Load() != 2 {
 		t.Fatalf("calls = %d, want 2", calls.Load())

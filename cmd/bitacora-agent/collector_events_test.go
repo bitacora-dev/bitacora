@@ -253,7 +253,6 @@ func mustWrite(t *testing.T, path, content string) {
 // disk I/O collectors time out while memory succeeds. This fake sink does not
 // exercise agentbuffer, fsync, or its shared mutex; it does not reproduce the
 // production incident or prove its cause.
-
 func TestSimulatedSlowSinkDisablesCPUAndDiskIOButNotMemory(t *testing.T) {
 	root := t.TempDir()
 	writeLoadedHostProc(t, root, 0)

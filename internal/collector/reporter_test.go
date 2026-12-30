@@ -445,3 +445,31 @@ func TestRuntime_TimeoutRecoveryStartsNewFailure(t *testing.T) {
 		t.Errorf("recovered events = %d, want 1", got)
 	}
 }
+
+// CollectorLateResult writes one journal line for the first late result of
+// an abandoned call, scrubbed like any other reason, and never an event: the
+// timeout was already reported when the call was abandoned.
+func TestEventReporter_LateResultIsOneJournalLineAndNoEvent(t *testing.T) {
+	r, sink, log := newTestReporter(newManualClock())
+
+	r.CollectorLateResult("diskio", errors.New("read /home/quarry-ops/secret.txt: permission denied"))
+	r.CollectorLateResult("diskio", errors.New("again"))
+	r.CollectorLateResult("cpu", nil)
+
+	if events := sink.snapshot(); len(events) != 0 {
+		t.Fatalf("expected no events for late results, got %+v", events)
+	}
+	lines := log.snapshot()
+	if len(lines) != 2 {
+		t.Fatalf("expected one line per collector, got %q", lines)
+	}
+	if !strings.Contains(lines[0], `collector "diskio" returned after cancellation: `) || strings.Contains(lines[0], "quarry-ops") {
+		t.Fatalf("diskio late line not scrubbed or malformed: %q", lines[0])
+	}
+	if lines[1] != `collector "cpu" returned after cancellation` {
+		t.Fatalf("cpu late line = %q", lines[1])
+	}
+
+	var nilReporter *EventReporter
+	nilReporter.CollectorLateResult("cpu", nil)
+}

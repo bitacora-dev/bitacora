@@ -167,11 +167,16 @@ type loopState struct {
 func (r *Runtime) collect(ctx context.Context, reg Registration, ticker *Ticker, state *loopState) (disabled bool) {
 	interval := reg.Interval
 	timeout := effectiveTimeout(interval, reg.Timeout)
-	err, timedOut := r.collectOnce(ctx, reg.Collector, timeout, &state.abandoned)
+	err, outcome := r.collectOnce(ctx, reg.Collector, timeout, &state.abandoned)
 	consecutiveErrors, consecutiveTimeouts := &state.consecutiveErrors, &state.consecutiveTimeouts
 
 	switch {
-	case timedOut:
+	case outcome == collectCancelled:
+		// The agent is stopping. Nothing to report and nothing to count:
+		// a shutdown is not a collector failure.
+		return true
+
+	case outcome == collectTimedOut:
 		(*consecutiveTimeouts)++
 		r.reportError(reg.Collector.Name(), &TimeoutError{Timeout: timeout})
 		if *consecutiveTimeouts >= maxConsecutiveTimeouts {
@@ -208,6 +213,19 @@ func (r *Runtime) collect(ctx context.Context, reg Registration, ticker *Ticker,
 	return false
 }
 
+// collectOutcome is how one collectOnce call ended.
+type collectOutcome int
+
+const (
+	// collectReturned: Collect returned within its deadline; err is its result.
+	collectReturned collectOutcome = iota
+	// collectTimedOut: the collector's own deadline passed first.
+	collectTimedOut
+	// collectCancelled: the parent context was cancelled (the agent is
+	// stopping). It is neither a timeout nor an error and is never reported.
+	collectCancelled
+)
+
 // collectOnce runs one Collect call in its own goroutine so a collector
 // that ignores context cancellation can't block the scheduler forever, and
 // recovers any panic so it never crosses back into runLoop (ADR-0007: un
@@ -221,7 +239,12 @@ func (r *Runtime) collect(ctx context.Context, reg Registration, ticker *Ticker,
 // collector holds at most one goroutine. If the abandoned call is still
 // running at the new deadline, the cycle is one more timeout: the collector
 // is still ignoring its cancellation.
-func (r *Runtime) collectOnce(ctx context.Context, c Collector, timeout time.Duration, abandoned *<-chan error) (err error, timedOut bool) {
+//
+// Only the collector's own deadline is a timeout. collectCtx is derived from
+// ctx, so it is also done when the agent stops; that case is told apart by
+// ctx.Err() and returned as collectCancelled, and a call abandoned by a
+// shutdown never reports its late result.
+func (r *Runtime) collectOnce(ctx context.Context, c Collector, timeout time.Duration, abandoned *<-chan error) (error, collectOutcome) {
 	collectCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
@@ -230,7 +253,10 @@ func (r *Runtime) collectOnce(ctx context.Context, c Collector, timeout time.Dur
 		case <-*abandoned:
 			*abandoned = nil
 		case <-collectCtx.Done():
-			return collectCtx.Err(), true
+			if ctx.Err() != nil {
+				return ctx.Err(), collectCancelled
+			}
+			return collectCtx.Err(), collectTimedOut
 		}
 	}
 
@@ -248,7 +274,9 @@ func (r *Runtime) collectOnce(ctx context.Context, c Collector, timeout time.Dur
 				result = fmt.Errorf("panic in collector: %v", p)
 			}
 			done <- result
-			if <-abandonedResult {
+			// A late result that lands after the agent began stopping is
+			// part of the shutdown, not something to put in the journal.
+			if <-abandonedResult && ctx.Err() == nil {
 				if reporter, ok := r.Events.(interface{ CollectorLateResult(string, error) }); ok {
 					reporter.CollectorLateResult(c.Name(), result)
 				}
@@ -260,11 +288,20 @@ func (r *Runtime) collectOnce(ctx context.Context, c Collector, timeout time.Dur
 	select {
 	case err := <-done:
 		abandonedResult <- false
-		return err, false
+		if ctx.Err() != nil {
+			// Collect returned, most likely because the agent is stopping
+			// and cancelled it; whatever it returned is not a failure.
+			return err, collectCancelled
+		}
+		return err, collectReturned
 	case <-collectCtx.Done():
-		abandonedResult <- true
 		*abandoned = done
-		return collectCtx.Err(), true
+		if ctx.Err() != nil {
+			abandonedResult <- false
+			return ctx.Err(), collectCancelled
+		}
+		abandonedResult <- true
+		return collectCtx.Err(), collectTimedOut
 	}
 }
 

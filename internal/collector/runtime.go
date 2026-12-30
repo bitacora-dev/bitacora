@@ -22,9 +22,14 @@ type Registration struct {
 	Timeout   time.Duration
 }
 
-// Events receives runtime-level lifecycle notifications. The caller is
-// responsible for turning these into Sink events if desired — the runtime
-// doesn't assume a specific event schema.
+// Events receives runtime-level lifecycle notifications. The runtime itself
+// assumes no event schema; EventReporter is the implementation the agent
+// wires in, turning them into journal lines and agent.collector_* events. A
+// nil Events reports nothing at all, which is how a collector disabled at
+// runtime once went unnoticed for days.
+//
+// CollectorError receives a *TimeoutError when Collect missed its hard
+// timeout, and the collector's own error (or recovered panic) otherwise.
 type Events interface {
 	CollectorDisabled(name, reason string)
 	CollectorError(name string, err error)
@@ -124,8 +129,7 @@ func effectiveTimeout(interval, configured time.Duration) time.Duration {
 func (r *Runtime) runLoop(ctx context.Context, reg Registration, ticker Ticker) {
 	defer ticker.Stop()
 
-	consecutiveErrors := 0
-	consecutiveTimeouts := 0
+	var state loopState
 	r.triggerMu.RLock()
 	trigger := r.triggers[reg.Collector.Name()]
 	r.triggerMu.RUnlock()
@@ -135,11 +139,11 @@ func (r *Runtime) runLoop(ctx context.Context, reg Registration, ticker Ticker) 
 		case <-ctx.Done():
 			return
 		case <-ticker.C():
-			if r.collect(ctx, reg, &ticker, &consecutiveErrors, &consecutiveTimeouts) {
+			if r.collect(ctx, reg, &ticker, &state) {
 				return
 			}
 		case <-trigger.ch:
-			disabled := r.collect(ctx, reg, &ticker, &consecutiveErrors, &consecutiveTimeouts)
+			disabled := r.collect(ctx, reg, &ticker, &state)
 			trigger.mu.Lock()
 			trigger.pending = false
 			trigger.mu.Unlock()
@@ -150,17 +154,33 @@ func (r *Runtime) runLoop(ctx context.Context, reg Registration, ticker Ticker) 
 	}
 }
 
-func (r *Runtime) collect(ctx context.Context, reg Registration, ticker *Ticker, consecutiveErrors, consecutiveTimeouts *int) (disabled bool) {
+// loopState is what one collector's loop carries between cycles.
+type loopState struct {
+	consecutiveErrors   int
+	consecutiveTimeouts int
+	// abandoned is the result channel of a Collect the runtime stopped
+	// waiting for at its deadline and that may still be running. Nil when
+	// no such call is outstanding.
+	abandoned <-chan error
+}
+
+func (r *Runtime) collect(ctx context.Context, reg Registration, ticker *Ticker, state *loopState) (disabled bool) {
 	interval := reg.Interval
 	timeout := effectiveTimeout(interval, reg.Timeout)
-	err, timedOut := r.collectOnce(ctx, reg.Collector, timeout)
+	err, outcome := r.collectOnce(ctx, reg.Collector, timeout, &state.abandoned)
+	consecutiveErrors, consecutiveTimeouts := &state.consecutiveErrors, &state.consecutiveTimeouts
 
 	switch {
-	case timedOut:
+	case outcome == collectCancelled:
+		// The agent is stopping. Nothing to report and nothing to count:
+		// a shutdown is not a collector failure.
+		return true
+
+	case outcome == collectTimedOut:
 		(*consecutiveTimeouts)++
-		r.reportError(reg.Collector.Name(), fmt.Errorf("collect exceeded timeout %s", timeout))
+		r.reportError(reg.Collector.Name(), &TimeoutError{Timeout: timeout})
 		if *consecutiveTimeouts >= maxConsecutiveTimeouts {
-			r.reportDisabled(reg.Collector.Name(), "exceeded timeout 3 times in a row")
+			r.reportDisabled(reg.Collector.Name(), fmt.Sprintf("exceeded its %s timeout %d times in a row", timeout, maxConsecutiveTimeouts))
 			return true
 		}
 
@@ -181,8 +201,9 @@ func (r *Runtime) collect(ctx context.Context, reg Registration, ticker *Ticker,
 		*ticker = r.Clock.NewTicker(interval * time.Duration(multiplier))
 
 	default:
+		hadTimeouts := *consecutiveTimeouts > 0
 		*consecutiveTimeouts = 0
-		if *consecutiveErrors > 0 {
+		if *consecutiveErrors > 0 || hadTimeouts {
 			*consecutiveErrors = 0
 			r.reportRecovered(reg.Collector.Name())
 			(*ticker).Stop()
@@ -192,13 +213,52 @@ func (r *Runtime) collect(ctx context.Context, reg Registration, ticker *Ticker,
 	return false
 }
 
+// collectOutcome is how one collectOnce call ended.
+type collectOutcome int
+
+const (
+	// collectReturned: Collect returned within its deadline; err is its result.
+	collectReturned collectOutcome = iota
+	// collectTimedOut: the collector's own deadline passed first.
+	collectTimedOut
+	// collectCancelled: the parent context was cancelled (the agent is
+	// stopping). It is neither a timeout nor an error and is never reported.
+	collectCancelled
+)
+
 // collectOnce runs one Collect call in its own goroutine so a collector
 // that ignores context cancellation can't block the scheduler forever, and
 // recovers any panic so it never crosses back into runLoop (ADR-0007: un
 // pánico en un collector no tumba el agente).
-func (r *Runtime) collectOnce(ctx context.Context, c Collector, timeout time.Duration) (err error, timedOut bool) {
+//
+// A call that misses its deadline is abandoned, not killed: its goroutine
+// keeps running. *abandoned remembers it, and the next cycle first waits for
+// that call to return, within the new cycle's own deadline, before starting
+// another. Two Collect calls on one collector therefore never run at once
+// (collectors keep state between cycles, ADR-0007 rule 7), and a stuck
+// collector holds at most one goroutine. If the abandoned call is still
+// running at the new deadline, the cycle is one more timeout: the collector
+// is still ignoring its cancellation.
+//
+// Only the collector's own deadline is a timeout. collectCtx is derived from
+// ctx, so it is also done when the agent stops; that case is told apart by
+// ctx.Err() and returned as collectCancelled, and a call abandoned by a
+// shutdown never reports its late result.
+func (r *Runtime) collectOnce(ctx context.Context, c Collector, timeout time.Duration, abandoned *<-chan error) (error, collectOutcome) {
 	collectCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+
+	if *abandoned != nil {
+		select {
+		case <-*abandoned:
+			*abandoned = nil
+		case <-collectCtx.Done():
+			if ctx.Err() != nil {
+				return ctx.Err(), collectCancelled
+			}
+			return collectCtx.Err(), collectTimedOut
+		}
+	}
 
 	// The cycle's instant is taken here, once, before the collector runs, so
 	// everything it emits shares it — see CycleSink. It comes from the
@@ -206,20 +266,42 @@ func (r *Runtime) collectOnce(ctx context.Context, c Collector, timeout time.Dur
 	sink := r.cycleSink()
 
 	done := make(chan error, 1)
+	abandonedResult := make(chan bool, 1)
 	go func() {
+		var result error
 		defer func() {
 			if p := recover(); p != nil {
-				done <- fmt.Errorf("panic in collector: %v", p)
+				result = fmt.Errorf("panic in collector: %v", p)
+			}
+			done <- result
+			// A late result that lands after the agent began stopping is
+			// part of the shutdown, not something to put in the journal.
+			if <-abandonedResult && ctx.Err() == nil {
+				if reporter, ok := r.Events.(interface{ CollectorLateResult(string, error) }); ok {
+					reporter.CollectorLateResult(c.Name(), result)
+				}
 			}
 		}()
-		done <- c.Collect(collectCtx, sink)
+		result = c.Collect(collectCtx, sink)
 	}()
 
 	select {
 	case err := <-done:
-		return err, false
+		abandonedResult <- false
+		if ctx.Err() != nil {
+			// Collect returned, most likely because the agent is stopping
+			// and cancelled it; whatever it returned is not a failure.
+			return err, collectCancelled
+		}
+		return err, collectReturned
 	case <-collectCtx.Done():
-		return collectCtx.Err(), true
+		*abandoned = done
+		if ctx.Err() != nil {
+			abandonedResult <- false
+			return ctx.Err(), collectCancelled
+		}
+		abandonedResult <- true
+		return collectCtx.Err(), collectTimedOut
 	}
 }
 

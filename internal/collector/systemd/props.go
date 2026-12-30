@@ -247,10 +247,10 @@ func asTuples(v any) [][]any {
 	return nil
 }
 
-// usecTime converts a systemd realtime µs timestamp. Zero means "never" and
-// stays the zero time.
+// usecTime converts a systemd realtime µs timestamp. Zero and systemd's
+// USEC_INFINITY sentinel mean no known timestamp.
 func usecTime(us uint64) time.Time {
-	if us == 0 {
+	if us == 0 || us == ^uint64(0) {
 		return time.Time{}
 	}
 	return time.UnixMicro(int64(us)).UTC()

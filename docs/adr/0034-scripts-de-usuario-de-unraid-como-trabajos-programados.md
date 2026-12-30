@@ -1,8 +1,9 @@
 # ADR-0034: Scripts de usuario de Unraid como trabajos programados, en solo lectura
 
-- **Estado:** Propuesto
+- **Estado:** Aceptado
 - **Fecha:** 2026-12-29
-- **Enmienda parcialmente, si se acepta:** ADR-0030 (admite un evaluador de
+- **Aceptado por el propietario:** 2026-12-30
+- **Enmienda parcialmente:** ADR-0030 (admite un evaluador de
   expresiones cron en el agente, solo para programaciones descubiertas),
   ADR-0031 (nuevo valor de `source` y un estado nuevo), ADR-0010 (estado
   `unknown` y código de salida opcional en `Job`) y ADR-0004 (capacidad
@@ -618,3 +619,29 @@ crontabs de usuario necesitan un helper, ADR-0030, y cron no deja rastro de las 
    y que cuente como problema en el resumen de historial
    (internal/hubapi/fleet.go:258; web/src/overview.ts:186), o prefieres que un
    aborto manual no cuente como problema?
+
+## Decisiones del propietario al aceptar (2026-12-30)
+
+El propietario aceptó este ADR con las enmiendas propuestas a ADR-0030,
+ADR-0031, ADR-0010 y ADR-0004. Respuestas a las preguntas abiertas:
+
+1. **Resultado:** se muestra «terminó, resultado desconocido», pero el
+   propietario lo acepta solo como estado provisional: quiere saber si cada
+   script funcionó. La vía es que los scripts informen su resultado a través
+   de `bitacora-run`; queda como trabajo de seguimiento, fuera de este ADR.
+2. **Márgenes de atraso (2 h, 6 h, 1 día):** aceptados, fijos por ahora.
+3. **Scripts de arranque o parada del array:** sin aviso en la primera
+   versión.
+4. **Ocultar scripts concretos:** no entra en la primera versión.
+5. **Aviso de atraso por notificación:** sí, como trabajo aparte, cuando
+   exista la pieza común.
+6. **«Ejecutar ahora»:** el propietario quiere poder guardar scripts y
+   ejecutarlos desde Bitácora en cualquier servidor, no solo en Unraid. Este
+   ADR no lo decide ni lo autoriza: ADR-0012 sigue vigente y cualquier acción
+   necesita su propio ADR con las condiciones que ADR-0012 exige.
+7. **Ejecuciones lanzadas a mano:** no aparecen; limitación aceptada.
+8. **Aborto manual:** no cuenta como problema ni marca el servidor como
+   «necesita atención». Esta respuesta sustituye la elección de la sección
+   de estados: la ejecución abortada desde el plugin se sigue registrando
+   como `killed`, pero los contadores de atención de la flota y del resumen
+   de historial no la cuentan cuando su origen es este descubrimiento.

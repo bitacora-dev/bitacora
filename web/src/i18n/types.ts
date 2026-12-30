@@ -63,6 +63,18 @@ export interface Dictionary {
   fleetNotUpdatingSince: string;
   serverRevoked: string;
   fleetAttention: string;
+  fleetPending: string;
+  fleetNoIssues: string;
+  fleetUnreported: string;
+  fleetNoIssueData: string;
+  fleetReportedClear: string;
+  fleetCurrentUnavailable: string;
+  fleetLastKnown: string;
+  fleetCauseUpdates: (count: number) => string;
+  fleetCauseJobs: (count: number) => string;
+  fleetCauseServices: (count: number) => string;
+  fleetCauseDisks: (count: number) => string;
+  fleetCauseEvents: (count: number) => string;
   fleetBack: string;
   fleetSample: string;
   fleetCPU: string;
@@ -168,6 +180,7 @@ export interface Dictionary {
   cpuTotalLoadUsage: (mean: string, peak: string) => string;
   cpuHistoryLabel: string;
   cpuRefreshedAge: (age: string) => string;
+  cpuLastSampleAge: (age: string) => string;
   cpuAveragingLabel: string;
   cpuAveragingWindow: (seconds: number) => string;
   cpuIsolated: string;
@@ -428,6 +441,12 @@ export interface Dictionary {
   eventsPage: (start: number, end: number, total: number) => string;
   eventsHistoryEmptyHeading: string;
   eventsHistoryEmptyBody: string;
+  // Inline validation of the history range, next to its fields.
+  eventsRangeInvalid: string;
+  eventsRangeReversed: string;
+  // A history request that failed: never shown as an empty range.
+  eventsHistoryFailedHeading: string;
+  eventsHistoryFailedBody: (status: number | null) => string;
   logsHistoryHeading: string;
   logsHistoryIntro: string;
   logsRetentionNotice: string;
@@ -463,6 +482,7 @@ export interface Dictionary {
   scheduleTableLabel: string;
   scheduleColumn: Record<"job" | "cadence" | "next" | "last", string>;
   scheduleCadence: (span: string) => string;
+  scheduleDailyAt: (times: string) => string;
   scheduleExpectedIn: (relative: string) => string;
   scheduleExpectedAria: (instant: string) => string;
   scheduleOverdueFor: (span: string) => string;
@@ -495,6 +515,13 @@ export interface Dictionary {
   bandArraysDegraded: (count: number) => string;
   bandDiskIoLabel: string;
   bandDiskIoUnreported: string;
+  // A reading the agent stopped at runtime (collector disabled after
+  // repeated timeouts, ADR-0007): value, "since" line, restart hint and the
+  // exact instant for the tooltip.
+  collectorStopped: string;
+  collectorStoppedSince: (age: string) => string;
+  collectorStoppedHint: string;
+  collectorStoppedAt: (instant: string) => string;
   bandDiskRead: (rate: string) => string;
   bandDiskWritten: (rate: string) => string;
   bandDiskReadUnreported: string;

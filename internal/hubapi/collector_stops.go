@@ -15,6 +15,10 @@ import (
 // (ADR-0007 rule 2, stage=runtime).
 const collectorDisabledEventType = "agent.collector_disabled"
 
+// collectorRecoveredEventType is the agent's event for a collector that is
+// working again, including one a cool-down retry brought back (ADR-0036).
+const collectorRecoveredEventType = "agent.collector_recovered"
+
 // collectorStopsLookback bounds how far back the summary looks for a
 // runtime stop. It is the event-history page limit, so one bounded query
 // answers it on both backends.
@@ -27,14 +31,17 @@ const collectorStopsPageLimit = storage.MaxEventPageLimit
 
 // CollectorStop is a collector the host's agent stopped while running
 // (ADR-0007: disabled after its third consecutive timeout) and that has not
-// come back since. Only an agent restart resumes it. The panel uses it to
-// say "reading stopped by the agent" instead of "no samples yet". Stops are
-// looked up within collectorStopsLookback (31 days): an older stop is no
-// longer reported.
+// come back since. Since ADR-0036 the agent retries it after a cool-down;
+// RetryAt is the next retry the agent announced, absent from agents that do
+// not retry (only a restart resumes those). An agent restart always resumes
+// it. The panel uses it to say "reading stopped by the agent" instead of "no
+// samples yet". Stops are looked up within collectorStopsLookback (31
+// days): an older stop is no longer reported.
 type CollectorStop struct {
-	Collector string    `json:"collector"`
-	Since     time.Time `json:"since"`
-	Reason    string    `json:"reason,omitempty"`
+	Collector string     `json:"collector"`
+	Since     time.Time  `json:"since"`
+	Reason    string     `json:"reason,omitempty"`
+	RetryAt   *time.Time `json:"retry_at,omitempty"`
 }
 
 // collectorStops derives the host's current runtime stops from its
@@ -44,6 +51,8 @@ type CollectorStop struct {
 //     its stage is "runtime" (a start-up disable has its own wording);
 //   - a start-up disable event of any collector newer than the stop means
 //     the agent restarted after it, since every start re-emits them;
+//   - an agent.collector_recovered event of that collector newer than the
+//     stop means a retry brought it back (ADR-0036);
 //   - a sample in lastSample newer than the stop means the collector is
 //     reporting again.
 //
@@ -78,7 +87,7 @@ func collectorStops(ctx context.Context, events EventLister, hostID string, now 
 		}
 	}
 
-	stops := []CollectorStop{}
+	candidates := []schema.Event{}
 	for name, e := range newest {
 		if e.Attrs["stage"] != "runtime" || latestStart.After(e.TS) {
 			continue
@@ -86,10 +95,57 @@ func collectorStops(ctx context.Context, events EventLister, hostID string, now 
 		if seen, ok := lastSample[name]; ok && seen.After(e.TS) {
 			continue
 		}
-		stops = append(stops, CollectorStop{Collector: name, Since: e.TS, Reason: e.Attrs["reason"]})
+		candidates = append(candidates, e)
+	}
+
+	recovered, err := newestRecoveries(ctx, events, hostID, now, candidates)
+	if err != nil {
+		return nil, err
+	}
+	stops := []CollectorStop{}
+	for _, e := range candidates {
+		name := e.Attrs["collector"]
+		if back, ok := recovered[name]; ok && back.After(e.TS) {
+			continue
+		}
+		stop := CollectorStop{Collector: name, Since: e.TS, Reason: e.Attrs["reason"]}
+		if retryAt, err := time.Parse(time.RFC3339, e.Attrs["next_retry"]); err == nil {
+			stop.RetryAt = &retryAt
+		}
+		stops = append(stops, stop)
 	}
 	sort.Slice(stops, func(i, j int) bool { return stops[i].Collector < stops[j].Collector })
 	return stops, nil
+}
+
+// newestRecoveries returns, per collector, the newest recovery event since
+// the oldest candidate stop. It queries nothing when there is no candidate,
+// and reads only events newer than the stops it can clear.
+func newestRecoveries(ctx context.Context, events EventLister, hostID string, now time.Time, candidates []schema.Event) (map[string]time.Time, error) {
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	oldest := candidates[0].TS
+	for _, e := range candidates[1:] {
+		if e.TS.Before(oldest) {
+			oldest = e.TS
+		}
+	}
+	page, _, err := events.ListEventPage(ctx, oldest, now, hostID, "", collectorRecoveredEventType, collectorStopsPageLimit, 0)
+	if err != nil {
+		return nil, err
+	}
+	newest := map[string]time.Time{}
+	for _, e := range page {
+		name := e.Attrs["collector"]
+		if name == "" {
+			continue
+		}
+		if e.TS.After(newest[name]) {
+			newest[name] = e.TS
+		}
+	}
+	return newest, nil
 }
 
 // newestSample returns the latest timestamp across the given sample sets,

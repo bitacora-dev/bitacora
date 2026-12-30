@@ -196,17 +196,20 @@ export interface Summary {
   services?: ServiceSummary[];
   runners?: RunnerSummary[];
   // Collectors the agent stopped while running (ADR-0007: disabled after
-  // the third consecutive timeout) that have not reported since. Absent from
-  // an older hub, which reads as "no known stop".
+  // the third consecutive timeout) that have not reported or recovered
+  // since. Absent from an older hub, which reads as "no known stop".
   collector_stops?: CollectorStop[];
 }
 
 // CollectorStop names a collector whose reading the agent stopped, and
-// since when. Only an agent restart resumes it.
+// since when. The agent retries it after a cool-down (ADR-0036); retry_at is
+// the next retry it announced, absent from agents that do not retry. An
+// agent restart always resumes it.
 export interface CollectorStop {
   collector: string;
   since: string;
   reason?: string;
+  retry_at?: string;
 }
 
 export type ScheduledJobState = "on_time" | "overdue" | "never_run" | "undeclared" | "running" | "timer_inactive";

@@ -201,6 +201,20 @@ describe("ConstantsBand", () => {
       expect(html).not.toContain("E/S de disco no reportada");
     });
 
+    it("says when the agent retries the reading, in both languages (ADR-0036)", () => {
+      const inTwentyMinutes = new Date(Date.now() + 20 * 60 * 1000).toISOString();
+      const retrying = summary({
+        collector_stops: [{ collector: "cpu", since: threeDaysAgo(), reason: "retry failed", retry_at: inTwentyMinutes }],
+      });
+      const en = render(<ConstantsBand summary={retrying} disks={null} temperature={null} powerWatts={null} />, "en");
+      expect(en).toContain("Reading stopped by the agent");
+      expect(en).toContain("the agent retries it in 20 minutes");
+      expect(en).toContain("restarting the agent resumes it now");
+      const es = render(<ConstantsBand summary={retrying} disks={null} temperature={null} powerWatts={null} />, "es");
+      expect(es).toContain("el agente la reintenta dentro de 20 minutos");
+      expect(es).toContain("reiniciar el agente la reanuda ya");
+    });
+
     it("never shows a value read before the stop as the live one", () => {
       const before = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000 - 10_000).toISOString();
       const html = render(<ConstantsBand

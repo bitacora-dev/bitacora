@@ -32,6 +32,14 @@ func collectorDisabledEvent(id, collectorName, stage string, ts time.Time) schem
 	}
 }
 
+func collectorRecoveredEvent(id, collectorName string, ts time.Time) schema.Event {
+	return schema.Event{
+		ID: id, TS: ts, HostID: stopsHost, Source: "agent", Type: "agent.collector_recovered",
+		Severity: schema.SeverityInfo, Title: fmt.Sprintf("collector %q recovered", collectorName),
+		Attrs: schema.Labels{"collector": collectorName, "retried": "true"}, Schema: schema.CurrentSchemaVersion,
+	}
+}
+
 func cpuSample(ts time.Time) metricstore.Sample {
 	return metricstore.Sample{Labels: map[string]string{"host_id": stopsHost, "cpu": "total"}, Timestamp: ts, Value: 0.4}
 }
@@ -139,6 +147,39 @@ func TestSummaryCollectorStops(t *testing.T) {
 			want: []string{"hwmon"},
 		},
 		{
+			name: "a recovery after the stop (a successful retry) clears it",
+			events: []schema.Event{
+				collectorDisabledEvent("e-hwmon", "hwmon", "runtime", twoDaysAgo),
+				collectorRecoveredEvent("e-back", "hwmon", twoDaysAgo.Add(5*time.Minute)),
+			},
+			want: nil,
+		},
+		{
+			name: "a recovery older than the stop does not clear it",
+			events: []schema.Event{
+				collectorRecoveredEvent("e-back", "hwmon", twoDaysAgo.Add(-time.Hour)),
+				collectorDisabledEvent("e-hwmon", "hwmon", "runtime", twoDaysAgo),
+			},
+			want: []string{"hwmon"},
+		},
+		{
+			name: "another collector's recovery does not clear the stop",
+			events: []schema.Event{
+				collectorDisabledEvent("e-hwmon", "hwmon", "runtime", twoDaysAgo),
+				collectorRecoveredEvent("e-back", "journald", twoDaysAgo.Add(time.Hour)),
+			},
+			want: []string{"hwmon"},
+		},
+		{
+			name: "a stop after a recovery stands",
+			events: []schema.Event{
+				collectorDisabledEvent("e-hwmon-1", "hwmon", "runtime", twoDaysAgo),
+				collectorRecoveredEvent("e-back", "hwmon", twoDaysAgo.Add(5*time.Minute)),
+				collectorDisabledEvent("e-hwmon-2", "hwmon", "runtime", twoDaysAgo.Add(6*time.Minute)),
+			},
+			want: []string{"hwmon"},
+		},
+		{
 			name: "a stop older than the lookback is not reported",
 			events: []schema.Event{
 				collectorDisabledEvent("e-cpu", "cpu", "runtime", now.Add(-40*24*time.Hour)),
@@ -179,6 +220,45 @@ func TestSummaryCollectorStops_CarriesSinceAndReason(t *testing.T) {
 	}
 	if stops[0].Reason != "exceeded its 5s timeout 3 times in a row" {
 		t.Errorf("reason = %q", stops[0].Reason)
+	}
+}
+
+func TestSummaryCollectorStops_CarriesTheNextRetry(t *testing.T) {
+	now := time.Now().UTC()
+	at := now.Add(-3 * time.Minute).Truncate(time.Second)
+	retryAt := at.Add(5 * time.Minute)
+	withRetry := collectorDisabledEvent("e-cpu", "cpu", "runtime", at)
+	withRetry.Attrs["next_retry"] = retryAt.Format(time.RFC3339)
+	malformed := collectorDisabledEvent("e-disk", "diskio", "runtime", at)
+	malformed.Attrs["next_retry"] = "soon"
+	legacy := collectorDisabledEvent("e-hwmon", "hwmon", "runtime", at)
+	srv := &Server{Metrics: &fakeMetrics{}, Events: &fakeEvents{events: []schema.Event{withRetry, malformed, legacy}}}
+
+	got := stopsByCollector(summaryStops(t, srv))
+	if cpu := got["cpu"]; cpu.RetryAt == nil || !cpu.RetryAt.Equal(retryAt) {
+		t.Errorf("cpu retry_at = %v, want %s", cpu.RetryAt, retryAt)
+	}
+	if disk := got["diskio"]; disk.RetryAt != nil {
+		t.Errorf("diskio retry_at = %v, want none for a malformed value", disk.RetryAt)
+	}
+	if hwmon := got["hwmon"]; hwmon.RetryAt != nil {
+		t.Errorf("hwmon retry_at = %v, want none for an agent that does not retry", hwmon.RetryAt)
+	}
+
+	// The JSON field is omitted, not null, when there is no retry.
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/summary?host_id="+stopsHost, nil))
+	var body struct {
+		Stops []map[string]any `json:"collector_stops"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	for _, stop := range body.Stops {
+		_, has := stop["retry_at"]
+		if want := stop["collector"] == "cpu"; has != want {
+			t.Errorf("%v: retry_at present = %v, want %v", stop["collector"], has, want)
+		}
 	}
 }
 
@@ -259,6 +339,17 @@ func TestSummaryCollectorStopsWithRelationalBackends(t *testing.T) {
 				t.Errorf("diskio missing: %+v", got)
 			}
 			start := schema.Event{ID: "01JQSTARTAGENT000000000001", TS: stoppedAt.Add(2 * time.Hour), HostID: stopsHost, Source: "agent", Type: "agent.started", Severity: schema.SeverityInfo, Title: "started", Schema: schema.CurrentSchemaVersion}
+			// A successful retry of diskio clears its stop on its own.
+			if err := store.InsertEvent(ctx, collectorRecoveredEvent("01JQBACKDSK0000000000000001", "diskio", stoppedAt.Add(5*time.Minute))); err != nil {
+				t.Fatal(err)
+			}
+			got = stopsByCollector(summaryStops(t, &Server{Metrics: metrics, Events: store}))
+			if _, ok := got["diskio"]; ok || len(got) != 1 {
+				t.Fatalf("stops after diskio recovered = %+v, want only cpu", got)
+			}
+			if got := summaryStops(t, &Server{Metrics: metrics, Events: store}); len(got) != 1 {
+				t.Fatalf("stops = %+v", got)
+			}
 			if err := store.InsertEvent(ctx, start); err != nil {
 				t.Fatal(err)
 			}
@@ -284,15 +375,17 @@ func TestCollectorStopsCacheRefreshesAndUsesCurrentSamples(t *testing.T) {
 	events := &countingEventLister{fakeEvents: &fakeEvents{events: []schema.Event{collectorDisabledEvent("stop", "cpu", "runtime", now.Add(-time.Minute))}}}
 	srv := &Server{Events: events}
 	stops, err := srv.cachedCollectorStops(context.Background(), stopsHost, now, nil)
-	if err != nil || len(stops) != 1 || events.calls != 2 {
+	// Three queries: disables, the latest start, and recoveries since the
+	// oldest candidate stop.
+	if err != nil || len(stops) != 1 || events.calls != 3 {
 		t.Fatalf("initial: stops=%v calls=%d err=%v", stops, events.calls, err)
 	}
 	stops, err = srv.cachedCollectorStops(context.Background(), stopsHost, now.Add(time.Second), map[string]time.Time{"cpu": now})
-	if err != nil || len(stops) != 0 || events.calls != 2 {
+	if err != nil || len(stops) != 0 || events.calls != 3 {
 		t.Fatalf("cached: stops=%v calls=%d err=%v", stops, events.calls, err)
 	}
 	_, err = srv.cachedCollectorStops(context.Background(), stopsHost, now.Add(11*time.Second), nil)
-	if err != nil || events.calls != 4 {
+	if err != nil || events.calls != 6 {
 		t.Fatalf("refresh: calls=%d err=%v", events.calls, err)
 	}
 }

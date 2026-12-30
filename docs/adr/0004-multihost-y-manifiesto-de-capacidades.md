@@ -2,6 +2,7 @@
 
 - **Estado:** Aceptado
 - **Fecha:** 2026-08-28
+- **Enmendado parcialmente por:** ADR-0034 (capacidad nueva para los scripts de usuario de Unraid).
 
 ## Contexto
 

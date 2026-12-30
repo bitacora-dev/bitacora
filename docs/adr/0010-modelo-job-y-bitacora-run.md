@@ -2,6 +2,7 @@
 
 - **Estado:** Aceptado
 - **Fecha:** 2026-08-28
+- **Enmendado parcialmente por:** ADR-0034 (estado `unknown` y código de salida opcional en `Job`).
 - **Enmendado parcialmente por:** ADR-0030 (`next_expected` deja de ser la
   fuente de la programación de un trabajo).
 

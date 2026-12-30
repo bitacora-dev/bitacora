@@ -56,14 +56,14 @@ func TestSetupTokenIsSingleUseAndStoredOnlyAsAHash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kind, recovery, generation, err := store.CompleteSetup(token, "operator", record, secret)
+	kind, recovery, generation, err := store.CompleteSetup(token, "operator", record, secret, 0)
 	if err != nil {
 		t.Fatalf("CompleteSetup: %v", err)
 	}
 	if kind != SetupInstall || len(recovery) != localAuthRecoveryCount || generation != 1 {
 		t.Fatalf("CompleteSetup = %q, %d codes, generation %d", kind, len(recovery), generation)
 	}
-	if _, _, _, err := store.CompleteSetup(token, "operator", record, secret); !errors.Is(err, ErrSetupTokenInvalid) {
+	if _, _, _, err := store.CompleteSetup(token, "operator", record, secret, 0); !errors.Is(err, ErrSetupTokenInvalid) {
 		t.Fatalf("second CompleteSetup err = %v; want ErrSetupTokenInvalid", err)
 	}
 	if store.SetupTokenPending() {
@@ -174,7 +174,7 @@ func TestRecoveryTokenReplacesTheWholeCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kind, _, generation, err := store.CompleteSetup(token, "new-login", record, secret)
+	kind, _, generation, err := store.CompleteSetup(token, "new-login", record, secret, 0)
 	if err != nil {
 		t.Fatalf("CompleteSetup: %v", err)
 	}
@@ -404,13 +404,13 @@ func TestReadOnlyStateDirectoryDoesNotBurnTheToken(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 	secret, _, _ := newTOTPSecret()
 	record, _ := hashSecret([]byte(setupTestPassword))
-	if _, _, _, err := store.CompleteSetup(token, "operator", record, secret); !errors.Is(err, ErrSetupStateNotWritable) {
+	if _, _, _, err := store.CompleteSetup(token, "operator", record, secret, 0); !errors.Is(err, ErrSetupStateNotWritable) {
 		t.Fatalf("CompleteSetup on a read-only dir err = %v; want ErrSetupStateNotWritable", err)
 	}
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := store.CompleteSetup(token, "operator", record, secret); err != nil {
+	if _, _, _, err := store.CompleteSetup(token, "operator", record, secret, 0); err != nil {
 		t.Fatalf("the token did not survive the read-only failure: %v", err)
 	}
 }
@@ -598,7 +598,7 @@ func TestSessionIsRevokedImmediatelyByAnotherProcess(t *testing.T) {
 	}
 	newSecret, _, _ := newTOTPSecret()
 	record, _ := hashSecret([]byte("a replacement password"))
-	if _, _, _, err := cli.CompleteSetup(token, "after", record, newSecret); err != nil {
+	if _, _, _, err := cli.CompleteSetup(token, "after", record, newSecret, 0); err != nil {
 		t.Fatal(err)
 	}
 	if auth.HasSession(probe) {

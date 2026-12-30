@@ -108,6 +108,11 @@ type localAuthState struct {
 	LockedUntil       time.Time       `json:"locked_until,omitempty"`
 	SessionGeneration uint64          `json:"session_generation"`
 	Disabled          bool            `json:"disabled,omitempty"`
+	// LastTOTPStep is the RFC 6238 time step of the last accepted TOTP code
+	// (ADR-0035 §13). A code is accepted only for a later step, so a code
+	// cannot be used twice nor after a newer one. Zero means none yet: a
+	// file written by an older binary simply has no memory to enforce.
+	LastTOTPStep uint64 `json:"last_totp_step,omitempty"`
 }
 
 type passwordHash struct {
@@ -305,6 +310,8 @@ func (s *LocalStore) RotateTOTP() (string, []string, error) {
 		return "", nil, err
 	}
 	state.TOTP, state.Recovery = secret.encryptedSecret, recovery.hashes
+	// The remembered step belonged to the replaced secret.
+	state.LastTOTPStep = 0
 	state.Failures, state.LockedUntil = 0, time.Time{}
 	state.SessionGeneration++
 	if err := s.writeState(state); err != nil {
@@ -419,6 +426,7 @@ func (s *LocalStore) AuthenticateUserFromIP(username, password, factor, clientIP
 	}
 	validFactor := false
 	usedRecovery := -1
+	var totpStep uint64
 	if validPassword {
 		key, err := s.readKey()
 		if err != nil {
@@ -429,7 +437,7 @@ func (s *LocalStore) AuthenticateUserFromIP(username, password, factor, clientIP
 		if err != nil {
 			return 0, err
 		}
-		validFactor = validTOTP(secret, factor, now)
+		totpStep, validFactor = acceptTOTP(secret, factor, now, state.LastTOTPStep)
 		zero(secret)
 		if !validFactor {
 			for i, record := range state.Recovery {
@@ -479,6 +487,11 @@ func (s *LocalStore) AuthenticateUserFromIP(username, password, factor, clientIP
 	}
 	if usedRecovery >= 0 {
 		state.Recovery = append(state.Recovery[:usedRecovery], state.Recovery[usedRecovery+1:]...)
+	} else {
+		// Persisted in the same write, under the same mutex, as the reset
+		// of the failure counters: two concurrent submissions of one code
+		// are serialised here and only the first can see an older step.
+		state.LastTOTPStep = totpStep
 	}
 	state.Failures, state.FailureIP, state.LockedUntil = 0, "", time.Time{}
 	state.GlobalFailures, state.GlobalDelayUntil = 0, time.Time{}
@@ -660,10 +673,16 @@ func decryptSecret(key []byte, encrypted encryptedSecret) ([]byte, error) {
 	return plain, nil
 }
 
-func validTOTP(secret []byte, value string, now time.Time) bool {
+// acceptTOTP checks a code against the ±1 step window and returns the step it
+// belongs to. Only steps strictly later than after are accepted (ADR-0035
+// §13): a code already used, or one older than a code already used, fails
+// exactly like a wrong code. All three candidates are always computed so the
+// work does not depend on which one matches.
+func acceptTOTP(secret []byte, value string, now time.Time, after uint64) (uint64, bool) {
 	if !codePattern.MatchString(value) {
-		return false
+		return 0, false
 	}
+	var accepted uint64
 	for _, offset := range []int64{-1, 0, 1} {
 		counter := uint64(now.Unix()/int64(totpPeriod.Seconds()) + offset)
 		var message [8]byte
@@ -675,11 +694,11 @@ func validTOTP(secret []byte, value string, now time.Time) bool {
 		code := (uint32(sum[offset]&0x7f)<<24 | uint32(sum[offset+1])<<16 | uint32(sum[offset+2])<<8 | uint32(sum[offset+3])) % 1_000_000
 		candidate := fmt.Sprintf("%06d", code)
 		zero(sum)
-		if subtle.ConstantTimeCompare([]byte(candidate), []byte(value)) == 1 {
-			return true
+		if subtle.ConstantTimeCompare([]byte(candidate), []byte(value)) == 1 && counter > after && counter > accepted {
+			accepted = counter
 		}
 	}
-	return false
+	return accepted, accepted != 0
 }
 
 func (s *LocalStore) readState() (localAuthState, error) {

@@ -203,7 +203,12 @@ func (s *LocalStore) CheckSetupToken(token string) (SetupKind, error) {
 //
 // Replacing an existing credential increments its session generation, which
 // revokes every live local session.
-func (s *LocalStore) CompleteSetup(token, username string, password passwordHash, totpSecret []byte) (kind SetupKind, recoveryCodes []string, generation uint64, err error) {
+//
+// totpStep is the time step of the code that confirmed the enrolment. It
+// becomes the new credential's remembered step (ADR-0035 §13), so that same
+// code cannot be replayed to sign in; whatever the replaced credential
+// remembered belonged to its old secret and is discarded.
+func (s *LocalStore) CompleteSetup(token, username string, password passwordHash, totpSecret []byte, totpStep uint64) (kind SetupKind, recoveryCodes []string, generation uint64, err error) {
 	if s == nil {
 		return "", nil, 0, ErrLocalAuthNotConfigured
 	}
@@ -260,6 +265,7 @@ func (s *LocalStore) CompleteSetup(token, username string, password passwordHash
 		TOTP:              encrypted,
 		Recovery:          recovery.hashes,
 		SessionGeneration: generation,
+		LastTOTPStep:      totpStep,
 	}
 	if err := s.writeState(state); err != nil {
 		return "", nil, 0, fmt.Errorf("writing local authentication state: %w", err)

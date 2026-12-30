@@ -166,7 +166,8 @@ func (a *Authenticator) handleSetupComplete(w http.ResponseWriter, r *http.Reque
 		writeJSONError(w, http.StatusUnauthorized, "invalid_setup_token")
 		return
 	}
-	if !validTOTP(enrollment.secret, body.TOTP, a.now()) {
+	totpStep, validCode := acceptTOTP(enrollment.secret, body.TOTP, a.now(), 0)
+	if !validCode {
 		enrollment.attempts++
 		exhausted := enrollment.attempts >= setupMaxCodeAttempts
 		if exhausted {
@@ -188,7 +189,7 @@ func (a *Authenticator) handleSetupComplete(w http.ResponseWriter, r *http.Reque
 	a.mu.Unlock()
 	defer zero(enrollment.secret)
 
-	kind, recovery, generation, err := a.local.CompleteSetup(body.Token, enrollment.username, enrollment.password, enrollment.secret)
+	kind, recovery, generation, err := a.local.CompleteSetup(body.Token, enrollment.username, enrollment.password, enrollment.secret, totpStep)
 	if err != nil {
 		if errors.Is(err, ErrSetupTokenInvalid) {
 			slog.Warn("authentication event", "event", "local_setup_token_rejected", "ip", ip)

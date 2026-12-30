@@ -94,3 +94,9 @@ describe("formatSpan and formatRelativeInstant", () => {
     expect(formatRelativeInstant("0001-01-01T00:00:00Z", "en-US", now)).toBeNull();
   });
 });
+
+it("rejects epoch and dates before 2000", () => {
+  expect(instantMillis("1970-01-01T00:00:00Z")).toBeNull();
+  expect(instantMillis("1999-12-31T23:59:59Z")).toBeNull();
+  expect(instantMillis("2000-01-01T00:00:00Z")).not.toBeNull();
+});

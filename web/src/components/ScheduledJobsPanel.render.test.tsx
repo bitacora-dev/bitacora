@@ -135,3 +135,18 @@ describe("ScheduledJobsPanel", () => {
     expect(render([evaluation({})])).toContain("schedule-col-cadence");
   });
 });
+
+it("renders seven daily times in order and leaves complex cadence raw", () => {
+  const times = ["20", "18", "16", "14", "12", "10", "08"].map(h => `OnCalendar=*-*-* ${h}:45:00`).join("; ");
+  const html = render([evaluation({job: "lunar-data-archive-job-with-several-parts", schedule: times}), evaluation({job: "solar-collector", schedule: "OnCalendar=Mon *-*-* 08:00:00"})]);
+  expect(html).toContain("cada día a las 08:45, 10:45, 12:45, 14:45, 16:45, 18:45, 20:45");
+  expect(html).toContain('<code class="schedule-cadence-raw">OnCalendar=Mon *-*-* 08:00:00</code>');
+  expect(html).toContain("lunar-data-archive-job-with-several-parts");
+});
+
+it.each(["1970-01-01T00:00:00Z", "2026-11-30T12:00:00Z"])("does not show past expected time for a running job: %s", next => {
+  const html = render([evaluation({state:"running", running_since:"2026-12-01T11:00:00Z", next_expected_at:next})]);
+  expect(html).toContain("en ejecución");
+  expect(html).not.toContain("esperada hace");
+  expect(html).not.toContain("1970");
+});

@@ -475,6 +475,7 @@ export interface Dictionary {
   scheduleTableLabel: string;
   scheduleColumn: Record<"job" | "cadence" | "next" | "last", string>;
   scheduleCadence: (span: string) => string;
+  scheduleDailyAt: (times: string) => string;
   scheduleExpectedIn: (relative: string) => string;
   scheduleExpectedAria: (instant: string) => string;
   scheduleOverdueFor: (span: string) => string;

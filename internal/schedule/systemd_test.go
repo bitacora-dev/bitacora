@@ -269,3 +269,17 @@ func TestDeclaredJobStatusOverridesSystemdResult(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+func TestSystemdRejectsInvalidNextElapse(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	for _, value := range []string{"", "0", "1970-01-01T00:00:00Z", "1999-12-31T23:59:59Z"} {
+		t.Run(value, func(t *testing.T) {
+			timers := []schema.InventoryItem{{ID: "lunar.timer", Attrs: schema.Labels{"unit": "lunar.service", "active_state": "active", "unit_file_state": "enabled", "next_elapse": value}}}
+			services := []schema.InventoryItem{{ID: "lunar.service", Attrs: schema.Labels{"active_state": "active"}}}
+			got := EvaluateSystemd(nil, nil, timers, services, now)
+			if len(got) != 1 || got[0].NextExpectedAt != nil {
+				t.Fatalf("invalid next elapse %q: %+v", value, got)
+			}
+		})
+	}
+}

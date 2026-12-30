@@ -62,3 +62,9 @@ describe("CPUCorePanel", () => {
     expect(html).toContain("El agente todavía no ha reportado carga por núcleo.");
   });
 });
+
+it("shows no refresh age when no CPU sample is available", () => {
+  const html = render([], topology({}));
+  expect(html).toContain("Sin muestras");
+  expect(html).not.toContain("cpu-core-refresh");
+});

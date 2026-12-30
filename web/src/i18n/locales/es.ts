@@ -551,6 +551,7 @@ export const es: Dictionary = {
     `${scheduled} ${scheduled === 1 ? "programada" : "programadas"} · ${overdue} ${overdue === 1 ? "atrasada" : "atrasadas"}${neverRun > 0 ? ` · ${neverRun} ${neverRun === 1 ? "nunca ejecutada" : "nunca ejecutadas"}` : ""}${failed > 0 ? ` · ${failed} ${failed === 1 ? "fallida" : "fallidas"}` : ""}`,
   scheduleTableLabel: "Trabajos programados",
   scheduleColumn: { job: "Trabajo", cadence: "Cadencia", next: "Próxima ejecución", last: "Último resultado" },
+  scheduleDailyAt: (times) => `cada día a las ${times}`,
   scheduleCadence: (span) => `cada ${span}`,
   scheduleExpectedIn: (relative) => `esperada ${relative}`,
   scheduleExpectedAria: (instant) => `Ejecución esperada: ${instant}`,

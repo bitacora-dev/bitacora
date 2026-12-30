@@ -18,7 +18,7 @@ const ZERO_INSTANT_PREFIX = "0001-01-01";
 export function instantMillis(value: string | undefined | null): number | null {
   if (typeof value !== "string" || value === "" || value.startsWith(ZERO_INSTANT_PREFIX)) return null;
   const millis = new Date(value).getTime();
-  return Number.isFinite(millis) ? millis : null;
+  return Number.isFinite(millis) && millis >= Date.UTC(2000, 0, 1) ? millis : null;
 }
 
 export function ageSeconds(value: string | undefined | null, now = Date.now()): number | null {

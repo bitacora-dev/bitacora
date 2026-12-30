@@ -257,7 +257,7 @@ interface Props {
   generatedAt: string | null;
 }
 
-export default function CPUCorePanel({ cores, topology, identity, total, temperatures, generatedAt }: Props) {
+export default function CPUCorePanel({ cores, topology, identity, total, temperatures }: Props) {
   const { t, intlTag } = useTranslation();
   const [preferences, setPreferences] = useState(readCPUPanelPreferences);
   const groups = groupCPUCores(cores, topology);
@@ -275,6 +275,9 @@ export default function CPUCorePanel({ cores, topology, identity, total, tempera
   // on any host that reports per-CPU usage but no aggregate series.
   const totalPoints = useMemo(() => totalLoadSeries(total, cores), [total, cores]);
   const totalStats = windowStats(totalPoints, preferences.averagingWindowSeconds);
+  const latestSample = [...total, ...cores.flatMap(core => core.points)]
+    .filter(point => Number.isFinite(point.value) && Number.isFinite(Date.parse(point.ts)))
+    .reduce<string | null>((latest, point) => latest === null || Date.parse(point.ts) > Date.parse(latest) ? point.ts : latest, null);
   // Intl formatters are comparatively expensive to build and only depend on
   // the locale; every row reuses the same two.
   const percentage = useMemo(() => new Intl.NumberFormat(intlTag, { style: "percent", minimumFractionDigits: 0, maximumFractionDigits: 1 }), [intlTag]);
@@ -322,7 +325,7 @@ export default function CPUCorePanel({ cores, topology, identity, total, tempera
           {CPU_AVERAGING_WINDOWS.map((seconds) => <option key={seconds} value={seconds}>{t.cpuAveragingWindow(seconds)}</option>)}
         </select>
       </label>
-      <CPURefreshAge generatedAt={generatedAt} />
+      {latestSample && <CPURefreshAge generatedAt={latestSample} />}
     </div>
 
     {(isolatedCount > 0 || offlineCount > 0) && <p className="cpu-core-reservations">

@@ -64,6 +64,19 @@ func (reg *Registry) Names() []string {
 	return names
 }
 
+// Schedule returns the interval and configured timeout a collector was
+// registered with, and false when no collector has that name. The runtime
+// applies ADR-0007's cap on top of the timeout (min(interval × 0.8,
+// timeout)); this reports what was registered.
+func (reg *Registry) Schedule(name string) (interval, timeout time.Duration, ok bool) {
+	for _, item := range reg.items {
+		if item.collector.Name() == name {
+			return item.interval, item.timeout, true
+		}
+	}
+	return 0, 0, false
+}
+
 // Disabled describes a collector that was not registered at runtime,
 // and why.
 type Disabled struct {

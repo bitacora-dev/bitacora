@@ -556,9 +556,11 @@ type Summary struct {
 	// above it is not bounded by the window: a stop from two days ago is
 	// still listed. It is found in the last 31 days of event history
 	// (storage.MaxEventPageRange), so a stop is listed until the agent
-	// restarts, the collector reports again, or the stop is more than 31
-	// days old; after that the panel falls back to "No samples yet".
-	// Never null.
+	// restarts, a cool-down retry brings the collector back
+	// (agent.collector_recovered, ADR-0036), the collector reports again,
+	// or the stop is more than 31 days old; after that the panel falls
+	// back to "No samples yet". Each stop carries the next retry the agent
+	// announced, when it announced one. Never null.
 	CollectorStops []CollectorStop `json:"collector_stops"`
 	// ScheduledJobs is the ADR-0030 evaluation of the host's declared jobs
 	// as of GeneratedAt, most urgent first. Empty means the host declares

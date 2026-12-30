@@ -517,11 +517,18 @@ export interface Dictionary {
   bandDiskIoUnreported: string;
   // A reading the agent stopped at runtime (collector disabled after
   // repeated timeouts, ADR-0007): value, "since" line, restart hint and the
-  // exact instant for the tooltip.
+  // exact instant for the tooltip. The agent retries it after a cool-down
+  // (ADR-0036): when the next retry is (relative, exact on hover), what to
+  // say once that instant has passed, and the restart hint that goes with
+  // a retry. collectorStoppedHint stays for agents that do not retry.
   collectorStopped: string;
   collectorStoppedSince: (age: string) => string;
   collectorStoppedHint: string;
   collectorStoppedAt: (instant: string) => string;
+  collectorRetryIn: (relative: string) => string;
+  collectorRetryAt: (instant: string) => string;
+  collectorRetryHourly: string;
+  collectorRestartNow: string;
   bandDiskRead: (rate: string) => string;
   bandDiskWritten: (rate: string) => string;
   bandDiskReadUnreported: string;

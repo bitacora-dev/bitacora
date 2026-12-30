@@ -222,7 +222,7 @@ func TestEventReporter_RuntimeDisableIsWarnAndDistinctFromMissingCapability(t *t
 	r.CollectorError("cpu", &TimeoutError{Timeout: 5 * time.Second})
 	r.CollectorError("cpu", &TimeoutError{Timeout: 5 * time.Second})
 	r.CollectorError("cpu", &TimeoutError{Timeout: 5 * time.Second})
-	r.CollectorDisabled("cpu", "exceeded its 5s timeout 3 times in a row")
+	r.CollectorDisabled("cpu", "exceeded its 5s timeout 3 times in a row", clock.Now().Add(5*time.Minute))
 	for _, e := range eventsOfType(sink.snapshot(), DisabledEventType) {
 		if e.Fingerprint != FailingEventType+":cpu" {
 			t.Errorf("disabled fingerprint = %q", e.Fingerprint)
@@ -253,7 +253,7 @@ func TestEventReporter_RuntimeDisableIsWarnAndDistinctFromMissingCapability(t *t
 	}
 
 	// Anything the dead loop could still report afterwards stays quiet.
-	r.CollectorDisabled("cpu", "exceeded its 5s timeout 3 times in a row")
+	r.CollectorDisabled("cpu", "exceeded its 5s timeout 3 times in a row", clock.Now().Add(5*time.Minute))
 	r.CollectorError("cpu", &TimeoutError{Timeout: 5 * time.Second})
 	if got := len(eventsOfType(sink.snapshot(), DisabledEventType)); got != 1 {
 		t.Errorf("disabled events after repeats = %d, want 1", got)
@@ -320,12 +320,12 @@ func TestEventReporter_NilSinkAndNilLoggerDoNotPanic(t *testing.T) {
 	r.CollectorError("cpu", errors.New("boom"))
 	r.CollectorError("cpu", &TimeoutError{Timeout: time.Second})
 	r.CollectorRecovered("cpu")
-	r.CollectorDisabled("cpu", "exceeded its 1s timeout 3 times in a row")
+	r.CollectorDisabled("cpu", "exceeded its 1s timeout 3 times in a row", time.Time{})
 	r.CollectorError("cpu", nil)
 
 	var nilReporter *EventReporter
 	nilReporter.CollectorError("cpu", errors.New("boom"))
-	nilReporter.CollectorDisabled("cpu", "x")
+	nilReporter.CollectorDisabled("cpu", "x", time.Time{})
 	nilReporter.CollectorRecovered("cpu")
 }
 
@@ -402,7 +402,7 @@ func TestRuntimeWithReporter_ThreeTimeoutsDisableWithOneLineAndOneEvent(t *testi
 	if got := len(linesContaining(lines, "disabled")); got != 1 {
 		t.Fatalf("disabled journal lines = %d, want exactly 1: %q", got, lines)
 	}
-	if len(linesContaining(lines, "timed out")) != 1 || len(linesContaining(lines, "disabled until")) != 1 {
+	if len(linesContaining(lines, "timed out")) != 1 || len(linesContaining(lines, "next retry")) != 1 {
 		t.Fatalf("expected one timeout and one disable line: %q", lines)
 	}
 }

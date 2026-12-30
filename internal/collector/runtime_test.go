@@ -86,7 +86,7 @@ func (r *recordingEvents) CollectorError(name string, err error) {
 	r.errors = append(r.errors, name)
 }
 
-func (r *recordingEvents) CollectorDisabled(name, reason string) {
+func (r *recordingEvents) CollectorDisabled(name, reason string, _ time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.disabled = append(r.disabled, name)

@@ -103,6 +103,27 @@ it ships a first tagged release.
 
 ### Fixed
 
+- A collector disabled at runtime (third consecutive hard timeout,
+  ADR-0007) now comes back on its own (ADR-0036): the agent retries it with
+  a single `Collect` 5 minutes after the disable, doubling the wait after
+  each failed retry up to 1 hour (±10 % jitter, no cap on the number of
+  retries). A successful retry emits `agent.collector_recovered` once and
+  puts the collector on probation for 3 clean cycles; a timeout on probation
+  disables it again and keeps the doubled wait. A retry never starts while
+  the abandoned call is still running. `agent.collector_disabled` events and
+  journal lines now say when the next retry is (`next_retry`) and are sent at
+  most once an hour while a reading keeps failing; if it repeatedly stops and
+  recovers, at most two notices per hour (one stop and one recovery) once the
+  wait reaches one hour. Start-up
+  disables (missing capability, failed Init) are still not retried.
+- The 10 s collectors (cpu, memory, diskio, hostvitals, network, journald,
+  hwmon) get ADR-0007's hard-timeout cap, 8 s (interval × 0.8), instead of
+  the 5 s the agent hardcoded. More headroom on a loaded host; not a fix for
+  the unproven cause of the production timeouts. Intervals are unchanged.
+- The panel says when the agent retries a stopped reading ("the agent
+  retries it in 12 minutes · restarting the agent resumes it now", EN/ES),
+  and `/v1/summary` `collector_stops` carries `retry_at`. A recovery event
+  newer than the stop clears it.
 - A collector that failed, timed out, was disabled or recovered while the
   agent was running was reported nowhere: the agent never wired the
   runtime's lifecycle reporter, so a collector disabled after its third

@@ -28,14 +28,17 @@ const (
 	// stage and mean the same thing.
 	DisabledStageStartup = "startup"
 	// DisabledStageRuntime: the collector ran and the runtime stopped it
-	// for the rest of the process's life (ADR-0007, rule 2). Only an agent
-	// restart brings it back.
+	// (ADR-0007, rule 2). Since ADR-0036 the runtime retries it after a
+	// cool-down; the event's next_retry attribute says when. An agent
+	// restart still brings it back at once.
 	DisabledStageRuntime = "runtime"
 )
 
 // DefaultReminderInterval is the most often a collector that keeps failing
 // is reported again after its first failure: one journal line and one event
-// per state change, plus at most one reminder per interval.
+// per state change, plus at most one reminder per interval. A collector
+// whose cool-down retries keep failing is likewise reported disabled at most
+// once per interval (ADR-0036).
 const DefaultReminderInterval = time.Hour
 
 // maxReasonBytes caps a reason in journal lines and event attributes; a
@@ -78,6 +81,9 @@ type collectorHealth struct {
 	since       time.Time
 	lastReport  time.Time
 	consecutive int
+	// lastDisabledReport is when the current disable was last written to
+	// the journal and sent as an event.
+	lastDisabledReport time.Time
 }
 
 const (
@@ -151,34 +157,46 @@ func (r *EventReporter) CollectorError(name string, err error) {
 }
 
 // CollectorRecovered implements Events. Only a collector that was reported
-// as failing produces output.
+// as failing, or disabled and then brought back by a retry (ADR-0036),
+// produces output, and only once.
 func (r *EventReporter) CollectorRecovered(name string) {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
 	h := r.state(name)
-	if !h.failing || h.disabled {
+	if !h.failing && !h.disabled {
 		r.mu.Unlock()
 		return
 	}
 	now := r.now()
 	failures := h.consecutive
 	since := h.since
-	*h = collectorHealth{}
+	retried := h.disabled
+	// Keep the late-result diagnostic bounded across repeated retry recoveries.
+	lateLogged := retried && h.lateLogged
+	*h = collectorHealth{lateLogged: lateLogged}
 	r.mu.Unlock()
 
-	r.logf("collector %q recovered after %d failures since %s", name, failures, since.UTC().Format(time.RFC3339))
+	attrs := Labels{
+		"collector": name,
+		"failures":  strconv.Itoa(failures),
+		"since":     since.UTC().Format(time.RFC3339),
+	}
+	title := fmt.Sprintf("collector %q recovered after %d failures", name, failures)
+	if retried {
+		attrs["retried"] = "true"
+		title = fmt.Sprintf("collector %q recovered: a retry after its cool-down succeeded", name)
+		r.logf("collector %q recovered after a retry; stopped since %s", name, since.UTC().Format(time.RFC3339))
+	} else {
+		r.logf("collector %q recovered after %d failures since %s", name, failures, since.UTC().Format(time.RFC3339))
+	}
 	r.emit(Event{
 		Type:        RecoveredEventType,
 		Severity:    schema.SeverityInfo,
-		Title:       fmt.Sprintf("collector %q recovered after %d failures", name, failures),
+		Title:       title,
 		Fingerprint: FailingEventType + ":" + name,
-		Attrs: Labels{
-			"collector": name,
-			"failures":  strconv.Itoa(failures),
-			"since":     since.UTC().Format(time.RFC3339),
-		},
+		Attrs:       attrs,
 	}, now)
 }
 
@@ -204,36 +222,58 @@ func (r *EventReporter) CollectorLateResult(name string, err error) {
 }
 
 // CollectorDisabled implements Events for the runtime stage: the collector
-// ran and was stopped for the rest of the process's life. It is reported
-// once; the start-up stage goes through EmitDisabledEvents instead.
-func (r *EventReporter) CollectorDisabled(name, reason string) {
+// ran and the runtime stopped it until retryAt (ADR-0036). The first disable
+// is always reported, as is a disable after a recovery; repeated disables of
+// a collector whose retries keep failing are reported at most once per
+// reminder interval, each saying when the next retry is. A zero retryAt
+// means no retry is scheduled and only a restart resumes the collector. The
+// start-up stage goes through EmitDisabledEvents instead.
+func (r *EventReporter) CollectorDisabled(name, reason string, retryAt time.Time) {
 	if r == nil {
 		return
 	}
 	reason = sanitizeReason(reason)
 	r.mu.Lock()
 	h := r.state(name)
-	if h.disabled {
+	now := r.now()
+	if h.disabled && now.Sub(h.lastDisabledReport) < r.reminderInterval() {
 		r.mu.Unlock()
 		return
 	}
-	now := r.now()
+	if !h.failing && !h.disabled {
+		h.since = now
+	}
 	h.disabled = true
+	h.lastDisabledReport = now
 	failures := h.consecutive
 	r.mu.Unlock()
 
-	r.logf("collector %q disabled until the agent restarts: %s (consecutive failures: %d)", name, reason, failures)
+	attrs := Labels{
+		"collector": name,
+		"reason":    reason,
+		"stage":     DisabledStageRuntime,
+		"failures":  strconv.Itoa(failures),
+	}
+	if retryAt.IsZero() {
+		r.logf("collector %q disabled until the agent restarts: %s (consecutive failures: %d)", name, reason, failures)
+		r.emit(Event{
+			Type:        DisabledEventType,
+			Fingerprint: FailingEventType + ":" + name,
+			Severity:    schema.SeverityWarn,
+			Title:       fmt.Sprintf("collector %q stopped by the agent: %s; restart the agent to resume it", name, reason),
+			Attrs:       attrs,
+		}, now)
+		return
+	}
+	next := retryAt.UTC().Format(time.RFC3339)
+	attrs["next_retry"] = next
+	r.logf("collector %q disabled: %s (consecutive failures: %d); next retry around %s", name, reason, failures, next)
 	r.emit(Event{
 		Type:        DisabledEventType,
 		Fingerprint: FailingEventType + ":" + name,
 		Severity:    schema.SeverityWarn,
-		Title:       fmt.Sprintf("collector %q stopped by the agent: %s; restart the agent to resume it", name, reason),
-		Attrs: Labels{
-			"collector": name,
-			"reason":    reason,
-			"stage":     DisabledStageRuntime,
-			"failures":  strconv.Itoa(failures),
-		},
+		Title:       fmt.Sprintf("collector %q stopped by the agent: %s; it will be retried around %s, or restart the agent to resume it now", name, reason, next),
+		Attrs:       attrs,
 	}, now)
 }
 

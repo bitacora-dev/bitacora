@@ -118,11 +118,14 @@ type InventoryGetter interface {
 type Server struct {
 	collectorStopsMu    sync.Mutex
 	collectorStopsCache map[string]cachedCollectorStops
-	Metrics             MetricQuerier
-	Events              EventLister
-	Jobs                JobLister
-	JobPoller           JobPoller
-	Logs                LogQuerier
+	// collectorStopsInflight marks hosts whose stops are being refreshed; the
+	// channel closes when that refresh ends.
+	collectorStopsInflight map[string]chan struct{}
+	Metrics                MetricQuerier
+	Events                 EventLister
+	Jobs                   JobLister
+	JobPoller              JobPoller
+	Logs                   LogQuerier
 	// Inventories serves GET /v1/inventory (ADR-0015). Nil means that
 	// route always answers 404 — same "not wired everywhere yet" state
 	// as Metrics/Events had before real storage existed.
@@ -551,7 +554,11 @@ type Summary struct {
 	// (agent.collector_disabled with stage=runtime, ADR-0007) and that
 	// have not reported since, sorted by collector name. Unlike the series
 	// above it is not bounded by the window: a stop from two days ago is
-	// still current until the agent restarts. Never null.
+	// still listed. It is found in the last 31 days of event history
+	// (storage.MaxEventPageRange), so a stop is listed until the agent
+	// restarts, the collector reports again, or the stop is more than 31
+	// days old; after that the panel falls back to "No samples yet".
+	// Never null.
 	CollectorStops []CollectorStop `json:"collector_stops"`
 	// ScheduledJobs is the ADR-0030 evaluation of the host's declared jobs
 	// as of GeneratedAt, most urgent first. Empty means the host declares

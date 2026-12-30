@@ -125,7 +125,8 @@ it ships a first tagged release.
   new `collector_stops` list (collector, since, reason) and the CPU tile, the
   processor card and the disk I/O tile say "Reading stopped by the agent",
   since when, and that restarting the agent resumes it. A value read before
-  the stop is not shown as live.
+  the stop is not shown as live. Stops are looked up in the last 31 days of
+  event history; an older stop is no longer reported.
 - Event history: a range whose "to" is not after "from" is explained next to
   the fields and not requested, a failed request shows a failure state
   instead of "No events in this range", and errors no longer print the

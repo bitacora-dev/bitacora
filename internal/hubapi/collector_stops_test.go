@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -293,5 +294,111 @@ func TestCollectorStopsCacheRefreshesAndUsesCurrentSamples(t *testing.T) {
 	_, err = srv.cachedCollectorStops(context.Background(), stopsHost, now.Add(11*time.Second), nil)
 	if err != nil || events.calls != 4 {
 		t.Fatalf("refresh: calls=%d err=%v", events.calls, err)
+	}
+}
+
+// blockingEventLister holds every ListEventPage call for one host until
+// release is closed, the way a slow database query would.
+type blockingEventLister struct {
+	*fakeEvents
+	slowHost string
+	entered  chan struct{}
+	release  chan struct{}
+	once     sync.Once
+}
+
+func (f *blockingEventLister) ListEventPage(ctx context.Context, from, to time.Time, hostID, severity, eventType string, limit, offset int) ([]schema.Event, int, error) {
+	if hostID == f.slowHost {
+		f.once.Do(func() { close(f.entered) })
+		<-f.release
+	}
+	return f.fakeEvents.ListEventPage(ctx, from, to, hostID, severity, eventType, limit, offset)
+}
+
+// A slow refresh for one host must not hold the cache lock: /v1/summary for
+// every other host would queue behind that one database query.
+func TestCollectorStopsSlowRefreshDoesNotBlockOtherHosts(t *testing.T) {
+	now := time.Now().UTC()
+	events := &blockingEventLister{
+		fakeEvents: &fakeEvents{events: []schema.Event{collectorDisabledEvent("stop", "cpu", "runtime", now.Add(-time.Minute))}},
+		slowHost:   "host-slate-07",
+		entered:    make(chan struct{}),
+		release:    make(chan struct{}),
+	}
+	srv := &Server{Events: events}
+
+	slowDone := make(chan error, 1)
+	go func() {
+		_, err := srv.cachedCollectorStops(context.Background(), "host-slate-07", now, nil)
+		slowDone <- err
+	}()
+	<-events.entered
+
+	fastDone := make(chan []CollectorStop, 1)
+	go func() {
+		stops, err := srv.cachedCollectorStops(context.Background(), stopsHost, now, nil)
+		if err != nil {
+			t.Error(err)
+		}
+		fastDone <- stops
+	}()
+	select {
+	case stops := <-fastDone:
+		if len(stops) != 1 || stops[0].Collector != "cpu" {
+			t.Fatalf("other host's stops = %+v, want the cpu stop", stops)
+		}
+	case <-time.After(2 * time.Second):
+		close(events.release)
+		t.Fatal("another host's summary waited for a slow refresh of a different host")
+	}
+
+	close(events.release)
+	if err := <-slowDone; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// While one request refreshes a host whose entry has expired, other
+// requests for that host get the previous answer instead of waiting or
+// issuing the same queries again.
+func TestCollectorStopsServesPreviousEntryDuringRefresh(t *testing.T) {
+	now := time.Now().UTC()
+	events := &blockingEventLister{
+		fakeEvents: &fakeEvents{events: []schema.Event{collectorDisabledEvent("stop", "cpu", "runtime", now.Add(-time.Minute))}},
+		slowHost:   "",
+		entered:    make(chan struct{}),
+		release:    make(chan struct{}),
+	}
+	srv := &Server{Events: events}
+	if _, err := srv.cachedCollectorStops(context.Background(), stopsHost, now, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	events.slowHost = stopsHost
+	later := now.Add(11 * time.Second)
+	refreshDone := make(chan error, 1)
+	go func() {
+		_, err := srv.cachedCollectorStops(context.Background(), stopsHost, later, nil)
+		refreshDone <- err
+	}()
+	<-events.entered
+
+	staleDone := make(chan []CollectorStop, 1)
+	go func() {
+		stops, _ := srv.cachedCollectorStops(context.Background(), stopsHost, later, nil)
+		staleDone <- stops
+	}()
+	select {
+	case stops := <-staleDone:
+		if len(stops) != 1 {
+			t.Fatalf("stops during refresh = %+v, want the previous entry", stops)
+		}
+	case <-time.After(2 * time.Second):
+		close(events.release)
+		t.Fatal("a request for the same host waited for an in-flight refresh despite a previous entry")
+	}
+	close(events.release)
+	if err := <-refreshDone; err != nil {
+		t.Fatal(err)
 	}
 }

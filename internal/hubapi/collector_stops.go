@@ -28,7 +28,9 @@ const collectorStopsPageLimit = storage.MaxEventPageLimit
 // CollectorStop is a collector the host's agent stopped while running
 // (ADR-0007: disabled after its third consecutive timeout) and that has not
 // come back since. Only an agent restart resumes it. The panel uses it to
-// say "reading stopped by the agent" instead of "no samples yet".
+// say "reading stopped by the agent" instead of "no samples yet". Stops are
+// looked up within collectorStopsLookback (31 days): an older stop is no
+// longer reported.
 type CollectorStop struct {
 	Collector string    `json:"collector"`
 	Since     time.Time `json:"since"`
@@ -111,28 +113,70 @@ type cachedCollectorStops struct {
 	stops []CollectorStop
 }
 
+// collectorStopsCacheTTL is how long one host's stops are reused.
+const collectorStopsCacheTTL = 10 * time.Second
+
+// cachedCollectorStops returns the host's runtime stops, minus collectors
+// reporting again according to lastSample. collectorStopsMu only guards the
+// maps and is never held during the database queries, so a slow refresh for
+// one host does not hold up /v1/summary for any other. One refresh per host
+// is in flight at a time: other requests for that host get the previous
+// entry if there is one, and otherwise wait for the refresh (or their own
+// context) rather than repeat the same queries.
 func (s *Server) cachedCollectorStops(ctx context.Context, hostID string, now time.Time, lastSample map[string]time.Time) ([]CollectorStop, error) {
-	s.collectorStopsMu.Lock()
-	entry, ok := s.collectorStopsCache[hostID]
-	if !ok || !now.Before(entry.until) {
-		stops, err := collectorStops(ctx, s.Events, hostID, now, nil)
-		if err != nil {
-			s.collectorStopsMu.Unlock()
-			return nil, err
-		}
-		if s.collectorStopsCache == nil || len(s.collectorStopsCache) >= 1024 {
-			s.collectorStopsCache = make(map[string]cachedCollectorStops)
-		}
-		entry = cachedCollectorStops{until: now.Add(10 * time.Second), stops: stops}
-		s.collectorStopsCache[hostID] = entry
+	stops, err := s.collectorStopsEntry(ctx, hostID, now)
+	if err != nil {
+		return nil, err
 	}
-	s.collectorStopsMu.Unlock()
-	result := make([]CollectorStop, 0, len(entry.stops))
-	for _, stop := range entry.stops {
+	result := make([]CollectorStop, 0, len(stops))
+	for _, stop := range stops {
 		if seen, ok := lastSample[stop.Collector]; ok && seen.After(stop.Since) {
 			continue
 		}
 		result = append(result, stop)
 	}
 	return result, nil
+}
+
+func (s *Server) collectorStopsEntry(ctx context.Context, hostID string, now time.Time) ([]CollectorStop, error) {
+	for {
+		s.collectorStopsMu.Lock()
+		entry, cached := s.collectorStopsCache[hostID]
+		if cached && now.Before(entry.until) {
+			s.collectorStopsMu.Unlock()
+			return entry.stops, nil
+		}
+		if wait, busy := s.collectorStopsInflight[hostID]; busy {
+			s.collectorStopsMu.Unlock()
+			if cached {
+				return entry.stops, nil
+			}
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		if s.collectorStopsInflight == nil {
+			s.collectorStopsInflight = make(map[string]chan struct{})
+		}
+		done := make(chan struct{})
+		s.collectorStopsInflight[hostID] = done
+		s.collectorStopsMu.Unlock()
+
+		stops, err := collectorStops(ctx, s.Events, hostID, now, nil)
+
+		s.collectorStopsMu.Lock()
+		delete(s.collectorStopsInflight, hostID)
+		close(done)
+		if err == nil {
+			if s.collectorStopsCache == nil || len(s.collectorStopsCache) >= 1024 {
+				s.collectorStopsCache = make(map[string]cachedCollectorStops)
+			}
+			s.collectorStopsCache[hostID] = cachedCollectorStops{until: now.Add(collectorStopsCacheTTL), stops: stops}
+		}
+		s.collectorStopsMu.Unlock()
+		return stops, err
+	}
 }

@@ -25,7 +25,7 @@ func (s *PostgresStore) FleetInventories(ctx context.Context) ([]schema.Inventor
 }
 
 func fleetInventories(ctx context.Context, db *sql.DB) ([]schema.Inventory, error) {
-	rows, err := db.QueryContext(ctx, `SELECT host_id, kind, reported_at, schema, items_json FROM inventories WHERE kind IN ('hardware_identity','package_update','disk','scheduled_job','systemd_service')`)
+	rows, err := db.QueryContext(ctx, inventorySelect+` WHERE kind IN ('hardware_identity','package_update','disk','scheduled_job','systemd_service')`)
 	if err != nil {
 		return nil, err
 	}

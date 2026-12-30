@@ -5,7 +5,7 @@ import QRCode from "qrcode";
 import { claimPairing, describeThisDevice, fetchActionAvailability, fetchEventHistory, fetchFleet, fetchHosts, fetchInventory, fetchLogHistory, fetchSummary, getDeviceToken, hasInstant, setDeviceToken, startPairing, type BitacoraEvent, type FleetHost, type Host, type Inventory, type LogEntry, type SeriesPoint, type Summary } from "./api";
 import { LOG_PAGE_SIZE, logRefPageOffset, logRefRange, type LogRefTarget } from "./logrefs";
 import TimeSeriesChart from "./components/TimeSeriesChart";
-import EventsList, { FoldedEventsList } from "./components/EventsList";
+import { FoldedEventsList } from "./components/EventsList";
 import LogsList from "./components/LogsList";
 import AddServerPanel from "./components/AddServerPanel";
 import DevicesPanel from "./components/DevicesPanel";
@@ -36,6 +36,8 @@ import { formatBytes } from "./bytes";
 import { useTranslation } from "./i18n";
 import LoginPanel from "./components/LoginPanel";
 import SetupPanel from "./components/SetupPanel";
+import EventHistoryPanel, { HISTORY_PAGE_SIZE, historyFailureFrom, historyRangeProblem, type HistoryFailure } from "./components/EventHistoryPanel";
+import { collectorStop } from "./components/CollectorStopNote";
 
 const POLL_INTERVAL_MS = 10_000;
 // Shares, accounts, and share sizes are collected every five minutes, five
@@ -134,7 +136,7 @@ export default function App() {
   const [hostIDCopyStatus, setHostIDCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
   const [historyEvents, setHistoryEvents] = useState<BitacoraEvent[]>([]);
   const [historyTotal, setHistoryTotal] = useState(0);
-  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [historyFailure, setHistoryFailure] = useState<HistoryFailure | null>(null);
   const [historyOffset, setHistoryOffset] = useState(0);
   const [historySeverity, setHistorySeverity] = useState<BitacoraEvent["severity"] | "">("");
   const [historyType, setHistoryType] = useState("");
@@ -273,7 +275,7 @@ export default function App() {
     setSummary(null);
     setHistoryEvents([]);
     setHistoryTotal(0);
-    setHistoryError(null);
+    setHistoryFailure(null);
     setLogEntries([]);
     setLogTotal(0);
     setLogError(null);
@@ -381,19 +383,24 @@ export default function App() {
     };
   }, [hostID, token, accessibleHost, fleetView]);
 
+  // A range the hub would reject is explained next to its fields and never
+  // requested: asking anyway only turned it into a raw 400 on screen.
+  const historyRange = historyRangeProblem(historyFrom, historyTo);
   useEffect(() => {
-    if (!accessibleHost || fleetView !== "dashboard" || view !== "events") return;
+    if (!accessibleHost || fleetView !== "dashboard" || view !== "events" || historyRange !== null) return;
     const from = new Date(historyFrom).toISOString();
     const to = new Date(historyTo).toISOString();
     let cancelled = false;
     void settleIfCurrent(
-      fetchEventHistory(hostID, { from, to, severity: historySeverity, type: historyType, limit: 50, offset: historyOffset }),
+      fetchEventHistory(hostID, { from, to, severity: historySeverity, type: historyType, limit: HISTORY_PAGE_SIZE, offset: historyOffset }),
       () => !cancelled,
-      (page) => { setHistoryEvents(page.events); setHistoryTotal(page.total); setHistoryError(null); },
-      (err) => setHistoryError(err instanceof Error ? err.message : String(err)),
+      (page) => { setHistoryEvents(page.events); setHistoryTotal(page.total); setHistoryFailure(null); },
+      // A failed page is not an empty one: drop the previous page so it is
+      // not read as the answer for this range, and show the failure.
+      (err) => { setHistoryEvents([]); setHistoryTotal(0); setHistoryFailure(historyFailureFrom(err)); },
     );
     return () => { cancelled = true; };
-  }, [hostID, token, accessibleHost, fleetView, view, historyFrom, historyTo, historySeverity, historyType, historyOffset]);
+  }, [hostID, token, accessibleHost, fleetView, view, historyFrom, historyTo, historySeverity, historyType, historyOffset, historyRange]);
 
   useEffect(() => {
     if (!accessibleHost || fleetView !== "dashboard" || view !== "logs") return;
@@ -615,20 +622,24 @@ export default function App() {
       <PowerPanel inventory={ups} />
 
       {view === "events" ? (
-        <article className="control-panel events-history-panel">
-          <div className="panel-title-row"><h2>{t.eventsHistoryHeading}</h2></div>
-          <p>{t.eventsHistoryIntro}</p>
-          <p className="events-retention-notice">{t.eventsRetentionNotice}</p>
-          <div className="events-history-filters">
-            <label>{t.eventsFromLabel}<input type="datetime-local" value={historyFrom} onChange={(e) => { setHistoryOffset(0); setHistoryFrom(e.target.value); }} /></label>
-            <label>{t.eventsToLabel}<input type="datetime-local" value={historyTo} onChange={(e) => { setHistoryOffset(0); setHistoryTo(e.target.value); }} /></label>
-            <label>{t.eventsSeverityLabel}<select value={historySeverity} onChange={(e) => { setHistoryOffset(0); setHistorySeverity(e.target.value as BitacoraEvent["severity"] | ""); }}><option value="">{t.eventsAnySeverity}</option>{Object.entries(t.severity).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-            <label>{t.eventsTypeLabel}<input value={historyType} onChange={(e) => { setHistoryOffset(0); setHistoryType(e.target.value); }} /></label>
-          </div>
-          {historyError && <div className="error-panel">{t.hubUnreachable(historyError)}</div>}
-          <EventsList events={historyEvents} emptyHeading={t.eventsHistoryEmptyHeading} emptyBody={t.eventsHistoryEmptyBody} onShowLogs={(event, target) => showReferencedLogs(event.title, target)} />
-          <div className="events-history-pagination"><button type="button" className="link-button" disabled={historyOffset === 0} onClick={() => setHistoryOffset((offset) => Math.max(0, offset - 50))}>{t.eventsPreviousPage}</button><span>{t.eventsPage(historyTotal === 0 ? 0 : historyOffset + 1, Math.min(historyOffset + historyEvents.length, historyTotal), historyTotal)}</span><button type="button" className="link-button" disabled={historyOffset + historyEvents.length >= historyTotal} onClick={() => setHistoryOffset((offset) => offset + 50)}>{t.eventsNextPage}</button></div>
-        </article>
+        <EventHistoryPanel
+          from={historyFrom}
+          to={historyTo}
+          severity={historySeverity}
+          type={historyType}
+          rangeProblem={historyRange}
+          failure={historyFailure}
+          events={historyEvents}
+          total={historyTotal}
+          offset={historyOffset}
+          onFromChange={(value) => { setHistoryOffset(0); setHistoryFrom(value); }}
+          onToChange={(value) => { setHistoryOffset(0); setHistoryTo(value); }}
+          onSeverityChange={(value) => { setHistoryOffset(0); setHistorySeverity(value); }}
+          onTypeChange={(value) => { setHistoryOffset(0); setHistoryType(value); }}
+          onPrevious={() => setHistoryOffset((offset) => Math.max(0, offset - HISTORY_PAGE_SIZE))}
+          onNext={() => setHistoryOffset((offset) => offset + HISTORY_PAGE_SIZE)}
+          onShowLogs={(event, target) => showReferencedLogs(event.title, target)}
+        />
       ) : view === "logs" ? (
         <article className="control-panel events-history-panel">
           <div className="panel-title-row"><h2>{t.logsHistoryHeading}</h2></div>
@@ -673,7 +684,7 @@ export default function App() {
               is running, then what it stores and what has happened. */}
           <div className="overview-columns">
             <section className="overview-column" aria-label={t.columnSystemLabel}>
-              <CPUCorePanel cores={summary.cpu_cores} topology={cpuTopology} identity={hardwareIdentity} total={summary.cpu} temperatures={summary.temperatures} generatedAt={summary.generated_at} />
+              <CPUCorePanel cores={summary.cpu_cores} topology={cpuTopology} identity={hardwareIdentity} total={summary.cpu} temperatures={summary.temperatures} generatedAt={summary.generated_at} stop={collectorStop(summary, "cpu")} />
               <MemoryPanel summary={summary} />
               {/* Receive up, transmit down, one shared scale. The hub only
                   reports host-wide totals, so there is no per-interface

@@ -288,3 +288,59 @@ func TestRuntime_RequestCollectionCoalescesWhileCollectionRuns(t *testing.T) {
 		t.Fatalf("collection calls = %d, want 1 after coalesced request", got)
 	}
 }
+
+// A Collect the runtime abandoned at its deadline keeps running in its
+// goroutine. Starting the next cycle's Collect next to it would run two
+// calls on the same collector state at once (a data race on cpu's previous
+// sample, for instance) and pile up one leaked goroutine per timeout. The
+// runtime waits for the abandoned call instead; if it is still running at
+// the next deadline, that cycle is one more timeout (ADR-0007, rule 2).
+func TestRuntime_AbandonedCollectNeverOverlapsTheNextOne(t *testing.T) {
+	var calls atomic.Int32
+	release := make(chan struct{})
+	returned := make(chan struct{})
+	c := &scriptedCollector{name: "cpu", collect: func(context.Context) error {
+		calls.Add(1)
+		<-release
+		close(returned)
+		return nil
+	}}
+	rt := &Runtime{Clock: &fakeClock{}, Sink: noopSink{}}
+	var abandoned <-chan error
+	for i := 0; i < 3; i++ {
+		if _, outcome := rt.collectOnce(context.Background(), c, time.Millisecond, &abandoned); outcome != collectTimedOut {
+			t.Fatal("expected timeout")
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("calls = %d, want 1", calls.Load())
+	}
+	close(release)
+	<-returned
+}
+
+func TestRuntime_AbandonedCollectThatFinishesLetsTheNextCycleRun(t *testing.T) {
+	var calls atomic.Int32
+	release := make(chan struct{})
+	returned := make(chan struct{})
+	c := &scriptedCollector{name: "diskio", collect: func(context.Context) error {
+		if calls.Add(1) == 1 {
+			<-release
+			close(returned)
+		}
+		return nil
+	}}
+	rt := &Runtime{Clock: &fakeClock{}, Sink: noopSink{}}
+	var abandoned <-chan error
+	if _, outcome := rt.collectOnce(context.Background(), c, time.Millisecond, &abandoned); outcome != collectTimedOut {
+		t.Fatal("expected timeout")
+	}
+	close(release)
+	<-returned
+	if err, outcome := rt.collectOnce(context.Background(), c, time.Second, &abandoned); outcome != collectReturned || err != nil {
+		t.Fatalf("fresh call: outcome=%v err=%v", outcome, err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("calls = %d, want 2", calls.Load())
+	}
+}

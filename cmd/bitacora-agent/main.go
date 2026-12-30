@@ -141,7 +141,6 @@ func main() {
 	}
 
 	sink := agentbuffer.NewSink(hostID, buffer, agentbuffer.WithLogger(logger.Printf))
-	rt.Sink = sink
 	consumePstoreAtStartup(sink, pstore.DefaultRoot, hostID, time.Now(), pstore.Consume, logger.Printf)
 	if cfg.hubURL != "" {
 		client := &transport.Client{BaseURL: cfg.hubURL, Token: cfg.token}
@@ -222,7 +221,7 @@ func main() {
 	}
 	collector.EmitDisabledEvents(sink, hostID, disabled, time.Now())
 
-	rt.Start(ctx, regs)
+	startCollectors(ctx, &rt, regs, sink, hostID, logger.Printf)
 	defer rt.Close()
 	go func() {
 		monitor := resourcebudget.Monitor{HostID: hostID, Sink: sink}
@@ -250,6 +249,22 @@ func main() {
 	if err := prof.Stop(); err != nil {
 		logger.Printf("writing profiles: %v", err)
 	}
+}
+
+// startCollectors is the only way main starts the collector runtime: it
+// wires the sink and the lifecycle reporter before Start, so a collector
+// that fails, times out, is disabled or recovers at runtime leaves a journal
+// line and an agent.collector_* event instead of nothing (ADR-0007).
+func startCollectors(ctx context.Context, rt *collector.Runtime, regs []collector.Registration, sink collector.Sink, hostID string, logf func(string, ...any)) {
+	sink.Event(schema.Event{ID: ulid.Make().String(), TS: time.Now(), HostID: hostID, Source: "agent", Type: "agent.started", Severity: schema.SeverityInfo, Title: "Agent started", Schema: schema.CurrentSchemaVersion})
+	rt.Sink = sink
+	rt.Events = &collector.EventReporter{
+		Sink:   sink,
+		HostID: hostID,
+		Logf:   logf,
+		Now:    time.Now,
+	}
+	rt.Start(ctx, regs)
 }
 
 type pstoreConsumer func(root, hostID string, now time.Time) ([]schema.Event, []error)

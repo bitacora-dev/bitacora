@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { CPUSeries, Inventory } from "../api";
 import { LocaleProvider } from "../i18n";
+import type { Locale } from "../i18n/dictionaries";
 import CPUCorePanel from "./CPUCorePanel";
 
 const topology = (attrs: Record<string, Record<string, string>>): Inventory => ({
@@ -60,6 +61,57 @@ describe("CPUCorePanel", () => {
     const html = render([], topology({ 0: { core_id: "0", online: "false" } }));
     expect(rows(html)).toHaveLength(0);
     expect(html).toContain("El agente todavía no ha reportado carga por núcleo.");
+  });
+
+  describe("a reading the agent stopped", () => {
+    const since = () => new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
+    const renderStopped = (locale: Locale, cores: CPUSeries[] = []) => renderToStaticMarkup(
+      <LocaleProvider initialLocale={locale}>
+        <CPUCorePanel cores={cores} topology={null} identity={null} total={[]} temperatures={[]} generatedAt="2026-10-08T10:00:00Z" stop={{ collector: "cpu", since: since() }} />
+      </LocaleProvider>,
+    );
+
+    it("tells no samples yet apart from a reading the agent stopped", () => {
+      const pending = renderToStaticMarkup(<LocaleProvider initialLocale="en"><CPUCorePanel cores={[]} topology={null} identity={null} total={[]} temperatures={[]} generatedAt={null} stop={null} /></LocaleProvider>);
+      expect(pending).toContain("No samples yet");
+      expect(pending).toContain("The agent has not reported per-core usage yet.");
+      expect(pending).not.toContain("Reading stopped by the agent");
+
+      const html = renderStopped("en");
+      expect(html).toContain("Reading stopped by the agent");
+      expect(html).toContain("3 days ago");
+      expect(html).toContain("restarting the agent resumes it");
+      expect(html).not.toContain("The agent has not reported per-core usage yet.");
+    });
+
+    it("says it in Spanish", () => {
+      const html = renderStopped("es");
+      expect(html).toContain("Lectura detenida por el agente");
+      expect(html).toContain("desde hace 3 días");
+      expect(html).toContain("reiniciar el agente la reanuda");
+      expect(html).not.toContain("El agente todavía no ha reportado carga por núcleo.");
+    });
+
+    it("labels the age of the last sample as such, next to the stopped line", () => {
+      const lastSample = new Date(Date.now() - 4 * 24 * 60 * 60 * 1000).toISOString();
+      const cores: CPUSeries[] = [{ cpu: "0", points: [{ ts: lastSample, value: 0.61 }] }];
+
+      const en = renderStopped("en", cores);
+      expect(en).toContain("Reading stopped by the agent");
+      expect(en).toContain("Last sample 4 days ago");
+      expect(en).not.toContain("Updated");
+
+      const es = renderStopped("es", cores);
+      expect(es).toContain("Lectura detenida por el agente");
+      expect(es).toContain("Última muestra hace 4 días");
+      expect(es).not.toContain("Actualizado");
+    });
+
+    it("does not draw per-core values read before the stop as live", () => {
+      const html = renderStopped("en", sampled({ 0: 0.61, 1: 0.12 }));
+      expect(html).not.toContain("61%");
+      expect(html).not.toContain('class="cpu-core-rows');
+    });
   });
 });
 

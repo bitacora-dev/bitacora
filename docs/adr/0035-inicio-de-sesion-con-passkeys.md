@@ -10,10 +10,10 @@
 2. La contraseña con el código de 6 dígitos y los códigos de recuperación siguen funcionando igual, siempre, como alternativa.
 3. Una pantalla nueva, «Seguridad», lista tus passkeys. Añadir, renombrar o quitar una pide tu contraseña y un código en ese mismo momento.
 4. Viene apagado. Solo se enciende configurándolo en el servidor; sin esa configuración todo se comporta como hoy.
-5. Una passkey queda atada al nombre exacto del panel (por ejemplo `bitacora.example.net`): no funciona con otro nombre. El hub de pruebas y el de producción tienen passkeys distintas, y en una dirección sin https (como la de Tailscale por puerto) no aparece el botón.
+5. Una passkey queda atada al nombre exacto del panel (por ejemplo `bitacora.example.net`): no funciona con otro nombre. Pruebas y producción usan passkeys distintas. Sin conexión segura HTTPS no aparece el botón.
 6. Las passkeys de Apple se copian a tus otros dispositivos por el llavero de iCloud: son tan seguras como tu cuenta de Apple.
-7. Desactivar la cuenta, cambiar la contraseña o el código desde la consola del servidor o recuperar la cuenta borra todas las passkeys.
-8. El hub no envía correos de cuenta: los avisos «passkey añadida / quitada / borradas» salen por los canales de alertas que ya tengas configurados (ntfy, Telegram, correo de alertas…) y siempre quedan en el registro del servidor.
+7. Desactivar la cuenta, cambiar el código desde la consola o recuperar la cuenta borra las passkeys. Otras purgas quedan pendientes de tu decisión.
+8. El servidor no envía correos de cuenta: los avisos «passkey añadida / quitada / borradas» salen por los canales de alertas que ya tengas configurados (por ejemplo, Telegram o correo de alertas) y siempre quedan en el registro del servidor.
 9. De paso se corrigen dos puntos débiles de hoy: un código de 6 dígitos ya usado no se podrá reutilizar, y todas las sesiones se crearán en un único sitio del código.
 
 ## Contexto
@@ -44,6 +44,9 @@ Hechos verificados en `development` (47e2e18):
 
 ### 1. Alcance
 
+La corrección de repetición de TOTP y la emisión única de sesiones se incluyen aquí como condiciones previas para no debilitar lo existente.
+Ambas sustentan directamente la seguridad del nuevo inicio de sesión y su revocación.
+
 Las passkeys pertenecen **solo** a `local:operator`. Hay una única cuenta: «la passkey de otra persona» significa «una credencial no registrada en este hub», y se rechaza igual que una firma falsa. OIDC queda fuera porque su segundo factor y su ciclo de vida son del IdP; si un IdP ofrece passkeys, ya llegan por OIDC. Añadirlas a identidades OIDC exigiría un almacén por sujeto y una decisión de revocación cuando el IdP retira la identidad: otro ADR.
 
 Una passkey cuenta como los dos factores: posesión de la clave privada más verificación de usuario (biometría o código del dispositivo) exigida y comprobada por el servidor. No se pide contraseña ni código.
@@ -62,7 +65,7 @@ Se usa `github.com/go-webauthn/webauthn` **v0.18.2** (2026-09-19; fuente: códig
 | Binario del hub | 46,5 MB → 49,1 MB (+2,6 MB, +5,5 %), medido con `CGO_ENABLED=0`. |
 | `govulncheck` | `-mode=binary` (v1.10.0, BD 2026-12-16): sin vulnerabilidades. El modo fuente lo decide `vulnerability-scan.yml` en la PR de implementación. |
 
-Opciones de la biblioteca que este ADR fija, con su ubicación en v0.18.2: `Config.RPID`, `RPOrigins`, `Timeouts` (`webauthn/types.go:37`, `:49`, `:126`); `TimeoutConfig.Enforce` (`types.go:189`), sin el cual la sesión no caduca (`login.go:153-155`, comprobación en `:240`, `:281`; `registration.go:195`); `BeginDiscoverableLogin` / `FinishPasskeyLogin` (`login.go:53`, `:217`); UV exigido si la sesión lo pide y UP siempre en login (`login.go:381-382`, `:394`); en registro UP se omite solo con mediación condicional (`registration.go:203-204`), que no se usa; coherencia de BE (`login.go:402-405`); contador (`authenticator.go:59-67`); `WithCredentialParameters`, `WithExclusions`, `WithResidentKeyRequirement`, `WithConveyancePreference` (`registration_opt.go:8`, `:19`, `:46`, `:78`); `WithUserVerification` (`login_opt.go:86`). La biblioteca **no** guarda retos: devuelve `SessionData` (`webauthn/types_session.go:66-80`) y el hub lo custodia.
+Opciones de la biblioteca que este ADR fija, con su ubicación en v0.18.2: `Config.RPID`, `RPOrigins`, `Timeouts` (`webauthn/types.go:37`, `:49`, `:126`); `TimeoutConfig.Enforce` (`types.go:189`), sin el cual la sesión no caduca (`login.go:153-155`, comprobación en `:240`, `:281`; `registration.go:195`); `BeginDiscoverableLogin` / `FinishPasskeyLogin` (`login.go:53`, `:217`); UV exigido si la sesión lo pide y UP siempre en login (`login.go:381-382`, `:394`); en registro UP se omite solo con mediación condicional (`registration.go:203-204`), que no se usa; coherencia de BE (`login.go:402-405`); contador (`authenticator.go:59-67`); `WithCredentialParameters`, `WithExclusions`, `WithAuthenticatorSelection`, `WithResidentKeyRequirement`, `WithConveyancePreference` (`registration_opt.go:8`, `:19`, `:33-35`, `:46-55`, `:78`); `WithUserVerification` (`login_opt.go:86`). `RPAllowCrossOrigin` queda en `false` y `RPTopOrigins` sin configurar (valores iniciales; `types.go:74-81`, `:91-93`). La biblioteca **no** guarda retos: devuelve `SessionData` (`webauthn/types_session.go:66-80`) y el hub lo custodia.
 
 ### 3. Configuración, RP y orígenes
 
@@ -78,10 +81,10 @@ El nombre mostrado es fijo («Bitácora»). RP ID y orígenes salen **solo** de 
 | Aspecto | Decisión |
 |---|---|
 | Rutas | `POST /auth/passkey/login/begin`, `POST /auth/passkey/login/finish` (anónimas); `GET /auth/passkey/list`, `POST /auth/passkey/register/begin`, `POST /auth/passkey/register/finish`, `POST /auth/passkey/rename`, `POST /auth/passkey/remove` (con sesión). |
-| Verificación de usuario | `userVerification: "required"` en registro y aserción; el servidor rechaza una respuesta sin el bit UV. |
+| Verificación de usuario | Registro: `WithAuthenticatorSelection` con `UserVerification: protocol.VerificationRequired` y clave residente requerida; aserción: `WithUserVerification(protocol.VerificationRequired)`. La biblioteca toma UV de la sesión (`registration.go:124-129`, `:203-208`; `login.go:147`, `:381-394`). Tras su retorno, el servidor comprueba también el bit UV de los datos de autenticador de la respuesta en ambas ceremonias (sin confiar en un indicador histórico de la credencial) y rechaza si falta. |
 | Comprobaciones | Origen ∈ lista configurada, hash del RP ID, reto, firma y presencia (UP). |
-| Retos | 32 bytes aleatorios (los genera la biblioteca), un solo uso (se borran al leerlos, haya éxito o no), caducan a los **120 s** (`Timeouts.*.Enforce = true` más caducidad propia del almacén). Aserción: atada a un identificador de ceremonia en la cookie `bitacora_passkey` (HttpOnly, Secure, SameSite=Strict, `Path=/auth/passkey`, 120 s). Registro: además atada al identificador de sesión y a la confirmación del punto 8. |
-| Almacén de retos | En memoria. Límite de 10 por origen de cliente y techo global de 1024 con la misma política que los logins OIDC pendientes (`hubauth.go:46-65`, `:592-629`): lleno, se expulsa el reto más antiguo del origen que más acumula, en lugar de rechazar el nuevo. |
+| Retos | 32 bytes aleatorios (los genera la biblioteca), un solo uso (se borran al leerlos, haya éxito o no), caducan a los **120 s** (`Timeouts.Login.Timeout = 120s`, `Timeouts.Registration.Timeout = 120s` y ambos `Enforce = true`, más caducidad propia del almacén). Sin fijarlos, el valor por defecto es 300000 ms; `TimeoutUVD` no interviene porque UV nunca es `discouraged` (v0.18.2 `types.go:178-196`, `:211-227`, `const.go:20-22`, `registration.go:113-118`, `login.go:127-133`). Aserción: atada a un identificador de ceremonia en la cookie `bitacora_passkey` (HttpOnly, Secure, SameSite=Strict, `Path=/auth/passkey`, 120 s). Registro: además atada al identificador de sesión y a la confirmación del punto 8. |
+| Almacén de retos | En memoria. Límite de 10 por IP de cliente y techo global de 1024 con la misma política que los logins OIDC pendientes (`hubauth.go:46-65`, `:592-629`): lleno, se expulsa el reto más antiguo de la IP que más acumula, en lugar de rechazar el nuevo. Se acepta que muchas IP puedan expulsar un reto legítimo; la contraseña y el código siguen funcionando. |
 | Credenciales descubribles | `residentKey: "required"`; el login no pide usuario y envía `allowCredentials` vacío. |
 | Modo del botón | Ceremonia modal al pulsar. Sin autorrelleno (conditional UI) en esta entrega: obligaría a emitir un reto a cada visitante anónimo al cargar la página. |
 | Atestación | `none`: ninguna decisión depende del modelo de dispositivo y no se guarda el AAGUID. |
@@ -91,7 +94,7 @@ El nombre mostrado es fijo («Bitácora»). RP ID y orígenes salen **solo** de 
 ### 5. Contador y copias
 
 - Contador 0 (las passkeys de Apple lo envían siempre) se acepta siempre.
-- Contador guardado > 0 y recibido ≤ guardado (`CloneWarning`): se rechaza esa aserción, no se actualiza, se audita `passkey_counter_regression` y se avisa (punto 11). La passkey sigue registrada para que el operador decida quitarla.
+- Contador guardado > 0 y recibido ≤ guardado (`CloneWarning`): la biblioteca solo marca el indicador y no devuelve error por ello; el servidor debe comprobarlo explícitamente (`authenticator.go:59-66`, `login.go:412-424`) y, si está marcado, rechaza esa aserción, no se actualiza, se audita `passkey_counter_regression` y se avisa (punto 11). La passkey sigue registrada para que el operador decida quitarla.
 - Se aceptan passkeys sincronizables (BE/BS). Se guarda BE al registrar; la biblioteca rechaza que cambie. BS se guarda y se muestra como «sincronizada». Consecuencia: una passkey del llavero de iCloud es tan segura como la cuenta de Apple que la sincroniza.
 
 ### 6. Una sola función para crear sesiones
@@ -104,11 +107,11 @@ Antes de emitirla, la aserción válida pasa por una función del almacén local
 
 - `login/begin` responde siempre 200 con reto, `rpId`, `userVerification` y `allowCredentials` vacío, haya o no passkeys, esté o no bloqueada o desactivada la cuenta.
 - `login/finish` responde un único 401 `{"error":"passkey sign-in failed"}` para reto ausente, caducado o repetido, credencial desconocida, firma inválida, sin UV/UP, contador regresivo, cuenta desactivada o bloqueada. Una credencial desconocida ejecuta una verificación contra una clave ficticia para igualar el trabajo.
-- El estado de bloqueo (`locked_until`) solo se comunica tras una aserción criptográficamente válida de una passkey registrada: solo lo aprende quien la posee. No se amplía lo que hoy muestra el panel.
+- Incluso con aserción válida, cuenta bloqueada y cuenta desactivada reciben exactamente 401 `{"error":"passkey sign-in failed"}`; nunca se comunica `locked_until` por esta vía. El login existente conserva su comportamiento.
 
 ### 8. Reautenticación
 
-Mecanismo nuevo y único: `register/begin`, `rename` y `remove` exigen sesión local válida **y**, en el mismo cuerpo, contraseña y un código TOTP actual. No se aceptan códigos de recuperación: sirven para recuperar acceso, no para crear credenciales; quien perdió el TOTP usa `rotate-totp`, que además purga. En registro, el reto emitido por `register/begin` es la confirmación de un solo uso: atado a la sesión y al propósito, caduca a los 120 s y se consume en `register/finish`. Los fallos cuentan para el bloqueo con la regla de IP vigente; alcanzar el bloqueo por reautenticación además incrementa la generación (revoca toda sesión local) y avisa. CSRF: además de la comprobación existente, toda `POST /auth/passkey/*` exige `Content-Type: application/json` y una cabecera Origin exactamente igual a uno de los orígenes configurados. Quitar la última passkey no exige nada más (contraseña y código siguen valiendo); el panel lo advierte. Quitar cualquier passkey incrementa la generación y emite una sesión nueva para quien acaba de confirmar.
+Mecanismo nuevo y único: `register/begin`, `rename` y `remove` exigen sesión local válida **y**, en el mismo cuerpo, contraseña y un código TOTP actual. No se aceptan códigos de recuperación: sirven para recuperar acceso, no para crear credenciales; quien perdió el TOTP usa `rotate-totp`, que además purga. En registro, el reto emitido por `register/begin` es la confirmación de un solo uso: atado a la sesión y al propósito, caduca a los 120 s y se consume en `register/finish`. Por paridad se acepta la regla vigente: fallos desde una IP distinta de `LastSuccessIP` no avanzan el bloqueo (`local.go:462`); se aplica el límite por IP. Los demás fallos cuentan para el bloqueo; alcanzar el bloqueo por reautenticación además incrementa la generación (revoca toda sesión local) y avisa. CSRF: además de la comprobación existente, toda `POST /auth/passkey/*` exige `Content-Type: application/json` y una cabecera Origin exactamente igual a uno de los orígenes configurados. Quitar la última passkey no exige nada más (contraseña y código siguen valiendo); el panel lo advierte. Quitar cualquier passkey incrementa la generación y emite una sesión nueva para quien acaba de confirmar.
 
 ### 9. Almacenamiento
 
@@ -125,7 +128,7 @@ Se mantiene `version: 1`; más de 10 passkeys o un registro malformado hacen el 
 
 ### 10. Purgas y CLI
 
-Borran **todas** las passkeys, regeneran `passkey_user_handle` e incrementan la generación: `auth local disable`, `rotate-password`, `rotate-totp`, `regenerate-recovery-codes`, `init` y canjear un token de instalación o de recuperación (`recover`). Equivalencia con lo pedido: «si se desactiva el doble factor» no existe por separado aquí; sus equivalentes reales son `disable` y `rotate-totp`, y se amplía a todo cambio de credencial porque quien rota por sospecha de robo debe expulsar también una passkey que un intruso hubiera registrado. CLI nueva, con contraseña por TTY como las demás:
+Borran **todas** las passkeys, regeneran `passkey_user_handle` e incrementan la generación: `auth local disable`, `rotate-totp` y canjear un token de instalación o de recuperación (`recover`). Equivalencia con lo pedido: «si se desactiva el doble factor» no existe por separado aquí; sus equivalentes reales son `disable` y `rotate-totp`. Se propone extender la purga a `rotate-password`, `regenerate-recovery-codes` e `init`, pendiente de la respuesta 4: si se acepta, los tres purgan y aumentan la generación; si se rechaza, conservan las passkeys y mantienen su comportamiento de generación existente. CLI nueva, con contraseña por TTY como las demás:
 
 ```text
 bitacora-hub auth local passkeys list
@@ -183,9 +186,9 @@ Las aserciones se construyen en los tests con un autenticador software sobre `cr
 
 | Grupo | Casos |
 |---|---|
-| Login | éxito; reto repetido; reto caducado; origen ajeno; RP ID ajeno; firma falsa; sin UV; sin UP; credencial desconocida; cuenta bloqueada; cuenta desactivada; contador 0 aceptado; contador regresivo rechazado; respuestas idénticas en todos los fallos. |
+| Login | éxito; opciones enviadas al navegador con UV `required` en ambas ceremonias; reto repetido; reto caducado; origen ajeno; RP ID ajeno; firma falsa; sin UV; sin UP; credencial desconocida; cuenta bloqueada; cuenta desactivada; contador 0 aceptado; contador regresivo rechazado; respuestas idénticas en todos los fallos. |
 | Gestión | registro sin confirmación; confirmación reutilizada; código de recuperación rechazado; máximo 10; `excludeCredentials`; quitar revoca sesiones. |
-| Purgas | `disable`, `rotate-password`, `rotate-totp`, `regenerate-recovery-codes`, canje de instalación y de `recover`; sesiones revocadas por generación. |
+| Purgas | `disable`, `rotate-totp`, canje de instalación y de `recover`; si se acepta la extensión, también `rotate-password`, `regenerate-recovery-codes` e `init`; sesiones revocadas por generación. |
 | Transversal | límite por IP en cada ruta nueva; función apagada sin configuración o con configuración inválida (404, sin botón); contraseña + código y códigos de recuperación funcionando con la función encendida y apagada; repetición de TOTP rechazada; la función única de sesión fija 12 h local y la TTL de OIDC. |
 
 Lo que no prueban: autenticadores de plataforma reales (Face ID, Touch ID, llavero de iCloud, Safari). Se cubre con un guion manual en el hub de desarrollo con iPhone, iPad y Mac (alta, login, sincronización, quitar, purga por CLI, origen equivocado) cuyo resultado se adjunta a la PR, y con una revisión de seguridad independiente antes del merge.
@@ -198,6 +201,7 @@ Apagado por defecto. Primero en el hub de desarrollo; producción solo por decis
 
 | ADR | Texto exacto |
 |---|---|
+| 0023, `:56` | Tras «Solo la CLI local del servidor puede establecer o rotar la credencial» se añade: «, salvo el registro de passkeys de ADR-0035 con sesión local y confirmación de contraseña y TOTP». |
 | 0023, `:78-82` | Tras «ni restablecimiento remoto.» se añade: «Única excepción: el registro de passkeys de `local:operator` definido en ADR-0035, desde una sesión local y confirmando contraseña y TOTP en el momento.» |
 | 0023, `:49-51` | Tras «un período anterior o posterior» se añade: «, y nunca un período igual o anterior al último aceptado (ADR-0035)». |
 | 0023, `:40-45` | Tras «generación de sesión» se añade: «y los registros públicos de passkeys de ADR-0035». |
@@ -223,14 +227,14 @@ ADR-0014 no se enmienda: el emparejamiento exige una sesión humana y una sesió
 
 - Inicio de sesión resistente a phishing y sin teclear secretos en el móvil.
 - Se cierra la repetición de TOTP y se unifica la emisión de sesiones.
-- Cualquier cambio de credencial expulsa también passkeys ajenas.
+- Las purgas obligatorias expulsan también passkeys ajenas; la extensión a otros cambios depende de la respuesta 4.
 
 ### Negativas
 
 - Mientras exista la alternativa de contraseña + código, un atacante puede elegirla: las passkeys no elevan el suelo de seguridad, solo lo igualan.
 - Siete módulos nuevos, +2,6 MB de binario y una biblioteca cuyas vulnerabilidades pasan a ser nuestras.
 - Una passkey sincronizada depende de la seguridad de la cuenta de Apple.
-- Toda rotación por CLI obliga a volver a registrar las passkeys.
+- Las rotaciones que purgan obligan a volver a registrar las passkeys.
 - Tras entrar con un código hay que esperar al siguiente para confirmar una gestión.
 - Primera pantalla web que crea credenciales: más superficie, más pruebas, revisión de seguridad obligatoria.
 - Cambiar el nombre del panel invalida todas las passkeys.
@@ -245,7 +249,7 @@ ADR-0014 no se enmienda: el emparejamiento exige una sesión humana y una sesió
 
 1. ¿Aceptas que una passkey del llavero de iCloud sea tan segura como tu cuenta de Apple? Si no, habría que prohibir las passkeys sincronizables, y en iPhone y Mac la función dejaría de ser útil.
 2. ¿Qué nombre de host único tendrá el panel en producción? Cambiarlo después borra en la práctica todas las passkeys.
-3. ¿Por qué canal de alertas quieres los avisos de seguridad, y con qué etiqueta o severidad debe filtrarse?
-4. ¿Te parece bien que cambiar la contraseña o regenerar los códigos de recuperación también borre las passkeys?
+3. ¿Qué canales de notificación ya configurados deben recibir los avisos de seguridad?
+4. ¿Te parece bien que cambiar la contraseña, regenerar los códigos de recuperación o inicializar de nuevo la cuenta también borre las passkeys?
 5. ¿Te sirven 10 passkeys como máximo?
 6. ¿Cuándo, y con qué prueba previa en el hub de desarrollo, quieres activarlo en producción?

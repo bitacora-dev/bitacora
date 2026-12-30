@@ -6,14 +6,14 @@
 
 ## Resumen para el propietario
 
-1. Podrás entrar al panel con Face ID o Touch ID desde el iPhone, el iPad o el Mac, sin contraseña ni código. Se usa una *passkey*: una llave digital que guarda tu dispositivo y que solo se abre con tu cara, tu huella o el código de bloqueo del dispositivo.
+1. Podrás entrar al panel con Face ID o Touch ID (iPhone, iPad, Mac), sin contraseña ni código, usando una *passkey*: una llave digital del dispositivo que solo se abre con tu cara, tu huella o su código de bloqueo.
 2. La contraseña con el código de 6 dígitos y los códigos de recuperación siguen funcionando igual, siempre, como alternativa.
 3. Una pantalla nueva, «Seguridad», lista tus passkeys. Añadir, renombrar o quitar una pide tu contraseña y un código en ese mismo momento.
 4. Viene apagado. Solo se enciende configurándolo en el servidor; sin esa configuración todo se comporta como hoy.
 5. Una passkey queda atada al nombre exacto del panel (por ejemplo `bitacora.example.net`): no funciona con otro nombre. Pruebas y producción usan passkeys distintas. Sin conexión segura HTTPS no aparece el botón.
 6. Las passkeys de Apple se copian a tus otros dispositivos por el llavero de iCloud: son tan seguras como tu cuenta de Apple.
 7. Desactivar la cuenta, cambiar el código desde la consola o recuperar la cuenta borra las passkeys. Otras purgas quedan pendientes de tu decisión.
-8. El servidor no envía correos de cuenta: los avisos «passkey añadida / quitada / borradas» salen por los canales de alertas que ya tengas configurados (por ejemplo, Telegram o correo de alertas) y siempre quedan en el registro del servidor.
+8. No hay correos de cuenta: los avisos de passkeys salen por tus canales de alertas actuales y siempre quedan en el registro del servidor.
 9. De paso se corrigen dos puntos débiles de hoy: un código de 6 dígitos ya usado no se podrá reutilizar, y todas las sesiones se crearán en un único sitio del código.
 
 ## Contexto
@@ -65,7 +65,7 @@ Se usa `github.com/go-webauthn/webauthn` **v0.18.2** (2026-09-19; fuente: códig
 | Binario del hub | 46,5 MB → 49,1 MB (+2,6 MB, +5,5 %), medido con `CGO_ENABLED=0`. |
 | `govulncheck` | `-mode=binary` (v1.10.0, BD 2026-12-16): sin vulnerabilidades. El modo fuente lo decide `vulnerability-scan.yml` en la PR de implementación. |
 
-Opciones de la biblioteca que este ADR fija, con su ubicación en v0.18.2: `Config.RPID`, `RPOrigins`, `Timeouts` (`webauthn/types.go:37`, `:49`, `:126`); `TimeoutConfig.Enforce` (`types.go:189`), sin el cual la sesión no caduca (`login.go:153-155`, comprobación en `:240`, `:281`; `registration.go:195`); `BeginDiscoverableLogin` / `FinishPasskeyLogin` (`login.go:53`, `:217`); UV exigido si la sesión lo pide y UP siempre en login (`login.go:381-382`, `:394`); en registro UP se omite solo con mediación condicional (`registration.go:203-204`), que no se usa; coherencia de BE (`login.go:402-405`); contador (`authenticator.go:59-67`); `WithCredentialParameters`, `WithExclusions`, `WithAuthenticatorSelection`, `WithResidentKeyRequirement`, `WithConveyancePreference` (`registration_opt.go:8`, `:19`, `:33-35`, `:46-55`, `:78`); `WithUserVerification` (`login_opt.go:86`). `RPAllowCrossOrigin` queda en `false` y `RPTopOrigins` sin configurar (valores iniciales; `types.go:74-81`, `:91-93`). La biblioteca **no** guarda retos: devuelve `SessionData` (`webauthn/types_session.go:66-80`) y el hub lo custodia.
+Opciones de la biblioteca que este ADR fija, con su ubicación en v0.18.2: `Config.RPID`, `RPOrigins`, `Timeouts` (`webauthn/types.go:37`, `:49`, `:126`); `TimeoutConfig.Enforce` (`types.go:189`), sin el cual la sesión no caduca (`login.go:153-155`, comprobación en `:241`, `:282`; `registration.go:196`); `BeginDiscoverableLogin` / `FinishPasskeyLogin` (`login.go:53`, `:217`); UV exigido si la sesión lo pide y UP siempre en login (`login.go:381-382`, `:394`); en registro UP se omite solo con mediación condicional (`registration.go:203-204`), que no se usa; coherencia de BE (`login.go:402-405`); contador (`authenticator.go:59-67`); `WithCredentialParameters`, `WithExclusions`, `WithAuthenticatorSelection`, `WithResidentKeyRequirement`, `WithConveyancePreference` (`registration_opt.go:8`, `:19`, `:33-35`, `:46-55`, `:78`); `WithUserVerification` (`login_opt.go:86`). `RPAllowCrossOrigin` queda en `false`, y `RPTopOrigins` y `RPOpaqueOrigins` sin configurar (valores iniciales; `types.go:51-72`, `:74-81`, `:91-93`). La biblioteca **no** guarda retos: devuelve `SessionData` (`webauthn/types_session.go:66-80`) y el hub lo custodia.
 
 ### 3. Configuración, RP y orígenes
 
@@ -177,7 +177,7 @@ Líneas «authentication event» con `method`, `subject` (`local:operator`), `ip
 | Dispositivo perdido | Quitar la passkey desde otro dispositivo o por CLI; UV impide usarlo sin desbloquear. |
 | Cuenta de Apple comprometida | Riesgo aceptado y declarado; mitigación: quitar passkeys, aviso al añadir. |
 | Proxy mal configurado | RP ID y orígenes no dependen de cabeceras; las CIDR de confianza solo afectan a la IP para límites y auditoría. |
-| Saturar el almacén de retos | Límite por origen, techo global con expulsión, límite por IP. |
+| Saturar el almacén de retos | Límite por IP de cliente, techo global con expulsión, límite de peticiones por IP. |
 | Reinicio del hub a mitad | Retos y sesiones en memoria se pierden; la ceremonia falla de forma genérica y se repite. |
 
 ### 16. Plan de pruebas (escritas antes del código)
@@ -186,8 +186,8 @@ Las aserciones se construyen en los tests con un autenticador software sobre `cr
 
 | Grupo | Casos |
 |---|---|
-| Login | éxito; opciones enviadas al navegador con UV `required` en ambas ceremonias; reto repetido; reto caducado; origen ajeno; RP ID ajeno; firma falsa; sin UV; sin UP; credencial desconocida; cuenta bloqueada; cuenta desactivada; contador 0 aceptado; contador regresivo rechazado; respuestas idénticas en todos los fallos. |
-| Gestión | registro sin confirmación; confirmación reutilizada; código de recuperación rechazado; máximo 10; `excludeCredentials`; quitar revoca sesiones. |
+| Login | éxito; opciones de aserción enviadas al navegador con UV `required`; reto repetido; reto caducado; origen ajeno; RP ID ajeno; firma falsa; sin UV; sin UP; credencial desconocida; cuenta bloqueada; cuenta desactivada; contador 0 aceptado; contador regresivo rechazado; respuestas idénticas en todos los fallos. |
+| Gestión | opciones de registro enviadas al navegador con UV `required`; registro sin confirmación; confirmación reutilizada; código de recuperación rechazado; máximo 10; `excludeCredentials`; quitar revoca sesiones. |
 | Purgas | `disable`, `rotate-totp`, canje de instalación y de `recover`; si se acepta la extensión, también `rotate-password`, `regenerate-recovery-codes` e `init`; sesiones revocadas por generación. |
 | Transversal | límite por IP en cada ruta nueva; función apagada sin configuración o con configuración inválida (404, sin botón); contraseña + código y códigos de recuperación funcionando con la función encendida y apagada; repetición de TOTP rechazada; la función única de sesión fija 12 h local y la TTL de OIDC. |
 
@@ -205,7 +205,7 @@ Apagado por defecto. Primero en el hub de desarrollo; producción solo por decis
 | 0023, `:78-82` | Tras «ni restablecimiento remoto.» se añade: «Única excepción: el registro de passkeys de `local:operator` definido en ADR-0035, desde una sesión local y confirmando contraseña y TOTP en el momento.» |
 | 0023, `:49-51` | Tras «un período anterior o posterior» se añade: «, y nunca un período igual o anterior al último aceptado (ADR-0035)». |
 | 0023, `:40-45` | Tras «generación de sesión» se añade: «y los registros públicos de passkeys de ADR-0035». |
-| 0023, `:67-70` | Tras «revoca todas sus sesiones» se añade: «y borra todas las passkeys (ADR-0035)». |
+| 0023, `:67-70` | Tras la frase que termina en «revoca todas sus sesiones.» se añade una frase aparte: «Deshabilitar la fuente local, rotar el TOTP y canjear un token de instalación o de recuperación borran además todas las passkeys (ADR-0035).» Según la pregunta 4, se añade a continuación: si se acepta, «Rotar la contraseña, regenerar los códigos de recuperación y la orden `init` también borran todas las passkeys (ADR-0035).»; si se rechaza, «Rotar la contraseña, regenerar los códigos de recuperación y la orden `init` conservan las passkeys (ADR-0035).» |
 | 0025, `:25` | Tras «consume el token de forma atómica» se añade: «; si ya existía una credencial, sus passkeys se borran (ADR-0035)». |
 | 0025, `:31` | Tras «revoca todas sus sesiones» se añade: «y borra todas las passkeys (ADR-0035)». |
 | 0025, `:17` | Tras «permanece vigente» se añade: «; ADR-0035 añade como único otro alta web el registro de passkeys con sesión y confirmación». |
@@ -248,8 +248,8 @@ ADR-0014 no se enmienda: el emparejamiento exige una sesión humana y una sesió
 ## Preguntas abiertas para el propietario
 
 1. ¿Aceptas que una passkey del llavero de iCloud sea tan segura como tu cuenta de Apple? Si no, habría que prohibir las passkeys sincronizables, y en iPhone y Mac la función dejaría de ser útil.
-2. ¿Qué nombre de host único tendrá el panel en producción? Cambiarlo después borra en la práctica todas las passkeys.
+2. ¿Con qué dirección exacta se abrirá el panel en producción? Cambiarla después deja inservibles todas las passkeys.
 3. ¿Qué canales de notificación ya configurados deben recibir los avisos de seguridad?
 4. ¿Te parece bien que cambiar la contraseña, regenerar los códigos de recuperación o inicializar de nuevo la cuenta también borre las passkeys?
 5. ¿Te sirven 10 passkeys como máximo?
-6. ¿Cuándo, y con qué prueba previa en el hub de desarrollo, quieres activarlo en producción?
+6. ¿Cuándo, y con qué prueba previa en el panel de pruebas, quieres activarlo en producción?

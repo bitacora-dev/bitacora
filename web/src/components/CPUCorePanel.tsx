@@ -262,7 +262,7 @@ interface Props {
   stop?: CollectorStop | null;
 }
 
-export default function CPUCorePanel({ cores, topology, identity, total, temperatures, generatedAt, stop = null }: Props) {
+export default function CPUCorePanel({ cores, topology, identity, total, temperatures, stop = null }: Props) {
   const { t, intlTag } = useTranslation();
   const [preferences, setPreferences] = useState(readCPUPanelPreferences);
   const groups = groupCPUCores(cores, topology);

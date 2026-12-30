@@ -223,6 +223,11 @@ func TestEventReporter_RuntimeDisableIsWarnAndDistinctFromMissingCapability(t *t
 	r.CollectorError("cpu", &TimeoutError{Timeout: 5 * time.Second})
 	r.CollectorError("cpu", &TimeoutError{Timeout: 5 * time.Second})
 	r.CollectorDisabled("cpu", "exceeded its 5s timeout 3 times in a row")
+	for _, e := range eventsOfType(sink.snapshot(), DisabledEventType) {
+		if e.Fingerprint != FailingEventType+":cpu" {
+			t.Errorf("disabled fingerprint = %q", e.Fingerprint)
+		}
+	}
 
 	disabled := eventsOfType(sink.snapshot(), DisabledEventType)
 	if len(disabled) != 1 {
@@ -397,8 +402,8 @@ func TestRuntimeWithReporter_ThreeTimeoutsDisableWithOneLineAndOneEvent(t *testi
 	if got := len(linesContaining(lines, "disabled")); got != 1 {
 		t.Fatalf("disabled journal lines = %d, want exactly 1: %q", got, lines)
 	}
-	if len(lines) != 2 {
-		t.Fatalf("journal lines = %d, want 2 (first timeout + disable): %q", len(lines), lines)
+	if len(linesContaining(lines, "timed out")) != 1 || len(linesContaining(lines, "disabled until")) != 1 {
+		t.Fatalf("expected one timeout and one disable line: %q", lines)
 	}
 }
 
@@ -410,5 +415,33 @@ func waitFor(t *testing.T, cond func() bool) {
 			t.Fatal("condition not reached within 2s")
 		}
 		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+func TestRuntime_TimeoutRecoveryStartsNewFailure(t *testing.T) {
+	clock := newManualClock()
+	reporter, sink, _ := newTestReporter(clock)
+	rt := &Runtime{Clock: &fakeClock{}, Sink: noopSink{}, Events: reporter}
+	calls := 0
+	c := &scriptedCollector{name: "cpu", collect: func(ctx context.Context) error {
+		calls++
+		if calls != 3 {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return nil
+	}}
+	reg := Registration{Collector: c, Interval: time.Second, Timeout: time.Millisecond}
+	var ticker Ticker = newFakeTicker()
+	var state loopState
+	for i := 0; i < 4; i++ {
+		rt.collect(context.Background(), reg, &ticker, &state)
+	}
+	events := sink.snapshot()
+	if got := len(eventsOfType(events, FailingEventType)); got != 2 {
+		t.Errorf("failing events = %d, want 2", got)
+	}
+	if got := len(eventsOfType(events, RecoveredEventType)); got != 1 {
+		t.Errorf("recovered events = %d, want 1", got)
 	}
 }

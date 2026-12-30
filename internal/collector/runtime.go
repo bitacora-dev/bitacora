@@ -196,8 +196,9 @@ func (r *Runtime) collect(ctx context.Context, reg Registration, ticker *Ticker,
 		*ticker = r.Clock.NewTicker(interval * time.Duration(multiplier))
 
 	default:
+		hadTimeouts := *consecutiveTimeouts > 0
 		*consecutiveTimeouts = 0
-		if *consecutiveErrors > 0 {
+		if *consecutiveErrors > 0 || hadTimeouts {
 			*consecutiveErrors = 0
 			r.reportRecovered(reg.Collector.Name())
 			(*ticker).Stop()
@@ -239,19 +240,29 @@ func (r *Runtime) collectOnce(ctx context.Context, c Collector, timeout time.Dur
 	sink := r.cycleSink()
 
 	done := make(chan error, 1)
+	abandonedResult := make(chan bool, 1)
 	go func() {
+		var result error
 		defer func() {
 			if p := recover(); p != nil {
-				done <- fmt.Errorf("panic in collector: %v", p)
+				result = fmt.Errorf("panic in collector: %v", p)
+			}
+			done <- result
+			if <-abandonedResult {
+				if reporter, ok := r.Events.(interface{ CollectorLateResult(string, error) }); ok {
+					reporter.CollectorLateResult(c.Name(), result)
+				}
 			}
 		}()
-		done <- c.Collect(collectCtx, sink)
+		result = c.Collect(collectCtx, sink)
 	}()
 
 	select {
 	case err := <-done:
+		abandonedResult <- false
 		return err, false
 	case <-collectCtx.Done():
+		abandonedResult <- true
 		*abandoned = done
 		return collectCtx.Err(), true
 	}

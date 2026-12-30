@@ -115,6 +115,14 @@ func TestSummaryCollectorStops(t *testing.T) {
 			want: nil,
 		},
 		{
+			name: "an agent start clears an unmapped collector stop",
+			events: []schema.Event{
+				collectorDisabledEvent("e-hwmon", "hwmon", "runtime", twoDaysAgo),
+				{ID: "e-start", HostID: stopsHost, Type: "agent.started", TS: twoDaysAgo.Add(time.Hour)},
+			},
+			want: nil,
+		},
+		{
 			name: "samples after the stop mean the collector is running again",
 			samples: map[string][]metricstore.Sample{
 				"bitacora_cpu_usage_ratio": {cpuSample(now.Add(-30 * time.Second))},
@@ -249,6 +257,41 @@ func TestSummaryCollectorStopsWithRelationalBackends(t *testing.T) {
 			if _, ok := got["diskio"]; !ok {
 				t.Errorf("diskio missing: %+v", got)
 			}
+			start := schema.Event{ID: "01JQSTARTAGENT000000000001", TS: stoppedAt.Add(2 * time.Hour), HostID: stopsHost, Source: "agent", Type: "agent.started", Severity: schema.SeverityInfo, Title: "started", Schema: schema.CurrentSchemaVersion}
+			if err := store.InsertEvent(ctx, start); err != nil {
+				t.Fatal(err)
+			}
+			if got := summaryStops(t, &Server{Metrics: metrics, Events: store}); len(got) != 0 {
+				t.Fatalf("stops after restart = %+v", got)
+			}
 		})
+	}
+}
+
+type countingEventLister struct {
+	*fakeEvents
+	calls int
+}
+
+func (f *countingEventLister) ListEventPage(ctx context.Context, from, to time.Time, hostID, severity, eventType string, limit, offset int) ([]schema.Event, int, error) {
+	f.calls++
+	return f.fakeEvents.ListEventPage(ctx, from, to, hostID, severity, eventType, limit, offset)
+}
+
+func TestCollectorStopsCacheRefreshesAndUsesCurrentSamples(t *testing.T) {
+	now := time.Now().UTC()
+	events := &countingEventLister{fakeEvents: &fakeEvents{events: []schema.Event{collectorDisabledEvent("stop", "cpu", "runtime", now.Add(-time.Minute))}}}
+	srv := &Server{Events: events}
+	stops, err := srv.cachedCollectorStops(context.Background(), stopsHost, now, nil)
+	if err != nil || len(stops) != 1 || events.calls != 2 {
+		t.Fatalf("initial: stops=%v calls=%d err=%v", stops, events.calls, err)
+	}
+	stops, err = srv.cachedCollectorStops(context.Background(), stopsHost, now.Add(time.Second), map[string]time.Time{"cpu": now})
+	if err != nil || len(stops) != 0 || events.calls != 2 {
+		t.Fatalf("cached: stops=%v calls=%d err=%v", stops, events.calls, err)
+	}
+	_, err = srv.cachedCollectorStops(context.Background(), stopsHost, now.Add(11*time.Second), nil)
+	if err != nil || events.calls != 4 {
+		t.Fatalf("refresh: calls=%d err=%v", events.calls, err)
 	}
 }

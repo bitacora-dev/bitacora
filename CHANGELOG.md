@@ -115,7 +115,9 @@ it ships a first tagged release.
   `stage=startup`.
 - The collector runtime no longer starts a new `Collect` next to one it
   abandoned at its deadline: it waits for the abandoned call (within the new
-  cycle's deadline, which otherwise counts as another timeout), so two calls
+  cycle's deadline, which otherwise counts as another timeout). Waiting consumes
+  part of the next cycle's deadline, so that cycle may time out sooner; the
+  eventual result is logged once. This means two calls
   never share a collector's state and a stuck collector holds at most one
   goroutine. The disable-at-the-third-timeout rule is unchanged.
 - The panel no longer says "No samples yet" / "Disk I/O not reported" for a

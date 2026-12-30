@@ -71,6 +71,7 @@ type EventReporter struct {
 }
 
 type collectorHealth struct {
+	lateLogged  bool
 	failing     bool
 	disabled    bool
 	kind        string
@@ -181,6 +182,27 @@ func (r *EventReporter) CollectorRecovered(name string) {
 	}, now)
 }
 
+// CollectorLateResult records a timed-out call's eventual outcome even when
+// its loop has already stopped. It does not emit another lifecycle event.
+func (r *EventReporter) CollectorLateResult(name string, err error) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	h := r.state(name)
+	if h.lateLogged {
+		r.mu.Unlock()
+		return
+	}
+	h.lateLogged = true
+	r.mu.Unlock()
+	if err != nil {
+		r.logf("collector %q returned after cancellation: %s", name, sanitizeReason(err.Error()))
+		return
+	}
+	r.logf("collector %q returned after cancellation", name)
+}
+
 // CollectorDisabled implements Events for the runtime stage: the collector
 // ran and was stopped for the rest of the process's life. It is reported
 // once; the start-up stage goes through EmitDisabledEvents instead.
@@ -202,9 +224,10 @@ func (r *EventReporter) CollectorDisabled(name, reason string) {
 
 	r.logf("collector %q disabled until the agent restarts: %s (consecutive failures: %d)", name, reason, failures)
 	r.emit(Event{
-		Type:     DisabledEventType,
-		Severity: schema.SeverityWarn,
-		Title:    fmt.Sprintf("collector %q stopped by the agent: %s; restart the agent to resume it", name, reason),
+		Type:        DisabledEventType,
+		Fingerprint: FailingEventType + ":" + name,
+		Severity:    schema.SeverityWarn,
+		Title:       fmt.Sprintf("collector %q stopped by the agent: %s; restart the agent to resume it", name, reason),
 		Attrs: Labels{
 			"collector": name,
 			"reason":    reason,
@@ -246,6 +269,7 @@ func (r *EventReporter) logf(format string, args ...any) {
 	}
 }
 
+// Lifecycle transitions are rare and rate-limited; synchronous emission preserves their ordering in the WAL.
 func (r *EventReporter) emit(e Event, now time.Time) {
 	if r.Sink == nil {
 		return

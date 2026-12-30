@@ -116,11 +116,13 @@ type InventoryGetter interface {
 
 // Server serves the hub's read API and the embedded web UI.
 type Server struct {
-	Metrics   MetricQuerier
-	Events    EventLister
-	Jobs      JobLister
-	JobPoller JobPoller
-	Logs      LogQuerier
+	collectorStopsMu    sync.Mutex
+	collectorStopsCache map[string]cachedCollectorStops
+	Metrics             MetricQuerier
+	Events              EventLister
+	Jobs                JobLister
+	JobPoller           JobPoller
+	Logs                LogQuerier
 	// Inventories serves GET /v1/inventory (ADR-0015). Nil means that
 	// route always answers 404 — same "not wired everywhere yet" state
 	// as Metrics/Events had before real storage existed.
@@ -1007,7 +1009,7 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 			lastSample[name] = newest
 		}
 	}
-	stops, err := collectorStops(r.Context(), s.Events, hostID, now, lastSample)
+	stops, err := s.cachedCollectorStops(r.Context(), hostID, now, lastSample)
 	if err != nil {
 		http.Error(w, "querying collector stops", http.StatusInternalServerError)
 		return

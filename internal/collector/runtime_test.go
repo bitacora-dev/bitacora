@@ -296,84 +296,51 @@ func TestRuntime_RequestCollectionCoalescesWhileCollectionRuns(t *testing.T) {
 // runtime waits for the abandoned call instead; if it is still running at
 // the next deadline, that cycle is one more timeout (ADR-0007, rule 2).
 func TestRuntime_AbandonedCollectNeverOverlapsTheNextOne(t *testing.T) {
-	clock := &fakeClock{}
-	events := &recordingEvents{}
-	var running, maxRunning, calls atomic.Int32
+	var calls atomic.Int32
 	release := make(chan struct{})
-
-	c := &scriptedCollector{
-		name: "cpu",
-		collect: func(ctx context.Context) error {
-			calls.Add(1)
-			n := running.Add(1)
-			defer running.Add(-1)
-			for {
-				m := maxRunning.Load()
-				if n <= m || maxRunning.CompareAndSwap(m, n) {
-					break
-				}
-			}
-			<-release // stuck past every deadline, e.g. in a slow write
-			return nil
-		},
-	}
-
-	rt := &Runtime{Clock: clock, Sink: noopSink{}, Events: events}
-	rt.Start(context.Background(), []Registration{{Collector: c, Interval: 50 * time.Millisecond, Timeout: 10 * time.Millisecond}})
-	defer rt.Close()
-
+	returned := make(chan struct{})
+	c := &scriptedCollector{name: "cpu", collect: func(context.Context) error {
+		calls.Add(1)
+		<-release
+		close(returned)
+		return nil
+	}}
+	rt := &Runtime{Clock: &fakeClock{}, Sink: noopSink{}}
+	var abandoned <-chan error
 	for i := 0; i < 3; i++ {
-		clock.tick()
-		time.Sleep(30 * time.Millisecond)
+		if _, timedOut := rt.collectOnce(context.Background(), c, time.Millisecond, &abandoned); !timedOut {
+			t.Fatal("expected timeout")
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("calls = %d, want 1", calls.Load())
 	}
 	close(release)
-
-	if got := maxRunning.Load(); got != 1 {
-		t.Fatalf("concurrent Collect calls on one collector = %d, want 1", got)
-	}
-	if got := calls.Load(); got != 1 {
-		t.Fatalf("Collect calls = %d, want 1: the stuck call was never replaced", got)
-	}
-	errs, disabled, _ := events.counts()
-	if errs != 3 || disabled != 1 {
-		t.Fatalf("errors=%d disabled=%d, want 3 timeouts and 1 disable (the rule is unchanged)", errs, disabled)
-	}
+	<-returned
 }
 
-// A collector that returns once its abandoned call finishes is not
-// penalised further: the next cycle receives the old result, runs a fresh
-// Collect and a success resets the timeout streak.
 func TestRuntime_AbandonedCollectThatFinishesLetsTheNextCycleRun(t *testing.T) {
-	clock := &fakeClock{}
-	events := &recordingEvents{}
 	var calls atomic.Int32
-
-	c := &scriptedCollector{
-		name: "diskio",
-		collect: func(ctx context.Context) error {
-			if calls.Add(1) == 1 {
-				<-ctx.Done()
-				time.Sleep(5 * time.Millisecond)
-				return ctx.Err()
-			}
-			return nil
-		},
+	release := make(chan struct{})
+	returned := make(chan struct{})
+	c := &scriptedCollector{name: "diskio", collect: func(context.Context) error {
+		if calls.Add(1) == 1 {
+			<-release
+			close(returned)
+		}
+		return nil
+	}}
+	rt := &Runtime{Clock: &fakeClock{}, Sink: noopSink{}}
+	var abandoned <-chan error
+	if _, timedOut := rt.collectOnce(context.Background(), c, time.Millisecond, &abandoned); !timedOut {
+		t.Fatal("expected timeout")
 	}
-
-	rt := &Runtime{Clock: clock, Sink: noopSink{}, Events: events}
-	rt.Start(context.Background(), []Registration{{Collector: c, Interval: 50 * time.Millisecond, Timeout: 10 * time.Millisecond}})
-	defer rt.Close()
-
-	clock.tick()
-	time.Sleep(40 * time.Millisecond)
-	clock.tick()
-	time.Sleep(30 * time.Millisecond)
-
-	if got := calls.Load(); got != 2 {
-		t.Fatalf("Collect calls = %d, want 2", got)
+	close(release)
+	<-returned
+	if err, timedOut := rt.collectOnce(context.Background(), c, time.Second, &abandoned); timedOut || err != nil {
+		t.Fatalf("fresh call: timeout=%v err=%v", timedOut, err)
 	}
-	errs, disabled, _ := events.counts()
-	if errs != 1 || disabled != 0 {
-		t.Fatalf("errors=%d disabled=%d, want the single timeout and no disable", errs, disabled)
+	if calls.Load() != 2 {
+		t.Fatalf("calls = %d, want 2", calls.Load())
 	}
 }

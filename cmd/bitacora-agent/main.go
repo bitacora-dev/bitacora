@@ -256,6 +256,7 @@ func main() {
 // that fails, times out, is disabled or recovers at runtime leaves a journal
 // line and an agent.collector_* event instead of nothing (ADR-0007).
 func startCollectors(ctx context.Context, rt *collector.Runtime, regs []collector.Registration, sink collector.Sink, hostID string, logf func(string, ...any)) {
+	sink.Event(schema.Event{ID: ulid.Make().String(), TS: time.Now(), HostID: hostID, Source: "agent", Type: "agent.started", Severity: schema.SeverityInfo, Title: "Agent started", Schema: schema.CurrentSchemaVersion})
 	rt.Sink = sink
 	rt.Events = &collector.EventReporter{
 		Sink:   sink,

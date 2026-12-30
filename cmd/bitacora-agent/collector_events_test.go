@@ -249,20 +249,12 @@ func mustWrite(t *testing.T, path, content string) {
 	}
 }
 
-// TestLoadedHost_SlowSinkDisablesCPUAndDiskIOButNotMemory reproduces the
-// production incident at a reduced time scale. The real collectors read
-// tiny procfs files; what scales with the host is the number of samples
-// they emit per cycle, and the agent's WAL fsyncs every sample under one
-// mutex (agentbuffer.Buffer.Append → segmentWriter.write). When each fsync
-// takes milliseconds on a saturated disk, cpu (one gauge per core + total)
-// and diskio (two counters per disk) blow through the hard timeout every
-// cycle and are disabled at the third, while memory (eight gauges) and
-// network (two per device-backed interface) stay under it.
-//
-// Scale: 4 ms per emission against an 80 ms timeout stands for ~150 ms per
-// fsync against the production 5 s (cpu.Register: 10 s interval, 5 s
-// configured timeout; effectiveTimeout = min(8 s, 5 s)).
-func TestLoadedHost_SlowSinkDisablesCPUAndDiskIOButNotMemory(t *testing.T) {
+// TestSimulatedSlowSink shows that per-emission delays can make the CPU and
+// disk I/O collectors time out while memory succeeds. This fake sink does not
+// exercise agentbuffer, fsync, or its shared mutex; it does not reproduce the
+// production incident or prove its cause.
+
+func TestSimulatedSlowSinkDisablesCPUAndDiskIOButNotMemory(t *testing.T) {
 	root := t.TempDir()
 	writeLoadedHostProc(t, root, 0)
 
@@ -315,5 +307,16 @@ func TestLoadedHost_SlowSinkDisablesCPUAndDiskIOButNotMemory(t *testing.T) {
 	}
 	if _, ok := disabled["memory"]; ok {
 		t.Errorf("memory was disabled too; it emits 8 samples and should stay under the timeout")
+	}
+}
+
+func TestStartCollectorsEmitsAgentStarted(t *testing.T) {
+	sink := &concurrentSink{}
+	rt := &collector.Runtime{}
+	startCollectors(context.Background(), rt, nil, sink, "host-quarry-01", func(string, ...any) {})
+	defer rt.Close()
+	events := sink.eventsOfType("agent.started")
+	if len(events) != 1 || events[0].HostID != "host-quarry-01" {
+		t.Fatalf("start events = %+v", events)
 	}
 }

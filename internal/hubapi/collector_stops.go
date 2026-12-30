@@ -54,7 +54,14 @@ func collectorStops(ctx context.Context, events EventLister, hostID string, now 
 		return nil, err
 	}
 
+	starts, _, err := events.ListEventPage(ctx, now.Add(-collectorStopsLookback), now, hostID, "", "agent.started", 1, 0)
+	if err != nil {
+		return nil, err
+	}
 	var latestStart time.Time
+	if len(starts) > 0 {
+		latestStart = starts[0].TS
+	}
 	newest := map[string]schema.Event{}
 	for _, e := range disabled {
 		name := e.Attrs["collector"]
@@ -95,4 +102,37 @@ func newestSample(sets ...[]metricstore.Sample) (time.Time, bool) {
 		}
 	}
 	return newest, !newest.IsZero()
+}
+
+// cachedCollectorStops bounds the cost of the history query on a frequently
+// polled endpoint. New stops and restarts can take up to ten seconds to appear.
+type cachedCollectorStops struct {
+	until time.Time
+	stops []CollectorStop
+}
+
+func (s *Server) cachedCollectorStops(ctx context.Context, hostID string, now time.Time, lastSample map[string]time.Time) ([]CollectorStop, error) {
+	s.collectorStopsMu.Lock()
+	entry, ok := s.collectorStopsCache[hostID]
+	if !ok || !now.Before(entry.until) {
+		stops, err := collectorStops(ctx, s.Events, hostID, now, nil)
+		if err != nil {
+			s.collectorStopsMu.Unlock()
+			return nil, err
+		}
+		if s.collectorStopsCache == nil || len(s.collectorStopsCache) >= 1024 {
+			s.collectorStopsCache = make(map[string]cachedCollectorStops)
+		}
+		entry = cachedCollectorStops{until: now.Add(10 * time.Second), stops: stops}
+		s.collectorStopsCache[hostID] = entry
+	}
+	s.collectorStopsMu.Unlock()
+	result := make([]CollectorStop, 0, len(entry.stops))
+	for _, stop := range entry.stops {
+		if seen, ok := lastSample[stop.Collector]; ok && seen.After(stop.Since) {
+			continue
+		}
+		result = append(result, stop)
+	}
+	return result, nil
 }

@@ -112,7 +112,9 @@ it ships a first tagged release.
   disables it again and keeps the doubled wait. A retry never starts while
   the abandoned call is still running. `agent.collector_disabled` events and
   journal lines now say when the next retry is (`next_retry`) and are sent at
-  most once an hour for a collector whose retries keep failing. Start-up
+  most once an hour while a reading keeps failing; if it repeatedly stops and
+  recovers, at most two notices per hour (one stop and one recovery) once the
+  wait reaches one hour. Start-up
   disables (missing capability, failed Init) are still not retried.
 - The 10 s collectors (cpu, memory, diskio, hostvitals, network, journald,
   hwmon) get ADR-0007's hard-timeout cap, 8 s (interval × 0.8), instead of

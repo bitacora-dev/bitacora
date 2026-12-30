@@ -173,7 +173,9 @@ func (r *EventReporter) CollectorRecovered(name string) {
 	failures := h.consecutive
 	since := h.since
 	retried := h.disabled
-	*h = collectorHealth{}
+	// Keep the late-result diagnostic bounded across repeated retry recoveries.
+	lateLogged := retried && h.lateLogged
+	*h = collectorHealth{lateLogged: lateLogged}
 	r.mu.Unlock()
 
 	attrs := Labels{

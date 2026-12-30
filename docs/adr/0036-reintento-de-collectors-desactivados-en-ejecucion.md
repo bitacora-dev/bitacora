@@ -13,7 +13,7 @@
 3. Si el intento sale bien, la lectura vuelve a su ritmo normal y el panel deja de decir «Lectura detenida por el agente».
 4. Tras volver, la lectura queda «a prueba» durante 3 ciclos: si vuelve a fallar enseguida, se detiene otra vez y la siguiente espera no vuelve a empezar en 5 minutos, para que no entre y salga sin parar.
 5. El panel dice cuándo será el próximo intento («el agente la reintenta dentro de 12 minutos»); reiniciar el agente la sigue reanudando al momento.
-6. Lo que se detiene al arrancar (falta un permiso o un dispositivo) no se reintenta, igual que hoy; y el diario del servidor recibe como mucho un aviso por hora de una lectura que sigue fallando.
+6. Lo que se detiene al arrancar (falta un permiso o un dispositivo) no se reintenta, igual que hoy; y el diario del servidor recibe como mucho un aviso por hora mientras una lectura sigue fallando; si entra y sale, como mucho dos por hora (una detención y una recuperación).
 
 ## Contexto
 
@@ -69,6 +69,7 @@ propuesta (15 min, 4 h, 6 reintentos).
      línea y **un** evento de desactivación por hora. La primera desactivación
      se informa siempre, y también la que sigue a una recuperación: el hub
      tiene que saber que la lectura se ha vuelto a detener.
+   - Si entra y sale, como mucho dos avisos por hora (una detención y una recuperación) una vez alcanzada la espera de una hora.
    - Un reintento con éxito emite un `agent.collector_recovered` con
      `retried=true`.
    - Una parada del agente (contexto padre cancelado) durante la espera o
@@ -78,7 +79,7 @@ propuesta (15 min, 4 h, 6 reintentos).
    anunció). Un `agent.collector_recovered` de ese collector más nuevo que la
    parada la retira. El panel dice «el agente la reintenta dentro de N
    minutos · reiniciar el agente la reanuda ya» (EN/ES); si ese instante ya
-   pasó —el agente limita los avisos a uno por hora—, dice «el agente la
+   pasó —el agente limita los avisos de fallo continuo a uno por hora—, dice «el agente la
    reintenta al menos una vez por hora». Con un agente anterior, sin
    `retry_at`, conserva «reiniciar el agente la reanuda».
 7. **Timeout duro.** Los collectors de la clase de 10 s (cpu, memory, diskio,
@@ -150,7 +151,7 @@ propuesta (15 min, 4 h, 6 reintentos).
   espera nunca sea menor que el intervalo del collector; no se hace aquí
   porque cambia las cifras decididas.
 - El aviso del panel puede quedarse con un instante de reintento ya pasado,
-  porque el agente limita los avisos a uno por hora; el panel lo dice con un
+  porque el agente limita los avisos de fallo continuo a uno por hora; el panel lo dice con un
   texto genérico en lugar de una hora concreta.
 - El timeout de 8 s no explica ni corrige la causa de los timeouts; un host
   con más núcleos o discos más lentos puede seguir venciéndolo.
@@ -172,3 +173,7 @@ propuesta (15 min, 4 h, 6 reintentos).
 - Pendiente, fuera de este ADR: medir el coste del buffer de salida y decidir
   si se agrupan las escrituras por ciclo, que cambiaría la unidad de
   durabilidad de ADR-0008. Necesita su propia medición y su propio ADR.
+
+## Preguntas abiertas para el propietario
+
+Las lecturas que se ejecutan cada 6 o 24 horas se reintentan cada hora tras detenerse, más a menudo que su ritmo normal. ¿Mantenemos esta solución, más sencilla y con un pequeño coste, o evitamos reintentar más a menudo que su propio ritmo?

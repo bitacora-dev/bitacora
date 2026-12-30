@@ -2,6 +2,7 @@ package collector
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 )
@@ -43,6 +44,18 @@ func (s *signallingReporter) wait(t *testing.T, want string) {
 // Forty-eight hours of a collector that never comes back: the journal and the
 // event stream stay bounded to about one line an hour (ADR-0036).
 func TestRetry_FortyEightHoursOfFailureKeepTheJournalBounded(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		random            float64
+		retries, disabled int
+	}{
+		{"minimum jitter", 0, 56, 28}, {"no jitter", 0.5, 50, 48}, {"maximum jitter", 1, 46, 44},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testFortyEightHoursOfFailure(t, tc.random, tc.retries, tc.disabled) })
+	}
+}
+
+func testFortyEightHoursOfFailure(t *testing.T, random float64, wantRetries, wantDisabled int) {
 	clock := newStepClock()
 	sink := &eventSink{}
 	log := &journal{}
@@ -51,7 +64,7 @@ func TestRetry_FortyEightHoursOfFailureKeepTheJournalBounded(t *testing.T) {
 		calls:         make(chan string, 4096),
 	}
 	c := newStepCollector("diskio", "block")
-	rt := &Runtime{Clock: clock, Sink: noopSink{}, Events: reporter, Rand: func() float64 { return 0.5 }}
+	rt := &Runtime{Clock: clock, Sink: noopSink{}, Events: reporter, Rand: func() float64 { return random }}
 	ctx, cancel := context.WithCancel(context.Background())
 	rt.Start(ctx, []Registration{{Collector: c, Interval: retryInterval, Timeout: retryTimeout}})
 	defer func() {
@@ -89,26 +102,125 @@ func TestRetry_FortyEightHoursOfFailureKeepTheJournalBounded(t *testing.T) {
 	// Disables at 0, 5, 15, 35 and 75 min, then every 60 min: 50 retries in
 	// 48 h. Reported: the first disable, then one at 75 min and one every
 	// hour after it — 48 events, never two within an hour.
-	if retries != 50 {
-		t.Fatalf("retries in 48 h = %d, want 50", retries)
+	if retries != wantRetries {
+		t.Fatalf("retries in 48 h = %d, want %d", retries, wantRetries)
 	}
 	disabled := eventsOfType(sink.snapshot(), DisabledEventType)
-	if len(disabled) != 48 {
-		t.Fatalf("disabled events in 48 h = %d, want 48", len(disabled))
+	if len(disabled) != wantDisabled {
+		t.Fatalf("disabled events in 48 h = %d, want %d", len(disabled), wantDisabled)
 	}
 	for i := 1; i < len(disabled); i++ {
 		if gap := disabled[i].TS.Sub(disabled[i-1].TS); gap < time.Hour {
 			t.Fatalf("disabled events %d and %d are %s apart", i-1, i, gap)
 		}
 	}
-	if got := len(sink.snapshot()); got != 49 {
-		t.Fatalf("events in 48 h = %d, want 49 (one failing + 48 disabled)", got)
+	if got := len(sink.snapshot()); got != wantDisabled+1 {
+		t.Fatalf("events in 48 h = %d, want %d", got, wantDisabled+1)
 	}
 	// One "timed out" line, one late-result line, 48 disable lines.
-	if lines := log.snapshot(); len(lines) != 50 {
-		t.Fatalf("journal lines in 48 h = %d, want 50: %q", len(lines), lines)
+	if lines := log.snapshot(); len(lines) != wantDisabled+2 {
+		t.Fatalf("journal lines in 48 h = %d, want %d: %q", len(lines), wantDisabled+2, lines)
 	}
-	if got := c.calls.Load(); got != 51 {
-		t.Fatalf("collect calls = %d, want 51 (the abandoned one and 50 retries)", got)
+	if got := c.calls.Load(); got != int32(wantRetries+1) {
+		t.Fatalf("collect calls = %d, want %d", got, wantRetries+1)
+	}
+}
+
+// A collector that repeatedly recovers and immediately times out must report
+// both state changes, while the cooldown bounds their steady-state rate.
+func TestRetry_FlappingForFortyEightHours(t *testing.T) {
+	clock := newStepClock()
+	sink := &eventSink{}
+	log := &journal{}
+	var logMu sync.Mutex
+	var logTimes []time.Time
+	logf := func(format string, args ...any) {
+		logMu.Lock()
+		defer logMu.Unlock()
+		logTimes = append(logTimes, clock.Now())
+		log.Logf(format, args...)
+	}
+	reporter := &signallingReporter{EventReporter: &EventReporter{Sink: sink, HostID: "host-quarry-01", Logf: logf, Now: clock.Now}, calls: make(chan string, 4096)}
+	c := newStepCollector("diskio", "block")
+	rt := &Runtime{Clock: clock, Sink: noopSink{}, Events: reporter, Rand: func() float64 { return 0.5 }}
+	ctx, cancel := context.WithCancel(context.Background())
+	rt.Start(ctx, []Registration{{Collector: c, Interval: retryInterval, Timeout: retryTimeout}})
+	defer func() { cancel(); rt.Close() }()
+	clock.waitTicker(t)
+	for i := 0; i < 3; i++ {
+		if i == 0 {
+			clock.Advance(retryInterval)
+		} else {
+			clock.Advance(retryInterval - retryTimeout)
+		}
+		clock.waitDeadline(t)
+		clock.Advance(retryTimeout)
+		reporter.wait(t, "error")
+	}
+	reporter.wait(t, "disabled")
+	wait := clock.waitTicker(t)
+	c.release <- struct{}{}
+	c.waitReturn(t)
+	waitFor(t, func() bool { return len(linesContaining(log.snapshot(), "returned after cancellation")) == 1 })
+	start := clock.Now()
+	cycles := 0
+	var steady time.Time
+	for clock.Now().Add(wait+retryInterval+retryTimeout).Sub(start) <= 48*time.Hour {
+		clock.Advance(wait)
+		clock.waitDeadline(t)
+		c.waitReturn(t)
+		reporter.wait(t, "recovered")
+		clock.waitTicker(t)
+		c.queue("block")
+		clock.Advance(retryInterval)
+		clock.waitDeadline(t)
+		clock.Advance(retryTimeout)
+		reporter.wait(t, "disabled")
+		wait = clock.waitTicker(t)
+		c.release <- struct{}{}
+		c.waitReturn(t)
+		cycles++
+		if wait == time.Hour && steady.IsZero() {
+			steady = clock.Now()
+		}
+	}
+	events := sink.snapshot()
+	disabled := eventsOfType(events, DisabledEventType)
+	recovered := eventsOfType(events, RecoveredEventType)
+	if len(disabled) != cycles+1 || len(recovered) != cycles {
+		t.Fatalf("cycles=%d disabled=%d recovered=%d", cycles, len(disabled), len(recovered))
+	}
+	if cycles != 50 || len(log.snapshot()) != 103 {
+		t.Fatalf("cycles=%d journal=%d, want 50 and 103 (101 state changes and two initial diagnostics)", cycles, len(log.snapshot()))
+	}
+	logMu.Lock()
+	defer logMu.Unlock()
+	for i, at := range logTimes {
+		if at.Before(steady.Add(time.Hour)) {
+			continue
+		}
+		count := 0
+		for _, other := range logTimes[:i+1] {
+			if other.After(at.Add(-time.Hour)) && !other.After(at) {
+				count++
+			}
+		}
+		if count > 2 {
+			t.Fatalf("%d journal lines in rolling hour ending %s", count, at)
+		}
+	}
+	for i, e := range events {
+		if e.TS.Before(steady.Add(time.Hour)) || (e.Type != DisabledEventType && e.Type != RecoveredEventType) {
+			continue
+		}
+		count := 0
+		for _, other := range events[:i+1] {
+			if (other.Type == DisabledEventType || other.Type == RecoveredEventType) && other.TS.After(e.TS.Add(-time.Hour)) && !other.TS.After(e.TS) {
+				count++
+			}
+		}
+		if count > 2 {
+			t.Fatalf("%d lifecycle events in rolling hour ending %s", count, e.TS)
+		}
 	}
 }

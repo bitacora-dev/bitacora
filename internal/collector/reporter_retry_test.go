@@ -108,3 +108,28 @@ func TestEventReporter_DisableAfterARecoveryIsAlwaysReported(t *testing.T) {
 		t.Fatalf("disabled events = %d, want 2", got)
 	}
 }
+
+func TestEventReporter_FailureLimitIsPerCollector(t *testing.T) {
+	clock := newManualClock()
+	r, sink, log := newTestReporter(clock)
+	names := []string{"cpu", "diskio", "memory"}
+	for i := 0; i < 48*6; i++ {
+		for _, name := range names {
+			r.CollectorDisabled(name, "retry failed", clock.Now().Add(10*time.Minute))
+		}
+		clock.Advance(10 * time.Minute)
+	}
+	events := eventsOfType(sink.snapshot(), DisabledEventType)
+	if len(events) != 48*len(names) || len(log.snapshot()) != 48*len(names) {
+		t.Fatalf("events=%d lines=%d, want %d each", len(events), len(log.snapshot()), 48*len(names))
+	}
+	counts := map[string]int{}
+	for _, e := range events {
+		counts[e.Attrs["collector"]]++
+	}
+	for _, name := range names {
+		if counts[name] != 48 {
+			t.Errorf("%s: %d events, want 48", name, counts[name])
+		}
+	}
+}

@@ -29,6 +29,29 @@ func localOperatorIdentity() Identity {
 	return Identity{Source: sourceLocal, Subject: localOperatorSubject, Name: "Local operator"}
 }
 
+// sessionStore is accessed under Authenticator.mu.
+type sessionStore struct {
+	entries map[string]session
+}
+
+func (s *sessionStore) insert(id string, value session) { s.entries[id] = value }
+func (s *sessionStore) get(id string) (session, bool)   { value, ok := s.entries[id]; return value, ok }
+func (s *sessionStore) remove(id string)                { delete(s.entries, id) }
+func (s *sessionStore) revokeLocal() {
+	for id, value := range s.entries {
+		if value.localGeneration != nil {
+			s.remove(id)
+		}
+	}
+}
+func (s *sessionStore) sweep(now time.Time) {
+	for id, value := range s.entries {
+		if now.After(value.expiresAt) {
+			s.remove(id)
+		}
+	}
+}
+
 // sessionGrant is everything mintSession needs to create one human session.
 type sessionGrant struct {
 	identity Identity
@@ -64,11 +87,7 @@ func (a *Authenticator) mintSession(w http.ResponseWriter, r *http.Request, gran
 	ttl := a.sessionTTL(grant.identity.Source)
 	a.mu.Lock()
 	if grant.revokeLocal {
-		for id, s := range a.sessions {
-			if s.localGeneration != nil {
-				delete(a.sessions, id)
-			}
-		}
+		a.sessions.revokeLocal()
 	}
 	if err == nil {
 		a.sweepLocked()
@@ -83,7 +102,7 @@ func (a *Authenticator) mintSession(w http.ResponseWriter, r *http.Request, gran
 			generation := *grant.generation
 			stored.localGeneration = &generation
 		}
-		a.sessions[sid] = stored
+		a.sessions.insert(sid, stored)
 	}
 	a.mu.Unlock()
 	if err != nil {

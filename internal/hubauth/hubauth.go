@@ -156,7 +156,7 @@ type Authenticator struct {
 	allow               Allowlist
 	maxPending          int
 	maxPendingPerSource int
-	sessions            map[string]session
+	sessions            sessionStore
 	pendings            map[string]pending
 	// enrollment is the single in-flight ADR-0025 web setup, if any.
 	enrollment *setupEnrollment
@@ -205,7 +205,7 @@ func newAuthenticator(ctx context.Context, cfg Config, local *LocalStore) (*Auth
 		issuer:   cfg.Issuer,
 		allow:    cfg.Allowlist,
 		local:    local,
-		sessions: map[string]session{},
+		sessions: sessionStore{entries: map[string]session{}},
 		pendings: map[string]pending{},
 		now:      time.Now,
 	}
@@ -290,7 +290,7 @@ func (a *Authenticator) Identity(r *http.Request) (Identity, bool) {
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	s, ok := a.sessions[cookie.Value]
+	s, ok := a.sessions.get(cookie.Value)
 	if !ok {
 		return Identity{}, false
 	}
@@ -301,14 +301,14 @@ func (a *Authenticator) Identity(r *http.Request) (Identity, bool) {
 		// Re-checked on every request, so removing an identity from the
 		// allowlist ends its session now instead of when the TTL runs out.
 		if !a.allow.Allows(s.identity.Subject, s.identity.Email, s.emailVerified) {
-			delete(a.sessions, cookie.Value)
+			a.sessions.remove(cookie.Value)
 			slog.Warn("authentication event", "event", "auth_session_revoked", "method", "oidc", "issuer", a.issuer, "subject", s.identity.Subject, "ip", websecurity.ClientIPString(r), "reason", "no_longer_allowlisted")
 			return Identity{}, false
 		}
 		s.identity.allowed = true
 	}
 	if s.localGeneration != nil && !a.local.generationValid(*s.localGeneration) {
-		delete(a.sessions, cookie.Value)
+		a.sessions.remove(cookie.Value)
 		return Identity{}, false
 	}
 	return s.identity, true
@@ -327,11 +327,11 @@ func (a *Authenticator) SessionExpired(r *http.Request) bool {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	s, ok := a.sessions[cookie.Value]
+	s, ok := a.sessions.get(cookie.Value)
 	if !ok || !a.now().After(s.expiresAt) {
 		return false
 	}
-	delete(a.sessions, cookie.Value)
+	a.sessions.remove(cookie.Value)
 	return true
 }
 
@@ -762,7 +762,7 @@ func (a *Authenticator) handleLogout(w http.ResponseWriter, r *http.Request) {
 	identity, hasIdentity := a.Identity(r)
 	if cookie, err := r.Cookie(sessionCookie); err == nil && cookie.Value != "" {
 		a.mu.Lock()
-		delete(a.sessions, cookie.Value)
+		a.sessions.remove(cookie.Value)
 		a.mu.Unlock()
 	}
 	http.SetCookie(w, a.expiredCookie(sessionCookie))
@@ -794,11 +794,7 @@ func (a *Authenticator) handleMe(w http.ResponseWriter, r *http.Request) {
 // write paths so an idle hub does not keep a goroutine alive just to tidy up.
 func (a *Authenticator) sweepLocked() {
 	now := a.now()
-	for id, s := range a.sessions {
-		if now.After(s.expiresAt) {
-			delete(a.sessions, id)
-		}
-	}
+	a.sessions.sweep(now)
 	for state, p := range a.pendings {
 		if now.After(p.expiresAt) {
 			delete(a.pendings, state)

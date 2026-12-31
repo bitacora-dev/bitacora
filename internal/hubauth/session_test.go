@@ -16,15 +16,23 @@ import (
 )
 
 // TestSessionsAreMintedOnlyByMintSession enforces ADR-0035 §6: one function
-// creates every human session. Any other function in this package that
-// stores into the session map, or builds a session value, fails the test.
+// creates every human session. The session map lives inside sessionStore and
+// only its methods may touch the map; its insert method must have exactly one
+// caller, mintSession; and only mintSession may build a session value (literal,
+// new(session) or a var of type session).
+//
+// It is a syntactic check over the package's non-test files, not a proof. It
+// does not catch a method value taken and called later (f := s.insert; f(...)),
+// reflection or unsafe, a value copied from an existing session and mutated,
+// or a second type that wraps its own map of sessions.
 func TestSessionsAreMintedOnlyByMintSession(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	fset := token.NewFileSet()
-	minters := map[string]bool{}
+	violations := map[string]bool{}
+	var insertCallers []string
 	for _, name := range files {
 		if strings.HasSuffix(name, "_test.go") {
 			continue
@@ -42,36 +50,66 @@ func TestSessionsAreMintedOnlyByMintSession(t *testing.T) {
 			if !ok || fn.Body == nil {
 				continue
 			}
+			isStoreMethod := receiverType(fn) == "sessionStore"
+			isMinter := receiverType(fn) == "Authenticator" && fn.Name.Name == "mintSession"
+			where := name + ": " + fn.Name.Name
 			ast.Inspect(fn.Body, func(node ast.Node) bool {
 				switch n := node.(type) {
-				case *ast.AssignStmt:
-					for _, lhs := range n.Lhs {
-						if index, ok := lhs.(*ast.IndexExpr); ok && selects(index.X, "sessions") {
-							minters[name+": "+fn.Name.Name+" (stores into sessions)"] = fn.Name.Name == "mintSession"
-						}
+				case *ast.SelectorExpr:
+					if n.Sel.Name == "entries" && !isStoreMethod {
+						violations[where+" (touches the session map outside sessionStore)"] = true
+					}
+				case *ast.CallExpr:
+					if selects(n.Fun, "insert") {
+						insertCallers = append(insertCallers, where)
+					}
+					if ident, ok := n.Fun.(*ast.Ident); ok && ident.Name == "new" && len(n.Args) == 1 && isSessionType(n.Args[0]) && !isMinter {
+						violations[where+" (new(session))"] = true
 					}
 				case *ast.CompositeLit:
-					if ident, ok := n.Type.(*ast.Ident); ok && ident.Name == "session" {
-						minters[name+": "+fn.Name.Name+" (builds a session)"] = fn.Name.Name == "mintSession"
+					if isSessionType(n.Type) && !isMinter {
+						violations[where+" (builds a session literal)"] = true
+					}
+				case *ast.ValueSpec:
+					if isSessionType(n.Type) && !isMinter {
+						violations[where+" (declares a session variable)"] = true
 					}
 				}
 				return true
 			})
 		}
 	}
-	if len(minters) == 0 {
-		t.Fatal("found no place that creates a session; the check is not looking at the right code")
+	if len(insertCallers) != 1 || insertCallers[0] != "session.go: mintSession" {
+		t.Errorf("sessionStore.insert must have exactly one caller, mintSession in session.go; got %v", insertCallers)
 	}
 	var offenders []string
-	for site, isMinter := range minters {
-		if !isMinter {
-			offenders = append(offenders, site)
-		}
+	for site := range violations {
+		offenders = append(offenders, site)
 	}
 	sort.Strings(offenders)
 	if len(offenders) > 0 {
-		t.Fatalf("sessions must be created only by mintSession (ADR-0035 §6); also created in:\n  %s", strings.Join(offenders, "\n  "))
+		t.Fatalf("sessions must be created only by mintSession (ADR-0035 §6); also created or stored in:\n  %s", strings.Join(offenders, "\n  "))
 	}
+}
+
+// receiverType is the receiver's type name of a method, or "" for a function.
+func receiverType(fn *ast.FuncDecl) string {
+	if fn.Recv == nil || len(fn.Recv.List) == 0 {
+		return ""
+	}
+	expr := fn.Recv.List[0].Type
+	if star, ok := expr.(*ast.StarExpr); ok {
+		expr = star.X
+	}
+	if ident, ok := expr.(*ast.Ident); ok {
+		return ident.Name
+	}
+	return ""
+}
+
+func isSessionType(expr ast.Expr) bool {
+	ident, ok := expr.(*ast.Ident)
+	return ok && ident.Name == "session"
 }
 
 func selects(expr ast.Expr, field string) bool {
@@ -106,7 +144,7 @@ func TestMintSessionRefusesAnInconsistentGrant(t *testing.T) {
 			if len(rec.Result().Cookies()) != 0 {
 				t.Error("a refused grant still set a cookie")
 			}
-			if len(auth.sessions) != 0 {
+			if len(auth.sessions.entries) != 0 {
 				t.Error("a refused grant still stored a session")
 			}
 		})

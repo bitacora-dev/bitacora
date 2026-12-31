@@ -125,7 +125,7 @@ func storedSession(t *testing.T, auth *Authenticator, cookie *http.Cookie) sessi
 	t.Helper()
 	auth.mu.Lock()
 	defer auth.mu.Unlock()
-	s, ok := auth.sessions[cookie.Value]
+	s, ok := auth.sessions.get(cookie.Value)
 	if !ok {
 		t.Fatal("the session cookie names no stored session")
 	}
@@ -396,7 +396,7 @@ func TestCharacterizeSetupAndRecoverySession(t *testing.T) {
 			assertSessionCookie(t, cookie, !insecure, DefaultSessionTTL, now, 0)
 
 			auth.mu.Lock()
-			_, oldStillStored := auth.sessions[oldCookie.Value]
+			_, oldStillStored := auth.sessions.get(oldCookie.Value)
 			auth.mu.Unlock()
 			if oldStillStored {
 				t.Error("redeeming a recovery token left the previous local session in the store")

@@ -12,6 +12,7 @@ import (
 type signallingReporter struct {
 	*EventReporter
 	calls chan string
+	late  chan struct{}
 }
 
 func (s *signallingReporter) CollectorError(name string, err error) {
@@ -29,6 +30,20 @@ func (s *signallingReporter) CollectorRecovered(name string) {
 	s.calls <- "recovered"
 }
 
+func (s *signallingReporter) CollectorLateResult(name string, err error) {
+	s.EventReporter.CollectorLateResult(name, err)
+	s.late <- struct{}{}
+}
+
+func (s *signallingReporter) waitLate(t *testing.T) {
+	t.Helper()
+	select {
+	case <-s.late:
+	case <-time.After(harnessGuard):
+		t.Fatal("runtime did not report the abandoned result")
+	}
+}
+
 func (s *signallingReporter) wait(t *testing.T, want string) {
 	t.Helper()
 	select {
@@ -36,7 +51,7 @@ func (s *signallingReporter) wait(t *testing.T, want string) {
 		if got != want {
 			t.Fatalf("lifecycle call = %q, want %q", got, want)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(harnessGuard):
 		t.Fatalf("no %q lifecycle call", want)
 	}
 }
@@ -62,6 +77,7 @@ func testFortyEightHoursOfFailure(t *testing.T, random float64, wantRetries, wan
 	reporter := &signallingReporter{
 		EventReporter: &EventReporter{Sink: sink, HostID: "host-quarry-01", Logf: log.Logf, Now: clock.Now},
 		calls:         make(chan string, 4096),
+		late:          make(chan struct{}, 4096),
 	}
 	c := newStepCollector("diskio", "block")
 	rt := &Runtime{Clock: clock, Sink: noopSink{}, Events: reporter, Rand: func() float64 { return random }}
@@ -86,7 +102,10 @@ func testFortyEightHoursOfFailure(t *testing.T, random float64, wantRetries, wan
 	// The abandoned call finally returns; from now on every retry fails fast.
 	c.release <- struct{}{}
 	c.waitReturn(t)
-	waitFor(t, func() bool { return len(linesContaining(log.snapshot(), "returned after cancellation")) == 1 })
+	reporter.waitLate(t)
+	if got := len(linesContaining(log.snapshot(), "returned after cancellation")); got != 1 {
+		t.Fatalf("late result journal lines = %d, want 1", got)
+	}
 
 	retries := 0
 	for clock.Now().Add(wait).Sub(start) <= 48*time.Hour {
@@ -140,7 +159,7 @@ func TestRetry_FlappingForFortyEightHours(t *testing.T) {
 		logTimes = append(logTimes, clock.Now())
 		log.Logf(format, args...)
 	}
-	reporter := &signallingReporter{EventReporter: &EventReporter{Sink: sink, HostID: "host-quarry-01", Logf: logf, Now: clock.Now}, calls: make(chan string, 4096)}
+	reporter := &signallingReporter{EventReporter: &EventReporter{Sink: sink, HostID: "host-quarry-01", Logf: logf, Now: clock.Now}, calls: make(chan string, 4096), late: make(chan struct{}, 4096)}
 	c := newStepCollector("diskio", "block")
 	rt := &Runtime{Clock: clock, Sink: noopSink{}, Events: reporter, Rand: func() float64 { return 0.5 }}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -161,7 +180,10 @@ func TestRetry_FlappingForFortyEightHours(t *testing.T) {
 	wait := clock.waitTicker(t)
 	c.release <- struct{}{}
 	c.waitReturn(t)
-	waitFor(t, func() bool { return len(linesContaining(log.snapshot(), "returned after cancellation")) == 1 })
+	reporter.waitLate(t)
+	if got := len(linesContaining(log.snapshot(), "returned after cancellation")); got != 1 {
+		t.Fatalf("late result journal lines = %d, want 1", got)
+	}
 	start := clock.Now()
 	cycles := 0
 	var steady time.Time
@@ -179,6 +201,7 @@ func TestRetry_FlappingForFortyEightHours(t *testing.T) {
 		wait = clock.waitTicker(t)
 		c.release <- struct{}{}
 		c.waitReturn(t)
+		reporter.waitLate(t)
 		cycles++
 		if wait == time.Hour && steady.IsZero() {
 			steady = clock.Now()

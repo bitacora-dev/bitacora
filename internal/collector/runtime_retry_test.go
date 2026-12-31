@@ -17,6 +17,13 @@ import (
 // the cool-down all fire only when the test advances the clock, so nothing
 // here depends on wall-clock sleeps.
 
+// harnessGuard bounds every wait on a runtime event. It never decides an
+// outcome: the tests advance the fake clock only after the event they wait
+// for (a ticker or deadline armed, a deadline released, an abandoned result
+// published), so the guard only turns a runtime that never gets there into a
+// failure with a message instead of a hang.
+const harnessGuard = 30 * time.Second
+
 // armedKind tells a ticker from a hard-timeout deadline in stepClock.armed.
 type armedKind int
 
@@ -26,8 +33,9 @@ const (
 )
 
 type armed struct {
-	kind armedKind
-	d    time.Duration
+	kind     armedKind
+	d        time.Duration
+	finished <-chan struct{}
 }
 
 // stepClock is a Clock (and TimeoutClock) whose time only moves on Advance.
@@ -35,11 +43,12 @@ type armed struct {
 // how a test knows the runtime has reached the point it waits for before it
 // moves time again.
 type stepClock struct {
-	mu        sync.Mutex
-	now       time.Time
-	tickers   []*stepTicker
-	deadlines []*stepDeadline
-	armed     chan armed
+	mu           sync.Mutex
+	now          time.Time
+	tickers      []*stepTicker
+	deadlines    []*stepDeadline
+	armed        chan armed
+	lastDeadline <-chan struct{}
 }
 
 func newStepClock() *stepClock {
@@ -65,9 +74,10 @@ func (t *stepTicker) Stop() {
 }
 
 type stepDeadline struct {
-	at     time.Time
-	cancel context.CancelCauseFunc
-	done   bool
+	at       time.Time
+	cancel   context.CancelCauseFunc
+	done     bool
+	finished chan struct{}
 }
 
 func (c *stepClock) Now() time.Time {
@@ -88,15 +98,16 @@ func (c *stepClock) NewTicker(d time.Duration) Ticker {
 func (c *stepClock) WithTimeout(parent context.Context, d time.Duration) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancelCause(parent)
 	c.mu.Lock()
-	dl := &stepDeadline{at: c.now.Add(d), cancel: cancel}
+	dl := &stepDeadline{at: c.now.Add(d), cancel: cancel, finished: make(chan struct{})}
 	c.deadlines = append(c.deadlines, dl)
 	c.mu.Unlock()
-	c.armed <- armed{kind: armedTimeout, d: d}
+	c.armed <- armed{kind: armedTimeout, d: d, finished: dl.finished}
 	return ctx, func() {
 		c.mu.Lock()
 		dl.done = true
 		c.mu.Unlock()
 		cancel(context.Canceled)
+		close(dl.finished)
 	}
 }
 
@@ -133,7 +144,7 @@ func (c *stepClock) waitArmed(t *testing.T) armed {
 	select {
 	case a := <-c.armed:
 		return a
-	case <-time.After(5 * time.Second):
+	case <-time.After(harnessGuard):
 		t.Fatal("the runtime never armed a ticker or deadline")
 		return armed{}
 	}
@@ -154,8 +165,23 @@ func (c *stepClock) waitDeadline(t *testing.T) time.Duration {
 	t.Helper()
 	for {
 		if a := c.waitArmed(t); a.kind == armedTimeout {
+			c.lastDeadline = a.finished
 			return a.d
 		}
+	}
+}
+
+// waitDeadlineFinished waits until collectOnce has released the deadline
+// waitDeadline last returned, which it does only after choosing the cycle's
+// outcome. Collect returning is not enough: the runtime has yet to receive
+// its result, and advancing the clock past the deadline in between would
+// make that cycle a timeout.
+func (c *stepClock) waitDeadlineFinished(t *testing.T) {
+	t.Helper()
+	select {
+	case <-c.lastDeadline:
+	case <-time.After(harnessGuard):
+		t.Fatal("runtime did not finish the collection deadline")
 	}
 }
 
@@ -171,9 +197,12 @@ type retryEvents struct {
 	disabled  []retryDisabled
 	recovered int
 	calls     chan string
+	late      chan struct{}
 }
 
-func newRetryEvents() *retryEvents { return &retryEvents{calls: make(chan string, 4096)} }
+func newRetryEvents() *retryEvents {
+	return &retryEvents{calls: make(chan string, 4096), late: make(chan struct{}, 4096)}
+}
 
 func (e *retryEvents) CollectorError(string, error) {
 	e.mu.Lock()
@@ -196,6 +225,18 @@ func (e *retryEvents) CollectorRecovered(string) {
 	e.calls <- "recovered"
 }
 
+// CollectorLateResult is called after the runtime publishes the abandoned result.
+func (e *retryEvents) CollectorLateResult(string, error) { e.late <- struct{}{} }
+
+func (e *retryEvents) waitLate(t *testing.T) {
+	t.Helper()
+	select {
+	case <-e.late:
+	case <-time.After(harnessGuard):
+		t.Fatal("runtime did not report the abandoned result")
+	}
+}
+
 func (e *retryEvents) wait(t *testing.T, want string) {
 	t.Helper()
 	select {
@@ -203,7 +244,7 @@ func (e *retryEvents) wait(t *testing.T, want string) {
 		if got != want {
 			t.Fatalf("lifecycle call = %q, want %q", got, want)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(harnessGuard):
 		t.Fatalf("no %q lifecycle call", want)
 	}
 }
@@ -287,8 +328,21 @@ func (c *stepCollector) waitReturn(t *testing.T) {
 	t.Helper()
 	select {
 	case <-c.returns:
-	case <-time.After(5 * time.Second):
+	case <-time.After(harnessGuard):
 		t.Fatal("collector call never returned")
+	}
+}
+
+// drainStarted drops the started entries of earlier calls. Call it only when
+// every earlier call has started, as the harness does once each has returned
+// or is blocked on release.
+func (c *stepCollector) drainStarted() {
+	for {
+		select {
+		case <-c.started:
+		default:
+			return
+		}
 	}
 }
 
@@ -297,7 +351,7 @@ func (c *stepCollector) waitStarted(t *testing.T) string {
 	select {
 	case s := <-c.started:
 		return s
-	case <-time.After(5 * time.Second):
+	case <-time.After(harnessGuard):
 		t.Fatal("collector call never started")
 		return ""
 	}
@@ -364,11 +418,24 @@ func startRetryHarness(t *testing.T, c *stepCollector) *retryHarness {
 }
 
 // timeoutCycle fires one scheduled cycle and lets its hard timeout expire.
-func (h *retryHarness) timeoutCycle() {
+// A cycle that starts a new Collect (wantStep is its queued step) lets the
+// deadline pass only once that call is running: collectOnce arms the deadline
+// before the call's goroutine runs, so expiring at once could leave the call
+// not yet started when the test counts it. A cycle that only waits for an
+// abandoned call (wantStep empty) starts nothing.
+func (h *retryHarness) timeoutCycle(wantStep string) {
 	h.t.Helper()
+	if wantStep != "" {
+		h.c.drainStarted()
+	}
 	h.tick()
 	if got := h.clock.waitDeadline(h.t); got != retryTimeout {
 		h.t.Fatalf("hard timeout = %s, want %s (ADR-0007: interval × 0.8)", got, retryTimeout)
+	}
+	if wantStep != "" {
+		if step := h.c.waitStarted(h.t); step != wantStep {
+			h.t.Fatalf("timed-out call step = %q, want %q", step, wantStep)
+		}
 	}
 	h.expire()
 	h.events.wait(h.t, "error")
@@ -381,6 +448,7 @@ func (h *retryHarness) cleanCycle() {
 	h.tick()
 	h.clock.waitDeadline(h.t)
 	h.c.waitReturn(h.t)
+	h.clock.waitDeadlineFinished(h.t)
 	if h.c.calls.Load() != before+1 {
 		h.t.Fatalf("collect calls = %d, want %d", h.c.calls.Load(), before+1)
 	}
@@ -390,18 +458,22 @@ func (h *retryHarness) cleanCycle() {
 // call that never returns, then two cycles that wait for it in vain.
 func (h *retryHarness) disableByTimeouts() time.Duration {
 	h.t.Helper()
-	h.timeoutCycle()
-	h.timeoutCycle()
-	h.timeoutCycle()
+	h.timeoutCycle("block")
+	h.timeoutCycle("")
+	h.timeoutCycle("")
 	h.events.wait(h.t, "disabled")
 	return h.clock.waitTicker(h.t)
 }
 
-// releaseAbandoned lets the call abandoned at its deadline finish.
+// releaseAbandoned lets the call abandoned at its deadline finish and waits
+// until the runtime has published its result. Collect returning is not
+// enough: until the result is published, a cool-down that ends counts the
+// call as still running and skips the retry, arming no deadline.
 func (h *retryHarness) releaseAbandoned() {
 	h.t.Helper()
 	h.c.release <- struct{}{}
 	h.c.waitReturn(h.t)
+	h.events.waitLate(h.t)
 }
 
 // retry advances through a cool-down of wait and lets the retry's Collect
@@ -596,10 +668,8 @@ func TestRetry_ShutdownDuringTheRetryReportsNothing(t *testing.T) {
 
 	c.queue("honour")
 	h.retry(wait)
-	if step := c.waitStarted(t); step != "block" {
-		// The first started entry is the abandoned call from the disable.
-		t.Fatalf("first call step = %q", step)
-	}
+	// disableByTimeouts already took the started entry of the abandoned
+	// "block" call, so the next one is the retry's.
 	if step := c.waitStarted(t); step != "honour" {
 		t.Fatalf("retry step = %q, want honour", step)
 	}

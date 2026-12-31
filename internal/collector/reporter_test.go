@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/bitacora-dev/bitacora/internal/schema"
@@ -360,51 +361,54 @@ func TestEventReporter_ScrubsUserPathsAndSecretsFromReasons(t *testing.T) {
 // the real runtime with the injected clock. Collect respects its context
 // but always needs longer than the hard timeout, which is how a loaded host
 // makes cpu or diskio miss their deadline (see TestRuntime_SlowSink...).
+// It runs in a testing/synctest bubble (see runtime_test.go).
 func TestRuntimeWithReporter_ThreeTimeoutsDisableWithOneLineAndOneEvent(t *testing.T) {
-	clock := &fakeClock{}
-	wall := newManualClock()
-	r, sink, log := newTestReporter(wall)
+	synctest.Test(t, func(t *testing.T) {
+		clock := &fakeClock{}
+		wall := newManualClock()
+		r, sink, log := newTestReporter(wall)
 
-	c := &scriptedCollector{
-		name: "cpu",
-		collect: func(ctx context.Context) error {
-			<-ctx.Done()
-			// Returns only after the deadline, the way a Collect stuck in a
-			// slow write does even when it honours cancellation.
-			time.Sleep(5 * time.Millisecond)
-			return ctx.Err()
-		},
-	}
-	rt := &Runtime{Clock: clock, Sink: noopSink{}, Events: r}
-	rt.Start(context.Background(), []Registration{{Collector: c, Interval: 50 * time.Millisecond, Timeout: 10 * time.Millisecond}})
-	defer rt.Close()
+		c := &scriptedCollector{
+			name: "cpu",
+			collect: func(ctx context.Context) error {
+				<-ctx.Done()
+				// Returns only after the deadline, the way a Collect stuck in a
+				// slow write does even when it honours cancellation.
+				time.Sleep(5 * time.Millisecond)
+				return ctx.Err()
+			},
+		}
+		rt := &Runtime{Clock: clock, Sink: noopSink{}, Events: r}
+		rt.Start(context.Background(), []Registration{{Collector: c, Interval: 50 * time.Millisecond, Timeout: 10 * time.Millisecond}})
+		defer rt.Close()
 
-	for i := 0; i < 3; i++ {
+		for i := 0; i < 3; i++ {
+			clock.tick()
+			waitFor(t, func() bool { return len(eventsOfType(sink.snapshot(), FailingEventType)) >= 1 })
+			time.Sleep(30 * time.Millisecond)
+			wall.Advance(10 * time.Second)
+		}
+		waitFor(t, func() bool { return len(eventsOfType(sink.snapshot(), DisabledEventType)) == 1 })
+
+		// More ticks after the disable must not run or report anything else.
 		clock.tick()
-		waitFor(t, func() bool { return len(eventsOfType(sink.snapshot(), FailingEventType)) >= 1 })
 		time.Sleep(30 * time.Millisecond)
-		wall.Advance(10 * time.Second)
-	}
-	waitFor(t, func() bool { return len(eventsOfType(sink.snapshot(), DisabledEventType)) == 1 })
 
-	// More ticks after the disable must not run or report anything else.
-	clock.tick()
-	time.Sleep(30 * time.Millisecond)
-
-	events := sink.snapshot()
-	if got := len(eventsOfType(events, DisabledEventType)); got != 1 {
-		t.Fatalf("disabled events = %d, want exactly 1", got)
-	}
-	if got := len(eventsOfType(events, FailingEventType)); got != 1 {
-		t.Fatalf("failing (timeout) events = %d, want exactly 1 for the streak", got)
-	}
-	lines := log.snapshot()
-	if got := len(linesContaining(lines, "disabled")); got != 1 {
-		t.Fatalf("disabled journal lines = %d, want exactly 1: %q", got, lines)
-	}
-	if len(linesContaining(lines, "timed out")) != 1 || len(linesContaining(lines, "next retry")) != 1 {
-		t.Fatalf("expected one timeout and one disable line: %q", lines)
-	}
+		events := sink.snapshot()
+		if got := len(eventsOfType(events, DisabledEventType)); got != 1 {
+			t.Fatalf("disabled events = %d, want exactly 1", got)
+		}
+		if got := len(eventsOfType(events, FailingEventType)); got != 1 {
+			t.Fatalf("failing (timeout) events = %d, want exactly 1 for the streak", got)
+		}
+		lines := log.snapshot()
+		if got := len(linesContaining(lines, "disabled")); got != 1 {
+			t.Fatalf("disabled journal lines = %d, want exactly 1: %q", got, lines)
+		}
+		if len(linesContaining(lines, "timed out")) != 1 || len(linesContaining(lines, "next retry")) != 1 {
+			t.Fatalf("expected one timeout and one disable line: %q", lines)
+		}
+	})
 }
 
 func waitFor(t *testing.T, cond func() bool) {
@@ -418,32 +422,38 @@ func waitFor(t *testing.T, cond func() bool) {
 	}
 }
 
+// TestRuntime_TimeoutRecoveryStartsNewFailure runs four cycles — timeout,
+// timeout, clean, timeout — on a real 1 ms deadline inside a testing/synctest
+// bubble, so the deadline fires only once collectOnce waits on it and the
+// abandoned call is always back before the next cycle's deadline.
 func TestRuntime_TimeoutRecoveryStartsNewFailure(t *testing.T) {
-	clock := newManualClock()
-	reporter, sink, _ := newTestReporter(clock)
-	rt := &Runtime{Clock: &fakeClock{}, Sink: noopSink{}, Events: reporter}
-	calls := 0
-	c := &scriptedCollector{name: "cpu", collect: func(ctx context.Context) error {
-		calls++
-		if calls != 3 {
-			<-ctx.Done()
-			return ctx.Err()
+	synctest.Test(t, func(t *testing.T) {
+		clock := newManualClock()
+		reporter, sink, _ := newTestReporter(clock)
+		rt := &Runtime{Clock: &fakeClock{}, Sink: noopSink{}, Events: reporter}
+		calls := 0
+		c := &scriptedCollector{name: "cpu", collect: func(ctx context.Context) error {
+			calls++
+			if calls != 3 {
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			return nil
+		}}
+		reg := Registration{Collector: c, Interval: time.Second, Timeout: time.Millisecond}
+		var ticker Ticker = newFakeTicker()
+		var state loopState
+		for i := 0; i < 4; i++ {
+			rt.collect(context.Background(), reg, &ticker, &state)
 		}
-		return nil
-	}}
-	reg := Registration{Collector: c, Interval: time.Second, Timeout: time.Millisecond}
-	var ticker Ticker = newFakeTicker()
-	var state loopState
-	for i := 0; i < 4; i++ {
-		rt.collect(context.Background(), reg, &ticker, &state)
-	}
-	events := sink.snapshot()
-	if got := len(eventsOfType(events, FailingEventType)); got != 2 {
-		t.Errorf("failing events = %d, want 2", got)
-	}
-	if got := len(eventsOfType(events, RecoveredEventType)); got != 1 {
-		t.Errorf("recovered events = %d, want 1", got)
-	}
+		events := sink.snapshot()
+		if got := len(eventsOfType(events, FailingEventType)); got != 2 {
+			t.Errorf("failing events = %d, want 2", got)
+		}
+		if got := len(eventsOfType(events, RecoveredEventType)); got != 1 {
+			t.Errorf("recovered events = %d, want 1", got)
+		}
+	})
 }
 
 // CollectorLateResult writes one journal line for the first late result of

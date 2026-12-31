@@ -94,14 +94,21 @@ func runRetryBudget(t *testing.T, name string, interval, timeout time.Duration) 
 	events.wait(t, "disabled")
 	disabledAt := clock.Now()
 	wait := clock.next(t, budgetTicker)
+	// Release the call abandoned at its deadline and wait until the runtime
+	// has published its result, not just until Collect returned: collectOnce
+	// sends on its done channel after Collect returns, and a cool-down that
+	// ends in between finds the call still running and skips the retry
+	// (runtime.go, coolDown). The runtime reports CollectorLateResult only
+	// after that send, so from here the first retry always runs.
 	close(c.release)
-	<-c.returned
+	recv(t, c.returned, "return of the abandoned Collect")
+	events.wait(t, "late")
 
 	perHour := map[int]int{}
 	for clock.Now().Add(wait).Sub(disabledAt) <= 48*time.Hour {
 		clock.Advance(wait)
 		clock.next(t, budgetDeadline)
-		<-c.returned
+		recv(t, c.returned, "return of the retry's Collect")
 		events.wait(t, "disabled")
 		wait = clock.next(t, budgetTicker)
 		retries++
@@ -122,6 +129,20 @@ const (
 	budgetTicker budgetKind = iota
 	budgetDeadline
 )
+
+func (k budgetKind) String() string {
+	if k == budgetTicker {
+		return "ticker"
+	}
+	return "deadline"
+}
+
+// budgetHarnessGuard bounds every wait on a runtime event. It never decides
+// an outcome: the harness moves the fake clock only after the event it
+// waits for (a ticker or deadline armed, a lifecycle call, an abandoned
+// result published), so the guard only turns a runtime that never gets
+// there into a failure with a message instead of a hang.
+const budgetHarnessGuard = 30 * time.Second
 
 type budgetArmed struct {
 	kind budgetKind
@@ -211,18 +232,20 @@ func (c *budgetClock) Advance(d time.Duration) {
 	}
 }
 
-// next returns the duration of the next ticker or deadline of kind.
+// next returns the duration of the next ticker or deadline the runtime
+// arms, which must be of kind: one collector's loop arms them in a fixed
+// order, so anything else is the harness out of step with the runtime.
 func (c *budgetClock) next(t *testing.T, kind budgetKind) time.Duration {
 	t.Helper()
-	for {
-		select {
-		case a := <-c.armed:
-			if a.kind == kind {
-				return a.d
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("the runtime never armed the expected ticker or deadline")
+	select {
+	case a := <-c.armed:
+		if a.kind != kind {
+			t.Fatalf("the runtime armed a %s (%s), want a %s", a.kind, a.d, kind)
 		}
+		return a.d
+	case <-time.After(budgetHarnessGuard):
+		t.Fatalf("the runtime never armed a %s within %s", kind, budgetHarnessGuard)
+		return 0
 	}
 }
 
@@ -238,6 +261,7 @@ type budgetEvents struct{ calls chan string }
 func (e *budgetEvents) CollectorError(string, error)                { e.calls <- "error" }
 func (e *budgetEvents) CollectorDisabled(string, string, time.Time) { e.calls <- "disabled" }
 func (e *budgetEvents) CollectorRecovered(string)                   { e.calls <- "recovered" }
+func (e *budgetEvents) CollectorLateResult(string, error)           { e.calls <- "late" }
 
 func (e *budgetEvents) wait(t *testing.T, want string) {
 	t.Helper()
@@ -246,8 +270,17 @@ func (e *budgetEvents) wait(t *testing.T, want string) {
 		if got != want {
 			t.Fatalf("lifecycle call = %q, want %q", got, want)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatalf("no %q lifecycle call", want)
+	case <-time.After(budgetHarnessGuard):
+		t.Fatalf("no %q lifecycle call within %s", want, budgetHarnessGuard)
+	}
+}
+
+func recv(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(budgetHarnessGuard):
+		t.Fatalf("no %s within %s", what, budgetHarnessGuard)
 	}
 }
 

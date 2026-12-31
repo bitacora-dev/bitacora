@@ -747,7 +747,7 @@ func TestRetry_NoGoroutineLeak(t *testing.T) {
 
 	cancel()
 	rt.Close()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(harnessGuard)
 	for goruntime.NumGoroutine() > before && time.Now().Before(deadline) {
 		goruntime.Gosched()
 	}

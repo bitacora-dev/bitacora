@@ -125,12 +125,13 @@ totp() { # the current TOTP code for $totp_secret (RFC 6238, SHA-1, 30 s, 6 digi
 import base64, hashlib, hmac, struct, sys, time
 secret = sys.argv[1]
 key = base64.b32decode(secret + "=" * (-len(secret) % 8), casefold=True)
-digest = hmac.new(key, struct.pack(">Q", int(time.time()) // 30), hashlib.sha1).digest()
+digest = hmac.new(key, struct.pack(">Q", int(sys.argv[2])), hashlib.sha1).digest()
 offset = digest[-1] & 15
-print("%06d" % ((struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF) % 1000000))' "$totp_secret"
+print("%06d" % ((struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF) % 1000000))' "$totp_secret" "$1"
 }
+setup_step=$(( $(date +%s) / 30 ))
 curl -fsS -o /dev/null -H 'Content-Type: application/json' \
-  -d "{\"token\":\"$install_token\",\"enrollment_id\":\"$enrollment_id\",\"totp\":\"$(totp)\"}" "$HUB/auth/setup/complete" ||
+  -d "{\"token\":\"$install_token\",\"enrollment_id\":\"$enrollment_id\",\"totp\":\"$(totp "$setup_step")\"}" "$HUB/auth/setup/complete" ||
   fail "setup could not be completed"
 pass "first-run setup completed"
 
@@ -143,8 +144,16 @@ assert_eq "anonymous POST /v1/devices/pair is refused" \
 # Sign in as an operator does: local login with password and TOTP. The session
 # is a cookie, kept in a jar for every request below.
 JAR=$work/session.jar
+step "wait for a later TOTP step before signing in"
+for ((waited=0; waited<40; waited++)); do
+  login_step=$(( $(date +%s) / 30 ))
+  (( login_step > setup_step )) && break
+  sleep 1
+done
+(( login_step > setup_step )) || fail "TOTP step did not advance within 40 seconds"
+pass "TOTP step advanced after ${waited}s"
 curl -fsS -o /dev/null -c "$JAR" -H 'Content-Type: application/json' \
-  -d "{\"username\":\"ci\",\"password\":\"$password\",\"totp\":\"$(totp)\"}" "$HUB/auth/local/login" ||
+  -d "{\"username\":\"ci\",\"password\":\"$password\",\"totp\":\"$(totp "$login_step")\"}" "$HUB/auth/local/login" ||
   fail "local login with password and TOTP failed"
 assert_eq "GET /v1/auth/session reports the signed-in session" \
   "$(curl -fsS -b "$JAR" "$HUB/v1/auth/session" | json 'd["authenticated"]')" True

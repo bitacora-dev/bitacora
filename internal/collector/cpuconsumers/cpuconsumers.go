@@ -21,6 +21,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,8 +42,9 @@ const (
 	maxCgroups = 512
 	// maxStatRead bounds each cpu.stat read (ADR-0033 section 3).
 	maxStatRead = 4 << 10
-	// maxProcStatLine and maxPasswdRead bound the other two reads.
-	maxProcStatLine = 4 << 10
+	// maxProcStatRead bounds the cpu lines of /proc/stat (about 4000 CPUs)
+	// and maxPasswdRead the passwd file.
+	maxProcStatRead = 256 << 10
 	maxPasswdRead   = 1 << 20
 	// maxIDBytes is the longest id that leaves the host (ADR-0033 section 2).
 	maxIDBytes = 255
@@ -63,7 +65,28 @@ type Collector struct {
 
 	prev      *pass
 	lastReads int
-	buf       []byte
+
+	// Buffers kept across cycles so a cycle allocates little: the
+	// collector runs every 30 s for the life of the agent, and garbage is
+	// what grows a Go process's RSS (ADR-0024).
+	buf     []byte             // one cpu.stat read
+	host    []byte             // the cpu lines of /proc/stat
+	dirents []byte             // getdents buffer (fs_linux.go)
+	names   []string           // one directory listing
+	nodes   []node             // the walk
+	levels  [2][]node          // the walk's current and next level
+	spare   map[string]cpuStat // the cgroup map of two passes ago, reused
+	pathBuf []byte             // builds a child path before interning it
+	// paths interns cgroup paths across cycles (old, this cycle's): the
+	// same ~100 strings would otherwise be rebuilt every 30 s.
+	paths, nextPaths map[string]string
+	counted          []bool
+	deltas           []cpuStat
+	rows             []row
+	// users caches pw_name by uid until the passwd file's size or mtime
+	// changes.
+	users      map[string]string
+	usersStamp [2]int64
 }
 
 // pass is everything one cycle read: the window end, the host counters and
@@ -115,6 +138,7 @@ func (c *Collector) Init(ctx context.Context, cfg collector.Config, host *collec
 		return fmt.Errorf("cgroup v2 unified hierarchy not mounted at %s", c.cgroupRoot)
 	}
 	c.buf = make([]byte, maxStatRead)
+	c.host = make([]byte, 8<<10)
 	c.prev = nil
 	return nil
 }
@@ -138,7 +162,7 @@ func (c *Collector) Collect(ctx context.Context, sink collector.Sink) error {
 		return err
 	}
 	now := c.now()
-	host, err := readHostTimes(c.procStat)
+	host, err := c.readHostTimes()
 	if err != nil {
 		return fmt.Errorf("reading %s: %w", c.procStat, err)
 	}
@@ -147,18 +171,25 @@ func (c *Collector) Collect(ctx context.Context, sink collector.Sink) error {
 		return err
 	}
 
-	cur := &pass{at: now, host: host, cgroups: make(map[string]cpuStat, len(tree.nodes))}
+	cgroups := c.spare
+	if cgroups == nil {
+		cgroups = make(map[string]cpuStat, len(tree.nodes))
+	}
+	clear(cgroups)
+	c.spare = nil
 	for _, n := range tree.nodes {
 		if n.read {
-			cur.cgroups[n.path] = n.stat
+			cgroups[n.path] = n.stat
 		}
 	}
+	cur := &pass{at: now, host: host, cgroups: cgroups}
 	prev := c.prev
 	c.prev = cur
 	if prev == nil {
 		return nil
 	}
 	inv, ok := c.snapshot(prev, cur, tree)
+	c.spare = prev.cgroups
 	if !ok {
 		return nil
 	}
@@ -194,14 +225,24 @@ type tree struct {
 // (ADR-0033 sections 1 and 3). It stops reading at maxCgroups; whatever is
 // left stays inside its parent's counter.
 func (c *Collector) walk(ctx context.Context) (tree, error) {
-	var t tree
-	level, err := c.children("", -1, 1)
+	t := tree{nodes: c.nodes[:0]}
+	defer func() { c.nodes = t.nodes[:0] }()
+	if c.nextPaths == nil {
+		c.nextPaths = make(map[string]string)
+	}
+	clear(c.nextPaths)
+	level, next := c.levels[0][:0], c.levels[1][:0]
+	defer func() {
+		c.levels[0], c.levels[1] = level[:0], next[:0]
+		c.paths, c.nextPaths = c.nextPaths, c.paths
+	}()
+	level, err := c.children(level, "", -1, 1)
 	if err != nil {
 		return t, fmt.Errorf("listing %s: %w", c.cgroupRoot, err)
 	}
 	reads := 0
 	for len(level) > 0 {
-		var next []node
+		next = next[:0]
 		for _, n := range level {
 			if err := ctx.Err(); err != nil {
 				return t, err
@@ -233,16 +274,15 @@ func (c *Collector) walk(ctx context.Context) (tree, error) {
 				t.unreadable = true
 			}
 			if n.read && descends(n) {
-				kids, err := c.children(n.path, idx, n.depth+1)
-				if err == nil {
+				before := len(next)
+				if next, err = c.children(next, n.path, idx, n.depth+1); err == nil {
 					n.descended = true
-					n.hasChildren = len(kids) > 0
-					next = append(next, kids...)
+					n.hasChildren = len(next) > before
 				}
 			}
 			t.nodes = append(t.nodes, n)
 		}
-		level = next
+		level, next = next, level
 	}
 	c.lastReads = reads
 	return t, nil
@@ -265,38 +305,55 @@ func descends(n node) bool {
 	}
 }
 
-// children lists the child cgroups of rel in name order.
-func (c *Collector) children(rel string, parent, depth int) ([]node, error) {
-	entries, err := os.ReadDir(filepath.Join(c.cgroupRoot, filepath.FromSlash(rel)))
-	if err != nil {
-		return nil, err
+// children appends the child cgroups of rel to out, in name order.
+func (c *Collector) children(out []node, rel string, parent, depth int) ([]node, error) {
+	dir := c.cgroupRoot
+	if rel != "" {
+		dir += "/" + rel
 	}
-	var out []node
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
+	var err error
+	c.names, err = c.listDirs(dir, c.names[:0])
+	if err != nil {
+		return out, err
+	}
+	slices.Sort(c.names)
+	for _, name := range c.names {
+		c.pathBuf = c.pathBuf[:0]
+		if rel != "" {
+			c.pathBuf = append(append(c.pathBuf, rel...), '/')
 		}
-		out = append(out, node{path: path.Join(rel, e.Name()), depth: depth, parent: parent})
+		c.pathBuf = append(c.pathBuf, name...)
+		out = append(out, node{path: c.intern(c.pathBuf), depth: depth, parent: parent})
 	}
 	return out, nil
+}
+
+// intern returns the string for b, reusing last cycle's copy when there is
+// one. The lookups convert without allocating; only new paths allocate.
+func (c *Collector) intern(b []byte) string {
+	p, ok := c.paths[string(b)]
+	if !ok {
+		if p, ok = c.nextPaths[string(b)]; !ok {
+			p = string(b)
+		}
+	}
+	c.nextPaths[p] = p
+	return p
 }
 
 // readCPUStat reads at most maxStatRead bytes of a cgroup's cpu.stat and
 // parses the three counters ADR-0033 uses.
 func (c *Collector) readCPUStat(rel string) (cpuStat, error) {
-	f, err := os.Open(filepath.Join(c.cgroupRoot, filepath.FromSlash(rel), "cpu.stat"))
+	n, err := readInto(c.cgroupRoot+"/"+rel+"/cpu.stat", c.buf)
 	if err != nil {
-		return cpuStat{}, err
-	}
-	defer f.Close()
-	n, err := io.ReadFull(f, c.buf)
-	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
 		return cpuStat{}, err
 	}
 	var st cpuStat
 	found := 0
-	for _, line := range bytes.Split(c.buf[:n], []byte{'\n'}) {
-		key, value, ok := bytes.Cut(line, []byte{' '})
+	for rest := c.buf[:n]; len(rest) > 0; {
+		var line []byte
+		line, rest, _ = bytes.Cut(rest, newline)
+		key, value, ok := bytes.Cut(line, space)
 		if !ok {
 			continue
 		}
@@ -311,9 +368,9 @@ func (c *Collector) readCPUStat(rel string) (cpuStat, error) {
 		default:
 			continue
 		}
-		v, err := strconv.ParseUint(string(bytes.TrimSpace(value)), 10, 64)
-		if err != nil {
-			return cpuStat{}, fmt.Errorf("parsing %s of %s: %w", key, rel, err)
+		v, ok := parseUint(value)
+		if !ok {
+			return cpuStat{}, fmt.Errorf("cpu.stat of %s: bad %s", rel, key)
 		}
 		*dst = v
 		found++
@@ -324,51 +381,81 @@ func (c *Collector) readCPUStat(rel string) (cpuStat, error) {
 	return st, nil
 }
 
+var (
+	newline = []byte{'\n'}
+	space   = []byte{' '}
+)
+
+// parseUint parses an unsigned decimal without allocating.
+func parseUint(b []byte) (uint64, bool) {
+	b = bytes.TrimSpace(b)
+	if len(b) == 0 || len(b) > 20 {
+		return 0, false
+	}
+	var v uint64
+	for _, ch := range b {
+		if ch < '0' || ch > '9' {
+			return 0, false
+		}
+		d := uint64(ch - '0')
+		if v > (math.MaxUint64-d)/10 {
+			return 0, false
+		}
+		v = v*10 + d
+	}
+	return v, true
+}
+
 // readHostTimes reads the aggregate cpu line and counts the per-CPU lines
 // of /proc/stat, stopping at the first line that is not a cpu line (the
-// long intr line is never read). Busy time is exactly the cpu collector's
+// long intr line is never parsed). Busy time is exactly the cpu collector's
 // definition, so the breakdown adds up to the figure the Processor cell
 // already shows (ADR-0033 section 4): user + nice + system + irq + softirq
 // + steal; idle and iowait are idle; guest and guest_nice are already in
 // user and nice.
-func readHostTimes(p string) (hostTimes, error) {
-	f, err := os.Open(p)
+func (c *Collector) readHostTimes() (hostTimes, error) {
+	n, err := readInto(c.procStat, c.host)
 	if err != nil {
 		return hostTimes{}, err
 	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 512), maxProcStatLine)
+	data := c.host[:n]
+	// The cpu lines must fit; a host with so many CPUs that they do not
+	// gets a bigger buffer once, kept for the next cycles.
+	if n == len(c.host) && bytes.HasPrefix(data[bytes.LastIndexByte(data, '\n')+1:], []byte("cpu")) && len(c.host) < maxProcStatRead {
+		c.host = make([]byte, min(2*len(c.host), maxProcStatRead))
+		return c.readHostTimes()
+	}
 	var h hostTimes
 	seenTotal := false
-	for sc.Scan() {
-		line := sc.Text()
-		if !strings.HasPrefix(line, "cpu") {
+	for rest := data; len(rest) > 0; {
+		var line []byte
+		var complete bool
+		line, rest, complete = bytes.Cut(rest, newline)
+		if !complete || !bytes.HasPrefix(line, []byte("cpu")) {
 			break
 		}
-		fields := strings.Fields(line)
-		if fields[0] != "cpu" {
+		if len(line) > 3 && line[3] != ' ' {
 			h.online++
 			continue
 		}
-		if len(fields) < 9 {
-			return hostTimes{}, fmt.Errorf("short cpu line: %q", line)
-		}
 		var v [8]uint64
+		fields := line[3:]
 		for i := range v {
-			n, err := strconv.ParseUint(fields[i+1], 10, 64)
-			if err != nil {
-				return hostTimes{}, fmt.Errorf("parsing cpu line: %w", err)
+			fields = bytes.TrimLeft(fields, " ")
+			end := bytes.IndexByte(fields, ' ')
+			if end < 0 {
+				end = len(fields)
 			}
-			v[i] = n
+			num, ok := parseUint(fields[:end])
+			if !ok {
+				return hostTimes{}, fmt.Errorf("parsing cpu line %q", line)
+			}
+			v[i], fields = num, fields[end:]
 		}
 		user, nice, system, idle, iowait, irq, softirq, steal := v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]
 		h.busy = user + nice + system + irq + softirq + steal
 		h.total = h.busy + idle + iowait
 		seenTotal = true
-	}
-	if err := sc.Err(); err != nil && !errors.Is(err, bufio.ErrTooLong) {
-		return hostTimes{}, err
 	}
 	if !seenTotal || h.online == 0 {
 		return hostTimes{}, fmt.Errorf("no cpu lines")
@@ -408,8 +495,10 @@ func (c *Collector) snapshot(prev, cur *pass, t tree) (schema.Inventory, bool) {
 	// parent. A child of an uncounted parent is not counted either, or its
 	// consumption would appear twice (once in its row, once in the
 	// grandparent's residual).
-	counted := make([]bool, len(t.nodes))
-	delta := make([]cpuStat, len(t.nodes))
+	counted := slices.Grow(c.counted[:0], len(t.nodes))[:len(t.nodes)]
+	clear(counted)
+	delta := slices.Grow(c.deltas[:0], len(t.nodes))[:len(t.nodes)]
+	c.counted, c.deltas = counted, delta
 	for i := range t.nodes {
 		n := &t.nodes[i]
 		if !n.read || (n.parent >= 0 && !counted[n.parent]) {
@@ -423,7 +512,8 @@ func (c *Collector) snapshot(prev, cur *pass, t tree) (schema.Inventory, bool) {
 		delta[i] = cpuStat{n.stat.usage - before.usage, n.stat.user - before.user, n.stat.system - before.system}
 	}
 
-	var rows []row
+	rows := c.rows[:0]
+	defer func() { c.rows = rows[:0] }()
 	for i := range t.nodes {
 		if !counted[i] {
 			continue
@@ -650,19 +740,29 @@ func dockerScopeID(name string) (string, bool) {
 }
 
 // userNames resolves pw_name for the user slices among the published rows,
+// from a uid -> name cache rebuilt only when the file's size or mtime changes,
 // reading at most maxPasswdRead bytes of the passwd file. Only the name:
 // never GECOS, which usually holds a real name, phone or office (ADR-0033
 // section 2). An unreadable file or an unknown uid just leaves user_name
 // out.
 func (c *Collector) userNames(rows []row) map[string]string {
-	want := map[string]bool{}
+	want := false
 	for _, r := range rows {
-		if kind, uid, _ := classify(r.node.path); kind == schema.CPUConsumerUserSlice {
-			want[uid] = true
+		if kind, _, _ := classify(r.node.path); kind == schema.CPUConsumerUserSlice {
+			want = true
+			break
 		}
 	}
-	if len(want) == 0 {
+	if !want {
 		return nil
+	}
+	info, err := os.Stat(c.passwd)
+	if err != nil {
+		return nil
+	}
+	stamp := [2]int64{info.Size(), info.ModTime().UnixNano()}
+	if c.users != nil && stamp == c.usersStamp {
+		return c.users
 	}
 	f, err := os.Open(c.passwd)
 	if err != nil {
@@ -673,12 +773,16 @@ func (c *Collector) userNames(rows []row) map[string]string {
 	sc := bufio.NewScanner(io.LimitReader(f, maxPasswdRead))
 	for sc.Scan() {
 		fields := strings.SplitN(sc.Text(), ":", 4)
-		if len(fields) < 3 || !want[fields[2]] {
+		if len(fields) < 3 {
+			continue
+		}
+		if _, err := strconv.ParseUint(fields[2], 10, 32); err != nil {
 			continue
 		}
 		if name := sanitizeID(fields[0]); name != "" {
 			names[fields[2]] = name
 		}
 	}
+	c.users, c.usersStamp = names, stamp
 	return names
 }

@@ -478,3 +478,31 @@ func TestBackstopEvictsFromTheHeaviestSourceNotTheOldestLoginOverall(t *testing.
 		t.Fatalf("the light source's login ended with %d after the backstop filled, want 200", done.StatusCode)
 	}
 }
+
+func TestUnverifiedEmailCannotGrantOrRetainSession(t *testing.T) {
+	emailOnly := mustAllowlist(t, nil, []string{"operator@example.test"})
+	tweak := func(p *oidctest.Provider) { p.EmailVerified = false }
+	t.Run("email alone cannot grant", func(t *testing.T) {
+		hub := newTestHubWith(t, emailOnly, tweak)
+		_, _, session := hub.signInStatus(t)
+		if session {
+			t.Fatal("unverified email granted a session")
+		}
+	})
+	t.Run("removing subject revokes session", func(t *testing.T) {
+		hub := newTestHubWith(t, mustAllowlist(t, []string{"test-subject"}, nil), tweak)
+		_, _, session := hub.signInStatus(t)
+		if !session {
+			t.Fatal("allowlisted subject did not get a session")
+		}
+		hub.auth.SetAllowlist(emailOnly)
+		resp, err := hub.direct.Get(hub.server.URL + "/auth/me")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("got %d, want revoked session", resp.StatusCode)
+		}
+	})
+}

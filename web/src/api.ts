@@ -195,6 +195,21 @@ export interface Summary {
   // yet; typed so the contract is explicit.
   services?: ServiceSummary[];
   runners?: RunnerSummary[];
+  // Collectors the agent stopped while running (ADR-0007: disabled after
+  // the third consecutive timeout) that have not reported or recovered
+  // since. Absent from an older hub, which reads as "no known stop".
+  collector_stops?: CollectorStop[];
+}
+
+// CollectorStop names a collector whose reading the agent stopped, and
+// since when. The agent retries it after a cool-down (ADR-0036); retry_at is
+// the next retry it announced, absent from agents that do not retry. An
+// agent restart always resumes it.
+export interface CollectorStop {
+  collector: string;
+  since: string;
+  reason?: string;
+  retry_at?: string;
 }
 
 export type ScheduledJobState = "on_time" | "overdue" | "never_run" | "undeclared" | "running" | "timer_inactive";
@@ -389,6 +404,22 @@ export async function fetchSummary(hostID: string, windowStr = "15m"): Promise<S
   return res.json();
 }
 
+// HubRequestError is an answer from the hub that was not a success. Its
+// message carries the status only: the request URL holds the host id and the
+// response body is the hub's untranslated diagnostic, and neither belongs in
+// a message the panel may print.
+export class HubRequestError extends Error {
+  readonly status: number;
+  readonly body: string;
+
+  constructor(status: number, body: string) {
+    super(`hub answered ${status}`);
+    this.name = "HubRequestError";
+    this.status = status;
+    this.body = body;
+  }
+}
+
 export async function fetchEventHistory(hostID: string, query: EventHistoryQuery): Promise<EventHistory> {
   const params = new URLSearchParams({ host_id: hostID, from: query.from, to: query.to });
   if (query.severity) params.set("severity", query.severity);
@@ -398,7 +429,7 @@ export async function fetchEventHistory(hostID: string, query: EventHistoryQuery
   const url = `/v1/events?${params}`;
   const token = getDeviceToken();
   const res = await fetch(url, { headers: token ? { Authorization: `Bearer ${token}` } : undefined });
-  if (!res.ok) throw new Error(`GET ${url} -> ${res.status}: ${await res.text()}`);
+  if (!res.ok) throw new HubRequestError(res.status, await res.text());
   return res.json();
 }
 

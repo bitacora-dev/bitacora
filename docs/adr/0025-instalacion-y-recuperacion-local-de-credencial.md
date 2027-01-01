@@ -3,6 +3,7 @@
 - **Estado:** Aceptado
 - **Fecha:** 2026-09-20
 - **Sustituye a:** parcialmente, ADR-0023 (solo la cláusula que prohíbe alta web y restablecimiento remoto)
+- **Enmendado parcialmente por:** ADR-0035 (solo las cláusulas que cita en su sección «Enmiendas»)
 
 ## Contexto
 

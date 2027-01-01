@@ -27,7 +27,7 @@ func EmitDisabledEvents(sink Sink, hostID string, disabled []Disabled, now time.
 			Type:     disabledEventType,
 			Severity: schema.SeverityInfo,
 			Title:    fmt.Sprintf("collector %q disabled: %s", d.Name, d.Reason),
-			Attrs:    Labels{"collector": d.Name, "reason": d.Reason},
+			Attrs:    Labels{"collector": d.Name, "reason": d.Reason, "stage": DisabledStageStartup},
 			Schema:   schema.CurrentSchemaVersion,
 		})
 	}
@@ -62,6 +62,19 @@ func (reg *Registry) Names() []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// Schedule returns the interval and configured timeout a collector was
+// registered with, and false when no collector has that name. The runtime
+// applies ADR-0007's cap on top of the timeout (min(interval × 0.8,
+// timeout)); this reports what was registered.
+func (reg *Registry) Schedule(name string) (interval, timeout time.Duration, ok bool) {
+	for _, item := range reg.items {
+		if item.collector.Name() == name {
+			return item.interval, item.timeout, true
+		}
+	}
+	return 0, 0, false
 }
 
 // Disabled describes a collector that was not registered at runtime,

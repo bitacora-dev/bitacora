@@ -2,6 +2,8 @@
 
 - **Estado:** Aceptado
 - **Fecha:** 2026-08-29
+- **Enmendado parcialmente por:** ADR-0033 (inventarios de medición, registro
+  abierto de `kind` y extracto de tamaño fijo en `/v1/summary`).
 
 ## Contexto
 

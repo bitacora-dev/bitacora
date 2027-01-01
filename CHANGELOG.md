@@ -103,6 +103,56 @@ it ships a first tagged release.
 
 ### Fixed
 
+- A collector disabled at runtime (third consecutive hard timeout,
+  ADR-0007) now comes back on its own (ADR-0036): the agent retries it with
+  a single `Collect` 5 minutes after the disable, doubling the wait after
+  each failed retry up to 1 hour (±10 % jitter, no cap on the number of
+  retries). A successful retry emits `agent.collector_recovered` once and
+  puts the collector on probation for 3 clean cycles; a timeout on probation
+  disables it again and keeps the doubled wait. A retry never starts while
+  the abandoned call is still running. `agent.collector_disabled` events and
+  journal lines now say when the next retry is (`next_retry`) and are sent at
+  most once an hour while a reading keeps failing; if it repeatedly stops and
+  recovers, at most two notices per hour (one stop and one recovery) once the
+  wait reaches one hour. Start-up
+  disables (missing capability, failed Init) are still not retried.
+- The 10 s collectors (cpu, memory, diskio, hostvitals, network, journald,
+  hwmon) get ADR-0007's hard-timeout cap, 8 s (interval × 0.8), instead of
+  the 5 s the agent hardcoded. More headroom on a loaded host; not a fix for
+  the unproven cause of the production timeouts. Intervals are unchanged.
+- The panel says when the agent retries a stopped reading ("the agent
+  retries it in 12 minutes · restarting the agent resumes it now", EN/ES),
+  and `/v1/summary` `collector_stops` carries `retry_at`. A recovery event
+  newer than the stop clears it.
+- A collector that failed, timed out, was disabled or recovered while the
+  agent was running was reported nowhere: the agent never wired the
+  runtime's lifecycle reporter, so a collector disabled after its third
+  consecutive timeout (ADR-0007) stopped silently for the life of the
+  process. The agent now writes one journal line and sends one event per
+  state change (`agent.collector_failing`, `agent.collector_recovered`, and
+  `agent.collector_disabled` with `stage=runtime` at `warn`), with at most
+  one reminder per hour for a collector that keeps failing and no user home
+  paths or credentials in the reasons. Start-up disable events now carry
+  `stage=startup`.
+- The collector runtime no longer starts a new `Collect` next to one it
+  abandoned at its deadline: it waits for the abandoned call (within the new
+  cycle's deadline, which otherwise counts as another timeout). Waiting consumes
+  part of the next cycle's deadline, so that cycle may time out sooner; the
+  eventual result is logged once. This means two calls
+  never share a collector's state and a stuck collector holds at most one
+  goroutine. The disable-at-the-third-timeout rule is unchanged.
+- The panel no longer says "No samples yet" / "Disk I/O not reported" for a
+  host whose agent stopped the CPU or disk I/O reading: `/v1/summary` has a
+  new `collector_stops` list (collector, since, reason) and the CPU tile, the
+  processor card and the disk I/O tile say "Reading stopped by the agent",
+  since when, and that restarting the agent resumes it. A value read before
+  the stop is not shown as live. Stops are looked up in the last 31 days of
+  event history; an older stop is no longer reported.
+- Event history: a range whose "to" is not after "from" is explained next to
+  the fields and not requested, a failed request shows a failure state
+  instead of "No events in this range", and errors no longer print the
+  request URL or the host id.
+
 - Bounded hub memory: per-client login/pairing limiters are an LRU keyed by
   IPv6 /64, the validation-rejection limiter has a per-host budget (one
   aggregated line when exceeded), and alert and event-rule state is pruned

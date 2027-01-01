@@ -2,6 +2,8 @@
 
 - **Estado:** Aceptado
 - **Fecha:** 2026-08-28
+- **Enmendado parcialmente por:** ADR-0033 (los inventarios de medición
+  guardan como mucho una foto pendiente por `kind`).
 
 ## Contexto
 

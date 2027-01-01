@@ -63,6 +63,18 @@ export interface Dictionary {
   fleetNotUpdatingSince: string;
   serverRevoked: string;
   fleetAttention: string;
+  fleetPending: string;
+  fleetNoIssues: string;
+  fleetUnreported: string;
+  fleetNoIssueData: string;
+  fleetReportedClear: string;
+  fleetCurrentUnavailable: string;
+  fleetLastKnown: string;
+  fleetCauseUpdates: (count: number) => string;
+  fleetCauseJobs: (count: number) => string;
+  fleetCauseServices: (count: number) => string;
+  fleetCauseDisks: (count: number) => string;
+  fleetCauseEvents: (count: number) => string;
   fleetBack: string;
   fleetSample: string;
   fleetCPU: string;
@@ -168,6 +180,7 @@ export interface Dictionary {
   cpuTotalLoadUsage: (mean: string, peak: string) => string;
   cpuHistoryLabel: string;
   cpuRefreshedAge: (age: string) => string;
+  cpuLastSampleAge: (age: string) => string;
   cpuAveragingLabel: string;
   cpuAveragingWindow: (seconds: number) => string;
   cpuIsolated: string;
@@ -348,6 +361,14 @@ export interface Dictionary {
   parityMDKind: Record<"parity" | "mirror", string>;
   parityMDAction: Record<"resync" | "recover" | "check" | "repair" | "reshape" | "idle" | "frozen" | "unknown", string>;
   parityMDRunning: (device: string, kind: string, action: string, progress: string) => string;
+  parityMDSectors: (count: string) => string;
+  parityMDMismatchUnit: Record<"check" | "repair", string>;
+  parityMDMismatchUnverified: string;
+  parityMDMirrorReading: string;
+  parityMDParityReading: string;
+  parityMDTrendUnknown: string;
+  parityMDTrendStable: (previous: string) => string;
+  parityMDTrendGrown: (previous: string) => string;
   parityMDIdle: (device: string, kind: string, lastAction: string, mismatches: string) => string;
   paritySnapraidKind: Record<"sync" | "scrub", string>;
   paritySnapraidRunning: (kind: string, progress: string) => string;
@@ -420,6 +441,12 @@ export interface Dictionary {
   eventsPage: (start: number, end: number, total: number) => string;
   eventsHistoryEmptyHeading: string;
   eventsHistoryEmptyBody: string;
+  // Inline validation of the history range, next to its fields.
+  eventsRangeInvalid: string;
+  eventsRangeReversed: string;
+  // A history request that failed: never shown as an empty range.
+  eventsHistoryFailedHeading: string;
+  eventsHistoryFailedBody: (status: number | null) => string;
   logsHistoryHeading: string;
   logsHistoryIntro: string;
   logsRetentionNotice: string;
@@ -455,6 +482,7 @@ export interface Dictionary {
   scheduleTableLabel: string;
   scheduleColumn: Record<"job" | "cadence" | "next" | "last", string>;
   scheduleCadence: (span: string) => string;
+  scheduleDailyAt: (times: string) => string;
   scheduleExpectedIn: (relative: string) => string;
   scheduleExpectedAria: (instant: string) => string;
   scheduleOverdueFor: (span: string) => string;
@@ -487,6 +515,20 @@ export interface Dictionary {
   bandArraysDegraded: (count: number) => string;
   bandDiskIoLabel: string;
   bandDiskIoUnreported: string;
+  // A reading the agent stopped at runtime (collector disabled after
+  // repeated timeouts, ADR-0007): value, "since" line, restart hint and the
+  // exact instant for the tooltip. The agent retries it after a cool-down
+  // (ADR-0036): when the next retry is (relative, exact on hover), what to
+  // say once that instant has passed, and the restart hint that goes with
+  // a retry. collectorStoppedHint stays for agents that do not retry.
+  collectorStopped: string;
+  collectorStoppedSince: (age: string) => string;
+  collectorStoppedHint: string;
+  collectorStoppedAt: (instant: string) => string;
+  collectorRetryIn: (relative: string) => string;
+  collectorRetryAt: (instant: string) => string;
+  collectorRetryHourly: string;
+  collectorRestartNow: string;
   bandDiskRead: (rate: string) => string;
   bandDiskWritten: (rate: string) => string;
   bandDiskReadUnreported: string;

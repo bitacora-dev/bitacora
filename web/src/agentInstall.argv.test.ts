@@ -14,6 +14,9 @@ const SCRIPT = resolve(__dirname, "../../packaging/scripts/check-install-command
 // Random on every run, so a match in a process list is this run's code and
 // not a string that happens to be somewhere else on the machine.
 const CODE = randomBytes(24).toString("base64url");
+// Each run snapshots every process's command line several times; on a busy
+// machine (or next to the download sweep) that takes longer than vitest's 5 s.
+const SLOW = { timeout: 30_000 };
 
 function check(command: string, code: string) {
   return spawnSync("bash", [SCRIPT], {
@@ -24,7 +27,7 @@ function check(command: string, code: string) {
   });
 }
 
-describe.skipIf(process.platform === "win32" || !existsSync(SCRIPT))("the rendered install command, executed", () => {
+describe.skipIf(process.platform === "win32" || !existsSync(SCRIPT))("the rendered install command, executed", SLOW, () => {
   it.each([
     ["add", false],
     ["re-enroll", true],
@@ -37,10 +40,21 @@ describe.skipIf(process.platform === "win32" || !existsSync(SCRIPT))("the render
   });
 
   it("detects the code leaking as an argument", () => {
-    const leaky = `{ printf 'export BITACORA_ENROLL_CODE=%s\\n' ${CODE}; curl -fsSL https://hub.example/v1/agent/install.sh; } | sudo bash -s -- --hub https://hub.example --code ${CODE}`;
+    // Passes the static shape checks: the leak is a line the receiving bash
+    // runs, which starts env (a recording stub) with the code as argument.
+    const command = installCommand("https://hub.example", CODE)!;
+    const leaky = command.replace("; printf 'IFS=", `; printf 'env echo "$BITACORA_ENROLL_CODE" >/dev/null\\n'; printf 'IFS=`);
+    expect(leaky).not.toBe(command);
     const result = check(leaky, CODE);
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("the code appears in the command line");
+  });
+
+  it("refuses the code passed a second time, as an argument", () => {
+    const command = installCommand("https://hub.example", CODE)!;
+    const result = check(`${command} --code ${CODE}`, CODE);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("the code appears more than once");
   });
 
   it.each([

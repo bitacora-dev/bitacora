@@ -2,6 +2,7 @@
 
 - **Estado:** Aceptado
 - **Fecha:** 2026-12-01
+- **Enmendado parcialmente por:** ADR-0034 (evaluador de expresiones cron en el agente, solo para programaciones descubiertas).
 - **Enmienda parcialmente:** ADR-0010 (`next_expected` deja de ser la fuente de
   la programación).
 - **Concreta:** la regla deadman de trabajos de ADR-0009.

@@ -116,11 +116,16 @@ type InventoryGetter interface {
 
 // Server serves the hub's read API and the embedded web UI.
 type Server struct {
-	Metrics   MetricQuerier
-	Events    EventLister
-	Jobs      JobLister
-	JobPoller JobPoller
-	Logs      LogQuerier
+	collectorStopsMu    sync.Mutex
+	collectorStopsCache map[string]cachedCollectorStops
+	// collectorStopsInflight marks hosts whose stops are being refreshed; the
+	// channel closes when that refresh ends.
+	collectorStopsInflight map[string]chan struct{}
+	Metrics                MetricQuerier
+	Events                 EventLister
+	Jobs                   JobLister
+	JobPoller              JobPoller
+	Logs                   LogQuerier
 	// Inventories serves GET /v1/inventory (ADR-0015). Nil means that
 	// route always answers 404 — same "not wired everywhere yet" state
 	// as Metrics/Events had before real storage existed.
@@ -199,7 +204,7 @@ type Server struct {
 // Handler returns the http.Handler serving /v1/summary (device-token
 // authenticated when Devices is set), host enrollment (always device-token
 // authenticated), the pairing bootstrap endpoints, and, if WebUI is set,
-// the single-page UI at "/".
+// the single-page UI at "/". Unknown paths under /v1/ answer a JSON 404.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/summary", s.requireDeviceToken(s.handleSummary))
@@ -234,12 +239,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/actions/package-operations/token", s.handleActionToken)
 	mux.HandleFunc("/v1/actions/package-operations/status", s.handlePackageOrderStatus)
 	mux.HandleFunc("/v1/actions/package-operations/confirm", s.handleActionConfirmation)
-	if s.WebUI != nil {
-		// The UI is the surface ADR-0019 calls out: reaching the origin
-		// directly used to be enough to receive it. With OIDC configured it
-		// now needs a session of its own.
-		mux.Handle("/", s.requireHuman(http.FileServer(http.FS(s.WebUI))))
-	}
+	// Everything unclaimed above: an API error under /v1/, the single-page UI
+	// (when WebUI is set) anywhere else. See fallback.
+	mux.Handle("/", s.fallback(mux))
 	return s.failClosed(mux)
 }
 
@@ -250,7 +252,7 @@ func (s *Server) Handler() http.Handler {
 // otherwise hand a stranger a working token. Only the routes the setup screen
 // and the agents need stay reachable. /v1/ingest is mounted outside this
 // handler and is never affected.
-func (s *Server) failClosed(next http.Handler) http.Handler {
+func (s *Server) failClosed(next *http.ServeMux) http.Handler {
 	setup, ok := s.Humans.(humanSetupStatus)
 	if !ok {
 		return next
@@ -263,6 +265,12 @@ func (s *Server) failClosed(next http.Handler) http.Handler {
 		switch r.URL.Path {
 		case "/v1/auth/session", "/v1/enroll":
 			next.ServeHTTP(w, r)
+			return
+		}
+		// A path no route serves is a 404 in setup mode too: it withholds
+		// nothing, because there is nothing behind it to withhold.
+		if isUnknownAPIPath(next, r) {
+			writeJSONError(w, http.StatusNotFound, "not found")
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/v1/") || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
@@ -542,6 +550,18 @@ type Summary struct {
 	// Events and Jobs are newest first and have no lower time bound.
 	Events []schema.Event `json:"events"`
 	Jobs   []schema.Job   `json:"jobs"`
+	// CollectorStops are the collectors the agent stopped while running
+	// (agent.collector_disabled with stage=runtime, ADR-0007) and that
+	// have not reported since, sorted by collector name. Unlike the series
+	// above it is not bounded by the window: a stop from two days ago is
+	// still listed. It is found in the last 31 days of event history
+	// (storage.MaxEventPageRange), so a stop is listed until the agent
+	// restarts, a cool-down retry brings the collector back
+	// (agent.collector_recovered, ADR-0036), the collector reports again,
+	// or the stop is more than 31 days old; after that the panel falls
+	// back to "No samples yet". Each stop carries the next retry the agent
+	// announced, when it announced one. Never null.
+	CollectorStops []CollectorStop `json:"collector_stops"`
 	// ScheduledJobs is the ADR-0030 evaluation of the host's declared jobs
 	// as of GeneratedAt, most urgent first. Empty means the host declares
 	// no scheduled job (not that everything is fine): the dashboard hides
@@ -983,6 +1003,27 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Which collectors the agent stopped at runtime and that have not
+	// reported since. The newest sample each collector already produced in
+	// this window rules a stop out without another query.
+	lastSample := map[string]time.Time{}
+	for name, sets := range map[string][][]metricstore.Sample{
+		"cpu":        {cpu, cpuCores},
+		"diskio":     {diskRead, diskWritten},
+		"memory":     {mem, memTotal},
+		"network":    {networkRX, networkTX},
+		"hostvitals": {gauges["uptime"], gauges["load_1m"]},
+	} {
+		if newest, ok := newestSample(sets...); ok {
+			lastSample[name] = newest
+		}
+	}
+	stops, err := s.cachedCollectorStops(r.Context(), hostID, now, lastSample)
+	if err != nil {
+		http.Error(w, "querying collector stops", http.StatusInternalServerError)
+		return
+	}
+
 	scheduled, services, runners, err := s.evaluateSystemdAndScheduledJobs(r.Context(), hostID, jobs, now, r.URL.Query().Get("all_units") == "true")
 	if err != nil {
 		http.Error(w, "evaluating scheduled jobs", http.StatusInternalServerError)
@@ -1028,6 +1069,8 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		VMs:        vmSeries(vmCPU),
 		Events:     events,
 		Jobs:       jobs,
+
+		CollectorStops: stops,
 
 		ScheduledJobs: scheduled,
 		Services:      services,

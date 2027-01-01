@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { Inventory, Summary } from "../api";
 import { LocaleProvider } from "../i18n";
+import type { Locale } from "../i18n/dictionaries";
 import ConstantsBand from "./ConstantsBand";
 
 const point = (ts: string, value: number) => ({ ts, value });
@@ -54,8 +55,8 @@ const disks = (items: Inventory["items"]): Inventory => ({
   items,
 });
 
-function render(node: Parameters<typeof renderToStaticMarkup>[0]): string {
-  return renderToStaticMarkup(<LocaleProvider>{node}</LocaleProvider>);
+function render(node: Parameters<typeof renderToStaticMarkup>[0], locale: Locale = "es"): string {
+  return renderToStaticMarkup(<LocaleProvider initialLocale={locale}>{node}</LocaleProvider>);
 }
 
 describe("ConstantsBand", () => {
@@ -167,5 +168,76 @@ describe("ConstantsBand", () => {
     );
     expect(partial).toContain("Escritura no reportada");
     expect(partial).not.toContain("Escritura 0");
+  });
+
+  describe("a reading the agent stopped", () => {
+    const threeDaysAgo = () => new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
+    const stopped = (collectors: string[]) => summary({
+      collector_stops: collectors.map((collector) => ({ collector, since: threeDaysAgo(), reason: "exceeded its 5s timeout 3 times in a row" })),
+    });
+
+    it("says no samples yet when nothing explains the silence", () => {
+      const html = render(<ConstantsBand summary={summary({ collector_stops: [] })} disks={null} temperature={null} powerWatts={null} />, "en");
+      expect(html).toContain("No samples yet");
+      expect(html).toContain("Disk I/O not reported");
+      expect(html).not.toContain("Reading stopped by the agent");
+    });
+
+    it("says the agent stopped CPU and disk I/O, since when, and how to resume them (en)", () => {
+      const html = render(<ConstantsBand summary={stopped(["cpu", "diskio"])} disks={null} temperature={null} powerWatts={null} />, "en");
+      expect(html.match(/Reading stopped by the agent/g)).toHaveLength(2);
+      expect(html).toContain("3 days ago");
+      expect(html).toContain("restarting the agent resumes it");
+      expect(html).toContain('Processor</span><strong class="band-cell-value">Reading stopped by the agent<');
+      expect(html).toContain('Disk · I/O</span><strong class="band-cell-value">Reading stopped by the agent<');
+      expect(html).not.toContain("Disk I/O not reported");
+    });
+
+    it("says the same in Spanish", () => {
+      const html = render(<ConstantsBand summary={stopped(["cpu", "diskio"])} disks={null} temperature={null} powerWatts={null} />, "es");
+      expect(html.match(/Lectura detenida por el agente/g)).toHaveLength(2);
+      expect(html).toContain("desde hace 3 días");
+      expect(html).toContain("reiniciar el agente la reanuda");
+      expect(html).not.toContain("E/S de disco no reportada");
+    });
+
+    it("says when the agent retries the reading, in both languages (ADR-0036)", () => {
+      const inTwentyMinutes = new Date(Date.now() + 20 * 60 * 1000).toISOString();
+      const retrying = summary({
+        collector_stops: [{ collector: "cpu", since: threeDaysAgo(), reason: "retry failed", retry_at: inTwentyMinutes }],
+      });
+      const en = render(<ConstantsBand summary={retrying} disks={null} temperature={null} powerWatts={null} />, "en");
+      expect(en).toContain("Reading stopped by the agent");
+      expect(en).toContain("the agent retries it in 20 minutes");
+      expect(en).toContain("restarting the agent resumes it now");
+      const es = render(<ConstantsBand summary={retrying} disks={null} temperature={null} powerWatts={null} />, "es");
+      expect(es).toContain("el agente la reintenta dentro de 20 minutos");
+      expect(es).toContain("reiniciar el agente la reanuda ya");
+    });
+
+    it("never shows a value read before the stop as the live one", () => {
+      const before = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000 - 10_000).toISOString();
+      const html = render(<ConstantsBand
+        summary={summary({ cpu: [point(before, 0.37)], collector_stops: [{ collector: "cpu", since: threeDaysAgo() }] })}
+        disks={null}
+        temperature={null}
+        powerWatts={null}
+      />, "en");
+      expect(html).toContain("Reading stopped by the agent");
+      expect(html).not.toContain("37%");
+    });
+
+    it("only marks the tile of the collector that stopped", () => {
+      const html = render(<ConstantsBand summary={stopped(["diskio"])} disks={null} temperature={null} powerWatts={null} />, "en");
+      expect(html.match(/Reading stopped by the agent/g)).toHaveLength(1);
+      expect(html).toContain("No samples yet");
+    });
+
+    it("tolerates a hub that predates collector_stops", () => {
+      const legacy = summary();
+      delete (legacy as Partial<Summary>).collector_stops;
+      const html = render(<ConstantsBand summary={legacy} disks={null} temperature={null} powerWatts={null} />, "en");
+      expect(html).toContain("No samples yet");
+    });
   });
 });

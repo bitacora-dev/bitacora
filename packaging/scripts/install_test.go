@@ -38,15 +38,40 @@ func TestInstallerAndKitBuildDeclareTheSameGlibcMinimum(t *testing.T) {
 	}
 }
 
-// ADR-0032: a truncated download must run nothing. That holds only if the
+// ADR-0032: the command the panel renders evaluates a response only if it
+// starts with these two lines and ends with this last one, byte for byte
+// (web/src/agentInstall.ts, INSTALLER_GUARD), so a cut, empty or foreign body
+// is never interpreted by a shell. Changing them breaks every install.
+func TestInstallerCarriesTheMarkersTheCommandChecks(t *testing.T) {
+	script := readScript(t, "install.sh")
+	if !strings.HasPrefix(script, "#!/usr/bin/env bash\n# bitacora-installer:begin\n") {
+		t.Fatalf("install.sh must start with the shebang and then the line %q", "# bitacora-installer:begin")
+	}
+	if !strings.HasSuffix(script, "\n# bitacora-installer:end\n") {
+		t.Fatalf("install.sh must end with the line %q and its newline", "# bitacora-installer:end")
+	}
+	for _, marker := range []string{"begin", "end"} {
+		re := regexp.MustCompile(`(?m)^# bitacora-installer:` + marker + `$`)
+		if n := len(re.FindAllString(script, -1)); n != 1 {
+			t.Fatalf("the line %q appears %d times in install.sh, want once", "# bitacora-installer:"+marker, n)
+		}
+	}
+}
+
+// ADR-0032: a truncated download must run nothing, even when install.sh is
+// piped straight into bash without the panel's guard. That holds only if the
 // script's top level is a single function definition and the call to it on
-// the last line, so a cut anywhere leaves an unterminated function or no
-// call at all.
+// the line before the end marker, so a cut anywhere leaves an unterminated
+// function or no call at all.
 func TestInstallerRunsNothingBeforeItsLastLine(t *testing.T) {
 	script := readScript(t, "install.sh")
 	lines := strings.Split(strings.TrimRight(script, "\n"), "\n")
+	if last := lines[len(lines)-1]; last != "# bitacora-installer:end" {
+		t.Fatalf("last line = %q, want the end marker", last)
+	}
+	lines = lines[:len(lines)-1]
 	if last := lines[len(lines)-1]; last != `bitacora_install_main "$@"` {
-		t.Fatalf("last line = %q, want the call to bitacora_install_main", last)
+		t.Fatalf("line before the end marker = %q, want the call to bitacora_install_main", last)
 	}
 
 	depth := 0

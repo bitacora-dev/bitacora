@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { claimPairing, createEnrollment, describeThisDevice, fetchDevices, fetchEventHistory, fetchHosts, fetchInventory, fetchLogHistory, hasInstant, revokeDevice } from "./api";
+import { claimPairing, createEnrollment, describeThisDevice, fetchDevices, fetchEventHistory, fetchHosts, fetchInventory, fetchLogHistory, hasInstant, HubRequestError, revokeDevice } from "./api";
 
 describe("fetchHosts", () => {
   afterEach(() => {
@@ -155,5 +155,23 @@ describe("device pairing and revocation", () => {
     expect(describeThisDevice("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1")).toBe("iPhone · Safari");
     expect(describeThisDevice("Mozilla/5.0 (X11; Linux x86_64; rv:120.0) Gecko/20100101 Firefox/120.0")).toBe("Linux · Firefox");
     expect(describeThisDevice("")).toBe("");
+  });
+});
+
+describe("fetchEventHistory failures", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("rejects with the status only: never the request URL or the host id", async () => {
+    vi.stubGlobal("localStorage", { getItem: vi.fn().mockReturnValue(null) });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("to must be an RFC3339 timestamp after from", { status: 400 })));
+
+    const failure = await fetchEventHistory("host-quarry-01", { from: "2026-01-01T00:00:00Z", to: "2026-01-01T00:00:00Z", severity: "", type: "", limit: 50, offset: 0 }).catch((err: unknown) => err);
+
+    expect(failure).toBeInstanceOf(HubRequestError);
+    expect((failure as HubRequestError).status).toBe(400);
+    const message = (failure as Error).message;
+    expect(message).not.toContain("host-quarry-01");
+    expect(message).not.toContain("/v1/events");
+    expect(message).not.toContain("host_id");
   });
 });

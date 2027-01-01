@@ -1,8 +1,14 @@
 version: 2
 
+# Updates are proposed against `development`, like every other change:
+# `main` is only updated by promotion, and a merge there deploys production.
+# Dependabot reads this file from the default branch, so a change here takes
+# effect once it is promoted to `main`.
+
 updates:
   - package-ecosystem: gomod
     directory: /
+    target-branch: development
     schedule:
       interval: weekly
     groups:
@@ -14,6 +20,7 @@ updates:
 
   - package-ecosystem: npm
     directory: /web
+    target-branch: development
     schedule:
       interval: weekly
     groups:
@@ -26,13 +33,21 @@ updates:
   # Reads the Dockerfile at the root and rewrites tag and digest together.
   - package-ecosystem: docker
     directory: /
+    target-branch: development
     schedule:
       interval: weekly
+    ignore:
+      # The agent kit is built on AlmaLinux 8 on purpose: its glibc 2.28 is
+      # the compatibility floor for enrolled hosts (ADR-0032). A newer major
+      # raises that floor, so it is a decision, not a routine update.
+      - dependency-name: almalinux
+        update-types: ["version-update:semver-major"]
     commit-message:
       prefix: "build"
 
   - package-ecosystem: github-actions
     directory: /
+    target-branch: development
     schedule:
       interval: weekly
     commit-message:

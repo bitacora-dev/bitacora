@@ -3,6 +3,7 @@ import type { Inventory, SeriesPoint, Summary } from "../api";
 import { formatBytes } from "../bytes";
 import { useTranslation } from "../i18n";
 import { diskIOSnapshot, latestValue, memorySnapshot, storageSnapshot, sumSeries } from "../overview";
+import CollectorStopNote, { collectorStop } from "./CollectorStopNote";
 import type { CPUTemperatureReading } from "./CPUCorePanel";
 import Sparkline from "./Sparkline";
 
@@ -20,7 +21,10 @@ import Sparkline from "./Sparkline";
 // says which one is missing instead of showing half a total.
 //
 // Nothing here substitutes zero for an unreported signal. A cell with no
-// samples says so in words and draws no trace.
+// samples says so in words and draws no trace. A cell whose collector the
+// agent stopped at runtime (summary.collector_stops) says that instead, with
+// since when, and never prints a value read before the stop as the current
+// one.
 
 interface CellProps {
   label: string;
@@ -68,6 +72,8 @@ export default function ConstantsBand({ summary, disks, temperature, powerWatts 
   const tx = latestValue(summary.network_tx_bytes_per_second);
   const diskIO = diskIOSnapshot(summary);
   const storage = storageSnapshot(disks);
+  const cpuStop = collectorStop(summary, "cpu");
+  const diskStop = collectorStop(summary, "diskio");
 
   const peak = (points: SeriesPoint[]): string | null => {
     const values = points.map((point) => point.value).filter((value) => Number.isFinite(value));
@@ -116,8 +122,10 @@ export default function ConstantsBand({ summary, disks, temperature, powerWatts 
     <section className="constants-band" aria-label={t.bandSectionLabel}>
       <BandCell
         label={t.cpuCoresTitle}
-        value={cpu === null ? t.noSamples : percent.format(cpu)}
-        context={processorContext.length === 0 ? t.bandNoContext : processorContext.join(" · ")}
+        value={cpuStop !== null ? t.collectorStopped : cpu === null ? t.noSamples : percent.format(cpu)}
+        context={cpuStop !== null
+          ? <CollectorStopNote stop={cpuStop} />
+          : processorContext.length === 0 ? t.bandNoContext : processorContext.join(" · ")}
         points={summary.cpu}
         ceiling={1}
         tone="cyan"
@@ -146,8 +154,10 @@ export default function ConstantsBand({ summary, disks, temperature, powerWatts 
       />
       <BandCell
         label={t.bandDiskIoLabel}
-        value={diskIO.totalBytesPerSecond === null ? t.bandDiskIoUnreported : rate(diskIO.totalBytesPerSecond)}
-        context={diskReported ? diskContext.join(" · ") : t.bandNoContext}
+        value={diskStop !== null ? t.collectorStopped : diskIO.totalBytesPerSecond === null ? t.bandDiskIoUnreported : rate(diskIO.totalBytesPerSecond)}
+        context={diskStop !== null
+          ? <CollectorStopNote stop={diskStop} />
+          : diskReported ? diskContext.join(" · ") : t.bandNoContext}
         points={sumSeries(summary.disk_read_bytes_per_second, summary.disk_written_bytes_per_second)}
         tone="green"
       />

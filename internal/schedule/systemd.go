@@ -27,6 +27,15 @@ func instant(v string) *time.Time {
 	return &t
 }
 
+// nextElapse rejects unset and implausible systemd timer timestamps.
+func nextElapse(value string) *time.Time {
+	t := instant(value)
+	if t == nil || t.Before(time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)) {
+		return nil
+	}
+	return t
+}
+
 // TimerJob returns the job name a timer triggers (its service unit without
 // ".service"), or false when the timer does not trigger a service.
 func TimerJob(timer schema.InventoryItem) (string, bool) {
@@ -104,7 +113,7 @@ func evaluateTimer(name string, timer, svc schema.InventoryItem, found bool, lat
 		Source:         SourceSystemd,
 		Origin:         timer.Attrs["origin"],
 		Schedule:       strings.TrimSpace(timer.Attrs["calendar"] + " " + timer.Attrs["monotonic"]),
-		NextExpectedAt: instant(timer.Attrs["next_elapse"]),
+		NextExpectedAt: nextElapse(timer.Attrs["next_elapse"]),
 		LastStartedAt:  instant(svc.Attrs["exec_main_start"]),
 		LastFinishedAt: instant(svc.Attrs["exec_main_exit"]),
 		LastResult:     svc.Attrs["result"],

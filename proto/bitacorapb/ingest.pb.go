@@ -662,23 +662,41 @@ func (x *Inventory) GetAttrs() map[string]string {
 
 // Job is a completed scheduled operation. Statistics are intentionally absent
 // when the producer cannot state them reliably.
+//
+// Compatibility (ADR-0034, amending ADR-0010). finished_at_ms and exit_code
+// became `optional` with the same field numbers, so a missing end time or
+// exit code can be told apart from 0. On the wire, an absent optional field
+// and a proto3 zero from an older agent look the same, so every sender that
+// encodes presence also sets explicit_presence:
+//   - explicit_presence true: an absent finished_at_ms or exit_code means
+//     "not observed" and the hub stores NULL.
+//   - explicit_presence false (an agent older than ADR-0034): the fields keep
+//     their old meaning, exactly as an older hub reads them.
+//
+// An older hub ignores fields 14 and 15. It rejects a job whose status it
+// does not know (such as "unknown") at validation, so a newer status is
+// dropped and recorded as a rejection, never read as success.
 type Job struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	Id             string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	JobName        string                 `protobuf:"bytes,2,opt,name=job_name,json=jobName,proto3" json:"job_name,omitempty"`
 	HostId         string                 `protobuf:"bytes,3,opt,name=host_id,json=hostId,proto3" json:"host_id,omitempty"`
 	StartedAtMs    int64                  `protobuf:"varint,4,opt,name=started_at_ms,json=startedAtMs,proto3" json:"started_at_ms,omitempty"`
-	FinishedAtMs   int64                  `protobuf:"varint,5,opt,name=finished_at_ms,json=finishedAtMs,proto3" json:"finished_at_ms,omitempty"`
+	FinishedAtMs   *int64                 `protobuf:"varint,5,opt,name=finished_at_ms,json=finishedAtMs,proto3,oneof" json:"finished_at_ms,omitempty"`
 	DurationMs     int64                  `protobuf:"varint,6,opt,name=duration_ms,json=durationMs,proto3" json:"duration_ms,omitempty"`
 	Status         string                 `protobuf:"bytes,7,opt,name=status,proto3" json:"status,omitempty"`
-	ExitCode       int32                  `protobuf:"varint,8,opt,name=exit_code,json=exitCode,proto3" json:"exit_code,omitempty"`
+	ExitCode       *int32                 `protobuf:"varint,8,opt,name=exit_code,json=exitCode,proto3,oneof" json:"exit_code,omitempty"`
 	Signal         string                 `protobuf:"bytes,9,opt,name=signal,proto3" json:"signal,omitempty"`
 	PeerHostId     string                 `protobuf:"bytes,10,opt,name=peer_host_id,json=peerHostId,proto3" json:"peer_host_id,omitempty"`
 	Trigger        string                 `protobuf:"bytes,11,opt,name=trigger,proto3" json:"trigger,omitempty"`
 	NextExpectedMs int64                  `protobuf:"varint,12,opt,name=next_expected_ms,json=nextExpectedMs,proto3" json:"next_expected_ms,omitempty"`
 	Schema         int32                  `protobuf:"varint,13,opt,name=schema,proto3" json:"schema,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// finished_at_approximate marks an estimated end time (ADR-0034).
+	FinishedAtApproximate bool `protobuf:"varint,14,opt,name=finished_at_approximate,json=finishedAtApproximate,proto3" json:"finished_at_approximate,omitempty"`
+	// explicit_presence: see the compatibility note above.
+	ExplicitPresence bool `protobuf:"varint,15,opt,name=explicit_presence,json=explicitPresence,proto3" json:"explicit_presence,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *Job) Reset() {
@@ -740,8 +758,8 @@ func (x *Job) GetStartedAtMs() int64 {
 }
 
 func (x *Job) GetFinishedAtMs() int64 {
-	if x != nil {
-		return x.FinishedAtMs
+	if x != nil && x.FinishedAtMs != nil {
+		return *x.FinishedAtMs
 	}
 	return 0
 }
@@ -761,8 +779,8 @@ func (x *Job) GetStatus() string {
 }
 
 func (x *Job) GetExitCode() int32 {
-	if x != nil {
-		return x.ExitCode
+	if x != nil && x.ExitCode != nil {
+		return *x.ExitCode
 	}
 	return 0
 }
@@ -800,6 +818,20 @@ func (x *Job) GetSchema() int32 {
 		return x.Schema
 	}
 	return 0
+}
+
+func (x *Job) GetFinishedAtApproximate() bool {
+	if x != nil {
+		return x.FinishedAtApproximate
+	}
+	return false
+}
+
+func (x *Job) GetExplicitPresence() bool {
+	if x != nil {
+		return x.ExplicitPresence
+	}
+	return false
 }
 
 // Batch is what an agent pushes to POST /v1/ingest: a mixed batch of
@@ -1089,24 +1121,29 @@ const file_proto_ingest_proto_rawDesc = "" +
 	"\n" +
 	"AttrsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xff\x02\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x8f\x04\n" +
 	"\x03Job\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x19\n" +
 	"\bjob_name\x18\x02 \x01(\tR\ajobName\x12\x17\n" +
 	"\ahost_id\x18\x03 \x01(\tR\x06hostId\x12\"\n" +
-	"\rstarted_at_ms\x18\x04 \x01(\x03R\vstartedAtMs\x12$\n" +
-	"\x0efinished_at_ms\x18\x05 \x01(\x03R\ffinishedAtMs\x12\x1f\n" +
+	"\rstarted_at_ms\x18\x04 \x01(\x03R\vstartedAtMs\x12)\n" +
+	"\x0efinished_at_ms\x18\x05 \x01(\x03H\x00R\ffinishedAtMs\x88\x01\x01\x12\x1f\n" +
 	"\vduration_ms\x18\x06 \x01(\x03R\n" +
 	"durationMs\x12\x16\n" +
-	"\x06status\x18\a \x01(\tR\x06status\x12\x1b\n" +
-	"\texit_code\x18\b \x01(\x05R\bexitCode\x12\x16\n" +
+	"\x06status\x18\a \x01(\tR\x06status\x12 \n" +
+	"\texit_code\x18\b \x01(\x05H\x01R\bexitCode\x88\x01\x01\x12\x16\n" +
 	"\x06signal\x18\t \x01(\tR\x06signal\x12 \n" +
 	"\fpeer_host_id\x18\n" +
 	" \x01(\tR\n" +
 	"peerHostId\x12\x18\n" +
 	"\atrigger\x18\v \x01(\tR\atrigger\x12(\n" +
 	"\x10next_expected_ms\x18\f \x01(\x03R\x0enextExpectedMs\x12\x16\n" +
-	"\x06schema\x18\r \x01(\x05R\x06schema\"\xa9\x02\n" +
+	"\x06schema\x18\r \x01(\x05R\x06schema\x126\n" +
+	"\x17finished_at_approximate\x18\x0e \x01(\bR\x15finishedAtApproximate\x12+\n" +
+	"\x11explicit_presence\x18\x0f \x01(\bR\x10explicitPresenceB\x11\n" +
+	"\x0f_finished_at_msB\f\n" +
+	"\n" +
+	"_exit_code\"\xa9\x02\n" +
 	"\x05Batch\x12\x19\n" +
 	"\bbatch_id\x18\x01 \x01(\tR\abatchId\x12\x17\n" +
 	"\ahost_id\x18\x02 \x01(\tR\x06hostId\x12-\n" +
@@ -1189,6 +1226,7 @@ func file_proto_ingest_proto_init() {
 	if File_proto_ingest_proto != nil {
 		return
 	}
+	file_proto_ingest_proto_msgTypes[7].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

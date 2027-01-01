@@ -165,7 +165,13 @@ func (s *Sink) AppendJob(job collector.Job) error {
 	if job.Schema == 0 {
 		job.Schema = schema.CurrentSchemaVersion
 	}
-	if _, err := s.Buffer.Append(Item{Priority: PriorityEvent, TS: job.FinishedAt, Job: &job}); err != nil {
+	// The event time is when the job last moved: its end, or its start while
+	// it runs or when its end was never observed (an unknown result, ADR-0034).
+	ts := job.FinishedAt
+	if ts.IsZero() {
+		ts = job.StartedAt
+	}
+	if _, err := s.Buffer.Append(Item{Priority: PriorityEvent, TS: ts, Job: &job}); err != nil {
 		return err
 	}
 	s.TriggerFlush()

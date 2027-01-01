@@ -224,6 +224,9 @@ export interface ScheduledJobEvaluation {
   // when no run is known.
   last_started_at?: string;
   last_status?: Job["status"];
+  // The trigger of that run, when the hub has it (ADR-0034). Absent from an
+  // older hub.
+  last_trigger?: string;
   // last_started_at + every: an estimate from the declared cadence, not a
   // datum from any scheduler.
   next_expected_at?: string;
@@ -272,20 +275,40 @@ export interface Job {
   job_name: string;
   host_id: string;
   started_at: string;
-  finished_at: string;
-  duration_seconds: number;
-  status: "success" | "warning" | "failed" | "timeout" | "killed" | "running";
-  exit_code: number;
+  // Absent while the run is going and, for "unknown", when its end was not
+  // observed; an older hub sends the zero instant. Read it through hasInstant.
+  finished_at?: string;
+  // The end time is an estimate, not an observed end (ADR-0034).
+  finished_at_approximate?: boolean;
+  // Absent when zero or when the end is unknown; only meaningful with an end.
+  duration_seconds?: number;
+  // "unknown" (ADR-0034): the run finished but its source does not record
+  // whether it succeeded. It is neither a success nor a failure.
+  status: "success" | "warning" | "failed" | "timeout" | "killed" | "running" | "unknown";
+  // Absent when no exit code was observed (always for "unknown"); never read
+  // a missing exit code as 0.
+  exit_code?: number | null;
   signal?: string;
   stats?: Record<string, unknown>;
   peer_host_id?: string;
-  // What started this run — "systemd-timer" or "systemd-path" today.
+  // What started this run — "systemd-timer", "systemd-path" or
+  // "unraid-user-scripts" (ADR-0034).
   trigger?: string;
   // When the trigger is due again. Absent runs arrive as the zero instant, so
   // read it through hasInstant.
   next_expected?: string;
   log_refs?: JobLogRef[];
   schema?: number;
+}
+
+// The trigger of every run the Unraid "User Scripts" discovery source emits
+// (ADR-0034).
+export const UNRAID_USER_SCRIPTS_TRIGGER = "unraid-user-scripts";
+
+// A run aborted by hand from the Unraid plugin: recorded as killed but, by
+// owner answer 8 of ADR-0034, not a problem for any attention counter.
+export function isManualAbortFromDiscovery(job: Pick<Job, "status" | "trigger">): boolean {
+  return job.status === "killed" && job.trigger === UNRAID_USER_SCRIPTS_TRIGGER;
 }
 
 export interface EventHistory {

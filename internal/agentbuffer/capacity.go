@@ -76,15 +76,27 @@ func (b *Buffer) overCapacityLocked() bool {
 	return false
 }
 
+// oldestTSLocked is the timestamp of the oldest live item. A superseded
+// snapshot does not count: it is not sent, so its age must not make the
+// buffer discard younger metrics.
 func (b *Buffer) oldestTSLocked() (time.Time, bool) {
-	if len(b.sealed) > 0 {
-		items, err := readSealedSegment(b.sealed[0].path)
-		if err == nil && len(items) > 0 {
-			return items[0].TS, true
+	for _, seg := range b.sealed {
+		items, err := readSealedSegment(seg.path)
+		if err != nil {
+			break
+		}
+		for _, it := range items {
+			if !b.isSupersededLocked(it.Seq) {
+				return it.TS, true
+			}
 		}
 	}
-	if b.active != nil && len(b.active.items) > 0 {
-		return b.active.items[0].TS, true
+	if b.active != nil {
+		for _, it := range b.active.items {
+			if !b.isSupersededLocked(it.Seq) {
+				return it.TS, true
+			}
+		}
 	}
 	return time.Time{}, false
 }
@@ -143,6 +155,7 @@ func (b *Buffer) removeItemLocked(seq uint64) error {
 				return err
 			}
 			b.totalLen--
+			delete(b.superseded, seq)
 			return nil
 		}
 	}
@@ -187,6 +200,7 @@ func (b *Buffer) removeItemLocked(seq uint64) error {
 			}
 		}
 		b.totalLen--
+		delete(b.superseded, seq)
 		return nil
 	}
 

@@ -56,3 +56,63 @@ func TestManifest_RejectsHostIDMismatchedWithToken(t *testing.T) {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusForbidden)
 	}
 }
+
+type capabilityRecordingStore struct {
+	recordingManifestStore
+	capsHost string
+	caps     []byte
+	calls    int
+}
+
+func (s *capabilityRecordingStore) RecordHostCapabilities(_ context.Context, hostID string, caps []byte) error {
+	s.capsHost, s.caps, s.calls = hostID, caps, s.calls+1
+	return nil
+}
+
+func postManifest(t *testing.T, store HostManifestRecorder, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	tokens := NewMemoryTokenStore()
+	if err := tokens.AddToken("host-a", "ingest-token"); err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{Tokens: tokens, Manifests: store}
+	req := httptest.NewRequest(http.MethodPost, "/v1/manifest", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer ingest-token")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+// ADR-0033 section 5: the hub keeps the manifest's capability object so
+// the panel can tell "not declared" (older agent) from "not available:
+// <reason>".
+func TestManifest_RecordsCapabilityObject(t *testing.T) {
+	store := &capabilityRecordingStore{}
+	rec := postManifest(t, store, `{"host_id":"host-a","hostname":"web-01","agent_version":"1.2.3",
+		"capabilities":{"cpu.consumers":{"available":false,"reason":"cgroup v2 unified hierarchy not mounted"}}}`)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if store.capsHost != "host-a" || !strings.Contains(string(store.caps), `"cgroup v2 unified hierarchy not mounted"`) {
+		t.Fatalf("capabilities not recorded: host=%q caps=%s", store.capsHost, store.caps)
+	}
+	if store.hostname != "web-01" {
+		t.Fatalf("identity not recorded: %+v", store.recordingManifestStore)
+	}
+}
+
+func TestManifest_IgnoresMissingOrMalformedCapabilities(t *testing.T) {
+	for _, body := range []string{
+		`{"host_id":"host-a","hostname":"web-01","agent_version":"1.2.3"}`,
+		`{"host_id":"host-a","hostname":"web-01","agent_version":"1.2.3","capabilities":null}`,
+		`{"host_id":"host-a","hostname":"web-01","agent_version":"1.2.3","capabilities":["cpu.consumers"]}`,
+	} {
+		store := &capabilityRecordingStore{}
+		if rec := postManifest(t, store, body); rec.Code != http.StatusNoContent {
+			t.Fatalf("%s: status = %d", body, rec.Code)
+		}
+		if store.calls != 0 {
+			t.Fatalf("%s: recorded %s, want nothing", body, store.caps)
+		}
+	}
+}

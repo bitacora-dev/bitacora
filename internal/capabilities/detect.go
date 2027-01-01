@@ -37,19 +37,22 @@ type Config struct {
 	PstoreDir       string
 	DockerSocket    string
 	CgroupV2Marker  string
-	TailscaleSocket string
-	SelinuxDir      string
-	SelinuxEnforce  string
-	ApparmorDir     string
-	OSReleasePath   string
-	KernelPath      string
-	SambaConf       string
-	ExportsFile     string
-	LibvirtSockets  []string
-	WireguardDir    string
-	WireguardModule string
-	NUTConf         string
-	ApcupsdConf     string
+	// CgroupRootCPUStat is the root cgroup's cpu.stat: cpu.consumers needs
+	// it readable as well as the unified hierarchy (ADR-0033 section 5).
+	CgroupRootCPUStat string
+	TailscaleSocket   string
+	SelinuxDir        string
+	SelinuxEnforce    string
+	ApparmorDir       string
+	OSReleasePath     string
+	KernelPath        string
+	SambaConf         string
+	ExportsFile       string
+	LibvirtSockets    []string
+	WireguardDir      string
+	WireguardModule   string
+	NUTConf           string
+	ApcupsdConf       string
 
 	// PubliclyExposed is operator-declared, not detected: whether the host's
 	// ingestion surface reaches the public internet can't be inferred from
@@ -60,32 +63,33 @@ type Config struct {
 // DefaultConfig is the real, production filesystem layout this project
 // targets (ADR-0004).
 var DefaultConfig = Config{
-	Root:            "/",
-	SystemdDirs:     []string{"/run/systemd/system"},
-	SystemBusSocket: []string{"/run/dbus/system_bus_socket", "/var/run/dbus/system_bus_socket"}, // D-Bus well-known system bus address
-	JournaldDirs:    []string{"/run/systemd/journal", "/var/log/journal"},
-	SyslogFiles:     []string{"/var/log/syslog", "/var/log/messages"},
-	DpkgStatus:      "/var/lib/dpkg/status",
-	RPMDBDir:        "/var/lib/rpm",
-	SmartctlPaths:   []string{"/usr/sbin/smartctl", "/sbin/smartctl", "/usr/bin/smartctl"},
-	MdstatPath:      "/proc/mdstat",
-	SnapraidConf:    "/etc/snapraid.conf",
-	ProcMounts:      "/proc/mounts",
-	UnraidMdcmd:     "/proc/mdcmd",
-	HwmonDir:        "/sys/class/hwmon",
-	EdacDir:         "/sys/devices/system/edac",
-	RasdaemonPaths:  []string{"/usr/sbin/rasdaemon", "/sbin/rasdaemon"},
-	PstoreDir:       "/sys/fs/pstore",
-	DockerSocket:    "/var/run/docker.sock",
-	CgroupV2Marker:  "/sys/fs/cgroup/cgroup.controllers",
-	TailscaleSocket: "/var/run/tailscale/tailscaled.sock",
-	SelinuxDir:      "/sys/fs/selinux",
-	SelinuxEnforce:  "/sys/fs/selinux/enforce",
-	ApparmorDir:     "/sys/kernel/security/apparmor",
-	OSReleasePath:   "/etc/os-release",
-	KernelPath:      "/proc/sys/kernel/osrelease",
-	SambaConf:       "/etc/samba/smb.conf",
-	ExportsFile:     "/etc/exports",
+	Root:              "/",
+	SystemdDirs:       []string{"/run/systemd/system"},
+	SystemBusSocket:   []string{"/run/dbus/system_bus_socket", "/var/run/dbus/system_bus_socket"}, // D-Bus well-known system bus address
+	JournaldDirs:      []string{"/run/systemd/journal", "/var/log/journal"},
+	SyslogFiles:       []string{"/var/log/syslog", "/var/log/messages"},
+	DpkgStatus:        "/var/lib/dpkg/status",
+	RPMDBDir:          "/var/lib/rpm",
+	SmartctlPaths:     []string{"/usr/sbin/smartctl", "/sbin/smartctl", "/usr/bin/smartctl"},
+	MdstatPath:        "/proc/mdstat",
+	SnapraidConf:      "/etc/snapraid.conf",
+	ProcMounts:        "/proc/mounts",
+	UnraidMdcmd:       "/proc/mdcmd",
+	HwmonDir:          "/sys/class/hwmon",
+	EdacDir:           "/sys/devices/system/edac",
+	RasdaemonPaths:    []string{"/usr/sbin/rasdaemon", "/sbin/rasdaemon"},
+	PstoreDir:         "/sys/fs/pstore",
+	DockerSocket:      "/var/run/docker.sock",
+	CgroupV2Marker:    "/sys/fs/cgroup/cgroup.controllers",
+	CgroupRootCPUStat: "/sys/fs/cgroup/cpu.stat",
+	TailscaleSocket:   "/var/run/tailscale/tailscaled.sock",
+	SelinuxDir:        "/sys/fs/selinux",
+	SelinuxEnforce:    "/sys/fs/selinux/enforce",
+	ApparmorDir:       "/sys/kernel/security/apparmor",
+	OSReleasePath:     "/etc/os-release",
+	KernelPath:        "/proc/sys/kernel/osrelease",
+	SambaConf:         "/etc/samba/smb.conf",
+	ExportsFile:       "/etc/exports",
 	// Monolithic libvirtd first, then the modular virtqemud a host that
 	// dropped libvirtd exposes. Read-only sockets only.
 	LibvirtSockets:  []string{"/var/run/libvirt/libvirt-sock-ro", "/var/run/libvirt/virtqemud-sock-ro"},
@@ -111,6 +115,9 @@ var degradedImpact = map[collector.Capability]Degraded{
 	HwHwmon: {
 		Impact: "no se podrán leer temperaturas ni sensores del hardware",
 	},
+	CPUConsumers: {
+		Impact: "no se podrá saber quién consume la CPU",
+	},
 }
 
 // path joins root with an absolute-looking child path, the same way
@@ -130,6 +137,32 @@ func (cfg Config) exists(p string) bool {
 		return false
 	}
 	_, err := os.Stat(cfg.path(p))
+	return err == nil
+}
+
+// reasonNoCgroupV2 is the reason both cgroup v2 capabilities give on a
+// cgroup v1 or hybrid host.
+const reasonNoCgroupV2 = "cgroup v2 unified hierarchy not mounted"
+
+// cgroupV2Unified is the detector container.cgroupv2 and cpu.consumers
+// share: /sys/fs/cgroup is the unified hierarchy. A hybrid host mounts v2
+// under /sys/fs/cgroup/unified and fails this on purpose (ADR-0033).
+func (cfg Config) cgroupV2Unified() bool {
+	return cfg.exists(cfg.CgroupV2Marker)
+}
+
+// readable reports whether p can be opened and read, not just stat'ed.
+func (cfg Config) readable(p string) bool {
+	if p == "" {
+		return false
+	}
+	f, err := os.Open(cfg.path(p))
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var buf [1]byte
+	_, err = f.Read(buf[:])
 	return err == nil
 }
 
@@ -284,10 +317,19 @@ func detectOne(cfg Config, cap collector.Capability) Status {
 		return Status{Available: false, Reason: "docker socket not found"}
 
 	case ContainerCgroupv2:
-		if cfg.exists(cfg.CgroupV2Marker) {
+		if cfg.cgroupV2Unified() {
 			return Status{Available: true}
 		}
-		return Status{Available: false, Reason: "cgroup v2 unified hierarchy not mounted"}
+		return Status{Available: false, Reason: reasonNoCgroupV2}
+
+	case CPUConsumers:
+		if !cfg.cgroupV2Unified() {
+			return Status{Available: false, Reason: reasonNoCgroupV2}
+		}
+		if !cfg.readable(cfg.CgroupRootCPUStat) {
+			return Status{Available: false, Reason: "cpu.stat unreadable at the cgroup root"}
+		}
+		return Status{Available: true, Detail: "cgroup2"}
 
 	case NetTailscale:
 		if cfg.exists(cfg.TailscaleSocket) {

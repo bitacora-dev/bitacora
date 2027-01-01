@@ -146,12 +146,20 @@ func inventoryToProto(inv *schema.Inventory) *bitacorapb.Inventory {
 		}
 		items = append(items, &bitacorapb.InventoryItem{Id: it.ID, Name: it.Name, Attrs: attrs})
 	}
+	var header map[string]string
+	if len(inv.Attrs) > 0 {
+		header = make(map[string]string, len(inv.Attrs))
+		for k, v := range inv.Attrs {
+			header[k] = v
+		}
+	}
 	return &bitacorapb.Inventory{
 		HostId:       inv.HostID,
 		Kind:         string(inv.Kind),
 		ReportedAtMs: inv.ReportedAt.UnixMilli(),
 		Schema:       int32(inv.Schema),
 		Items:        items,
+		Attrs:        header,
 	}
 }
 

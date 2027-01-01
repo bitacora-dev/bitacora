@@ -192,11 +192,23 @@ func (r *Receiver) ReceiveBatch(ctx context.Context, hostID string, batch *bitac
 		}
 		inventory := protoToInventory(i)
 		inventory.HostID = hostID // never trust the item: the token decides the host
-		if err := inventory.Validate(); err != nil {
+		if err := inventory.ValidateForIngest(r.now()); err != nil {
 			r.recordValidationRejection(ctx, hostID, "inventory", i.GetKind(), err)
 			continue
 		}
-		if err := r.Inventories.UpsertInventory(ctx, inventory); err != nil {
+		var err error
+		if reporter, ok := r.Inventories.(interface {
+			UpsertInventoryWithResult(context.Context, schema.Inventory) (bool, error)
+		}); ok {
+			var ignored bool
+			ignored, err = reporter.UpsertInventoryWithResult(ctx, inventory)
+			if ignored {
+				r.recordValidationRejection(ctx, hostID, "inventory", i.GetKind(), fmt.Errorf("measurement window substantially older than stored snapshot"))
+			}
+		} else {
+			err = r.Inventories.UpsertInventory(ctx, inventory)
+		}
+		if err != nil {
 			slog.Error("ingestreceiver: dropping inventory", "host_id", hostID, "batch_id", batchID, "kind", i.GetKind(), "err", err)
 		}
 	}

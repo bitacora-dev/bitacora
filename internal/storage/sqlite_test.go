@@ -187,3 +187,48 @@ func TestMonthsBetween_MonthEndStartsDoNotSkipMonths(t *testing.T) {
 		})
 	}
 }
+
+// An inventory.db and a hosts.db written before ADR-0033 lack the header,
+// window and capability columns; opening them must add the columns, keep
+// the stored rows and accept a measurement inventory.
+func TestSQLiteStore_MigratesPreADR0033Databases(t *testing.T) {
+	dir := t.TempDir()
+	legacy, err := sql.Open("sqlite", filepath.Join(dir, "inventory.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`CREATE TABLE inventories (host_id TEXT NOT NULL, kind TEXT NOT NULL, reported_at INTEGER NOT NULL, schema INTEGER NOT NULL, items_json TEXT NOT NULL, PRIMARY KEY (host_id, kind))`,
+		`INSERT INTO inventories VALUES ('host-a', 'share', 1, 1, '[{"id":"isos","name":"ISOs"}]')`,
+	} {
+		if _, err := legacy.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	legacy.Close()
+	legacyHosts, err := sql.Open("sqlite", filepath.Join(dir, "hosts.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacyHosts.Exec(`CREATE TABLE hosts (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', hostname TEXT NOT NULL DEFAULT '', agent_version TEXT NOT NULL DEFAULT '', last_seen_at INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	legacyHosts.Close()
+
+	s, err := NewSQLiteStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	got, ok, err := s.GetInventory(ctx, "host-a", "share")
+	if err != nil || !ok || got.Items[0].ID != "isos" {
+		t.Fatalf("legacy row: %+v ok=%t err=%v", got, ok, err)
+	}
+	if err := s.UpsertInventory(ctx, sampleCPUConsumers("host-a", time.Date(2026, 12, 30, 10, 0, 30, 0, time.UTC), "init.scope")); err != nil {
+		t.Fatalf("measurement inventory on a migrated db: %v", err)
+	}
+	if err := s.RecordHostCapabilities(ctx, "host-a", []byte(`{}`)); err != nil {
+		t.Fatalf("capabilities on a migrated hosts db: %v", err)
+	}
+}

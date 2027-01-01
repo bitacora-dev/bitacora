@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -14,10 +15,34 @@ type HostManifestRecorder interface {
 	RecordHostManifest(ctx context.Context, hostID, hostname, agentVersion string, receivedAt time.Time) error
 }
 
+// HostCapabilitiesRecorder is optionally implemented by the
+// HostManifestRecorder: it keeps the manifest's capability object so the
+// read API can tell a capability the agent never declared from one it
+// declared unavailable, with its reason (ADR-0033 section 5).
+type HostCapabilitiesRecorder interface {
+	RecordHostCapabilities(ctx context.Context, hostID string, capabilities []byte) error
+}
+
 type manifestRequest struct {
-	HostID       string `json:"host_id"`
-	Hostname     string `json:"hostname"`
-	AgentVersion string `json:"agent_version"`
+	HostID       string          `json:"host_id"`
+	Hostname     string          `json:"hostname"`
+	AgentVersion string          `json:"agent_version"`
+	Capabilities json.RawMessage `json:"capabilities"`
+}
+
+// capabilityObject returns the manifest's capability object, or nil when
+// it is absent or not a JSON object (an agent too old to send one, or a
+// malformed one: neither is stored, so the previous copy stays).
+func (m manifestRequest) capabilityObject() []byte {
+	raw := bytes.TrimSpace(m.Capabilities)
+	if len(raw) == 0 || raw[0] != '{' {
+		return nil
+	}
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		return nil
+	}
+	return raw
 }
 
 func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
@@ -51,6 +76,14 @@ func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
 	if err := s.Manifests.RecordHostManifest(r.Context(), hostID, manifest.Hostname, manifest.AgentVersion, time.Now().UTC()); err != nil {
 		http.Error(w, "storing manifest", http.StatusInternalServerError)
 		return
+	}
+	if recorder, ok := s.Manifests.(HostCapabilitiesRecorder); ok {
+		if caps := manifest.capabilityObject(); caps != nil {
+			if err := recorder.RecordHostCapabilities(r.Context(), hostID, caps); err != nil {
+				http.Error(w, "storing manifest", http.StatusInternalServerError)
+				return
+			}
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

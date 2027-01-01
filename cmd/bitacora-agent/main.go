@@ -22,6 +22,7 @@ import (
 	"github.com/bitacora-dev/bitacora/internal/capabilities"
 	"github.com/bitacora-dev/bitacora/internal/collector"
 	"github.com/bitacora-dev/bitacora/internal/collector/cpu"
+	"github.com/bitacora-dev/bitacora/internal/collector/cpuconsumers"
 	"github.com/bitacora-dev/bitacora/internal/collector/diskarray"
 	"github.com/bitacora-dev/bitacora/internal/collector/diskio"
 	"github.com/bitacora-dev/bitacora/internal/collector/docker"
@@ -382,6 +383,9 @@ func buildRegistry(requestCollection func(string), actionLists ...agentactions.A
 	// keeps its own 30s cadence — see vpnReportInterval.
 	reg.Register(network.New(), highFrequencyInterval, highFrequencyTimeout)
 	reg.Register(docker.New(), 30*time.Second, 10*time.Second)
+	// Who is consuming the CPU (ADR-0033): one /proc/stat read and at most
+	// 512 small cpu.stat reads, in ADR-0007's 30s class with docker.
+	reg.Register(cpuconsumers.New(), 30*time.Second, 10*time.Second)
 	reg.Register(journald.New(), highFrequencyInterval, highFrequencyTimeout)
 	reg.Register(publicsurface.New(), 5*time.Minute, 30*time.Second)
 	reg.Register(shares.New(), 5*time.Minute, 10*time.Second)

@@ -10,6 +10,33 @@ it ships a first tagged release.
 
 ### Added
 
+- Who is consuming the CPU (ADR-0033, agent and hub side). A new
+  `cpuconsumers` collector reads `/proc/stat` and cgroup v2 `cpu.stat` every
+  30 s and publishes the `cpu_consumers` measurement inventory: the top 10
+  cgroups (systemd units and slices, user slices, Docker containers, VMs) in
+  cores, with the parent residuals, `other_cores` and `unattributed_cores`
+  adding up exactly to the host's busy cores. Bounded to 512 cgroups and
+  4 KiB per read; it never reads `/proc/<pid>` and only a closed list of
+  fields leaves the host. New capability `cpu.consumers` (unavailable, with
+  the reason, on cgroup v1 and hybrid hosts). `/v1/summary` gains a fixed
+  `cpu_consumers` extract (at most three consumers) with a state that tells
+  apart "not declared", "unavailable", "no data yet", "stale" and "current";
+  the full list is `GET /v1/inventory?kind=cpu_consumers`, with container
+  names joined from the `docker_container` inventory. The panel is not part
+  of this change.
+- Measurement inventories (ADR-0033, amending ADR-0015 and ADR-0008): an
+  inventory may carry a header (`attrs`, protobuf field 6); a measurement
+  kind must declare `window_start` and `window_end`. The agent buffer keeps
+  at most one pending snapshot per measurement kind, and the hub ignores a
+  snapshot whose window ends before the stored one (SQLite and PostgreSQL).
+  The hub rejects at ingest a measurement window that ends more than 30 s
+  after its own clock or lasts more than 90 s, and a `cpu_consumers`
+  snapshot over 512 items, with an id over 255 bytes or with a core figure
+  that is not finite or exceeds twice `online_cpus`; a stored window in the
+  hub's future never blocks a newer snapshot, and `/v1/summary` never calls
+  such a snapshot current.
+  The hub now also keeps each host's latest capability object from its
+  manifest.
 - Secrets no longer need to be process arguments: `bitacora-hub -add-token=-`
   (stdin) and `-add-token-file=PATH`, and the installer's `--code-file PATH`
   and `BITACORA_ENROLL_CODE`. `-add-token=<host_id>:<token>` and `--code` keep

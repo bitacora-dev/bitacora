@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -18,6 +19,19 @@ func sampleInventory(hostID string, kind schema.InventoryKind, reportedAt time.T
 		Items: []schema.InventoryItem{
 			{ID: "multimedia", Name: "Multimedia", Attrs: schema.Labels{"path": "/mnt/user/multimedia", "protocol": "smb"}},
 		},
+	}
+}
+
+func sampleCPUConsumers(hostID string, windowEnd time.Time, topID string) schema.Inventory {
+	return schema.Inventory{
+		HostID: hostID, Kind: schema.InventoryCPUConsumers, ReportedAt: windowEnd, Schema: schema.CurrentSchemaVersion,
+		Attrs: schema.Labels{
+			schema.AttrWindowStart: windowEnd.Add(-30 * time.Second).Format(time.RFC3339Nano),
+			schema.AttrWindowEnd:   windowEnd.Format(time.RFC3339Nano),
+			"online_cpus":          "4", "host_busy_cores": "2.500", "listed_cores": "2.000",
+			"other_cores": "0.000", "unattributed_cores": "0.500", "source": "cgroup2", "coverage": "full",
+		},
+		Items: []schema.InventoryItem{{ID: topID, Name: topID, Attrs: schema.Labels{"kind": "systemd_unit", "cores": "2.000"}}},
 	}
 }
 
@@ -793,6 +807,208 @@ func runConformanceTests(t *testing.T, newStore func(t *testing.T) Relational) {
 		}
 		if got := byID["legacy-host"]; got.ID != "legacy-host" || !got.LastSeenAt.Equal(seenAt) || got.Name != "" || got.Hostname != "" || got.AgentVersion != "" {
 			t.Fatalf("legacy host was not created with only seen metadata: %+v", got)
+		}
+	})
+
+	// ADR-0033 review, MUST 1: a stored window that ends after the hub's
+	// clock plus schema.MeasurementClockSkew never blocks a newer
+	// snapshot. Ingest rejects such windows, so the row can only predate
+	// that rule (or the hub clock was stepped back); the agent whose clock
+	// ran a day ahead recovers on its first corrected snapshot, and a
+	// hostile far-future row is replaced the same way.
+	t.Run("FutureStoredWindowDoesNotFreezeTheSnapshot", func(t *testing.T) {
+		for name, ahead := range map[string]time.Time{
+			"clock a day ahead": time.Now().UTC().Add(24 * time.Hour),
+			"hostile year 9999": time.Date(9999, 12, 31, 23, 59, 30, 0, time.UTC),
+		} {
+			t.Run(name, func(t *testing.T) {
+				s := newStore(t)
+				ctx := context.Background()
+				if err := s.UpsertInventory(ctx, sampleCPUConsumers("host-a", ahead, "system.slice/ahead.service")); err != nil {
+					t.Fatal(err)
+				}
+				corrected := time.Now().UTC().Add(-time.Second)
+				if err := s.UpsertInventory(ctx, sampleCPUConsumers("host-a", corrected, "system.slice/corrected.service")); err != nil {
+					t.Fatal(err)
+				}
+				got, ok, err := s.GetInventory(ctx, "host-a", schema.InventoryCPUConsumers)
+				if err != nil || !ok || got.Items[0].ID != "system.slice/corrected.service" {
+					t.Fatalf("future stored window blocked the corrected snapshot: ok=%t err=%v items=%+v", ok, err, got.Items)
+				}
+				// From then on the ordinary rule applies again: an older
+				// backfilled window does not replace it.
+				if err := s.UpsertInventory(ctx, sampleCPUConsumers("host-a", corrected.Add(-time.Minute), "system.slice/backfill.service")); err != nil {
+					t.Fatal(err)
+				}
+				got, _, _ = s.GetInventory(ctx, "host-a", schema.InventoryCPUConsumers)
+				if got.Items[0].ID != "system.slice/corrected.service" {
+					t.Fatalf("an older window replaced the snapshot: %+v", got.Items)
+				}
+			})
+		}
+	})
+
+	// A stored window inside the skew is a legitimate snapshot: it still
+	// blocks an older, backfilled one.
+	t.Run("StoredWindowWithinSkewStillBlocksOlderWindow", func(t *testing.T) {
+		s := newStore(t)
+		ctx := context.Background()
+		now := time.Now().UTC()
+		if err := s.UpsertInventory(ctx, sampleCPUConsumers("host-a", now.Add(schema.MeasurementClockSkew/2), "system.slice/slightly-ahead.service")); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.UpsertInventory(ctx, sampleCPUConsumers("host-a", now.Add(-time.Minute), "system.slice/backfill.service")); err != nil {
+			t.Fatal(err)
+		}
+		got, _, err := s.GetInventory(ctx, "host-a", schema.InventoryCPUConsumers)
+		if err != nil || got.Items[0].ID != "system.slice/slightly-ahead.service" {
+			t.Fatalf("older window replaced a snapshot inside the skew: err=%v items=%+v", err, got.Items)
+		}
+	})
+
+	t.Run("OlderMeasurementDiagnostic", func(t *testing.T) {
+		s := newStore(t)
+		reporter, ok := s.(interface {
+			UpsertInventoryWithResult(context.Context, schema.Inventory) (bool, error)
+		})
+		if !ok {
+			t.Fatal("missing result reporting")
+		}
+		ctx := context.Background()
+		now := time.Now().UTC()
+		ignored, err := reporter.UpsertInventoryWithResult(ctx, sampleCPUConsumers("host-a", now.Add(-time.Minute), "system.slice/stored.service"))
+		if err != nil || ignored {
+			t.Fatalf("initial: ignored=%v err=%v", ignored, err)
+		}
+		ignored, err = reporter.UpsertInventoryWithResult(ctx, sampleCPUConsumers("host-a", now.Add(-90*time.Second), "system.slice/reordered.service"))
+		if err != nil || ignored {
+			t.Fatalf("minor reordering: ignored=%v err=%v", ignored, err)
+		}
+		ignored, err = reporter.UpsertInventoryWithResult(ctx, sampleCPUConsumers("host-a", now.Add(-time.Hour), "system.slice/old.service"))
+		if err != nil || !ignored {
+			t.Fatalf("backwards clock: ignored=%v err=%v", ignored, err)
+		}
+		got, ok, err := s.GetInventory(ctx, "host-a", schema.InventoryCPUConsumers)
+		if err != nil || !ok || got.Items[0].ID != "system.slice/stored.service" {
+			t.Fatalf("stored snapshot changed: %+v %v", got, err)
+		}
+	})
+
+	// ADR-0033 review, SHOULD 3: the header is stored and served for
+	// measurement kinds only, so a declarative inventory reads back exactly
+	// as before ADR-0033 even if an agent sent attrs with it.
+	t.Run("DeclarativeInventoryDoesNotExposeHeaderAttrs", func(t *testing.T) {
+		s := newStore(t)
+		inv := sampleInventory("host-a", schema.InventoryShare, time.Now())
+		inv.Attrs = schema.Labels{"unexpected": "value"}
+		if err := s.UpsertInventory(context.Background(), inv); err != nil {
+			t.Fatal(err)
+		}
+		got, _, err := s.GetInventory(context.Background(), "host-a", schema.InventoryShare)
+		if err != nil || len(got.Attrs) != 0 {
+			t.Fatalf("unexpected header: %+v, %v", got.Attrs, err)
+		}
+	})
+
+	// ADR-0033: a measurement inventory keeps its header, and the hub never
+	// replaces a stored snapshot with one whose window ends earlier (a late
+	// backfill after a reconnection). Equal or later windows replace it.
+	t.Run("MeasurementInventoryKeepsHeaderAndIgnoresOlderWindow", func(t *testing.T) {
+		s := newStore(t)
+		ctx := context.Background()
+		end := time.Date(2026, 12, 30, 10, 0, 30, 0, time.UTC)
+
+		newer := sampleCPUConsumers("host-a", end, "system.slice/ci-runner-alpha.service")
+		if err := s.UpsertInventory(ctx, newer); err != nil {
+			t.Fatalf("storing snapshot: %v", err)
+		}
+		older := sampleCPUConsumers("host-a", end.Add(-30*time.Second), "system.slice/stale.service")
+		if err := s.UpsertInventory(ctx, older); err != nil {
+			t.Fatalf("an older snapshot is ignored, not an error: %v", err)
+		}
+		got, ok, err := s.GetInventory(ctx, "host-a", schema.InventoryCPUConsumers)
+		if err != nil || !ok {
+			t.Fatalf("get: ok=%t err=%v", ok, err)
+		}
+		if got.Items[0].ID != "system.slice/ci-runner-alpha.service" || got.Attrs[schema.AttrWindowEnd] != end.Format(time.RFC3339Nano) {
+			t.Fatalf("older window overwrote the stored snapshot: %+v", got)
+		}
+		if got.Attrs[schema.CPUAttrHostBusyCores] != "2.500" || got.Attrs[schema.CPUAttrCoverage] != "full" {
+			t.Fatalf("header not round-tripped: %+v", got.Attrs)
+		}
+
+		later := sampleCPUConsumers("host-a", end.Add(30*time.Second), "system.slice/ci-runner-beta.service")
+		if err := s.UpsertInventory(ctx, later); err != nil {
+			t.Fatal(err)
+		}
+		got, _, _ = s.GetInventory(ctx, "host-a", schema.InventoryCPUConsumers)
+		if got.Items[0].ID != "system.slice/ci-runner-beta.service" {
+			t.Fatalf("a later window must replace the snapshot: %+v", got.Items)
+		}
+
+		// Declarative inventories keep the unconditional replace, even with
+		// an older reported_at, and come back without a header.
+		share := sampleInventory("host-a", schema.InventoryShare, end)
+		if err := s.UpsertInventory(ctx, share); err != nil {
+			t.Fatal(err)
+		}
+		share2 := sampleInventory("host-a", schema.InventoryShare, end.Add(-time.Hour))
+		share2.Items = []schema.InventoryItem{{ID: "isos", Name: "ISOs"}}
+		if err := s.UpsertInventory(ctx, share2); err != nil {
+			t.Fatal(err)
+		}
+		gotShare, _, _ := s.GetInventory(ctx, "host-a", schema.InventoryShare)
+		if gotShare.Items[0].ID != "isos" || gotShare.Attrs != nil {
+			t.Fatalf("declarative inventory: %+v", gotShare)
+		}
+	})
+
+	// ADR-0033 section 5: the panel tells "capability not declared" from
+	// "not available: <reason>", so the hub keeps what the manifest said.
+	t.Run("HostCapabilitiesRoundTrip", func(t *testing.T) {
+		s := newStore(t)
+		ctx := context.Background()
+		if _, ok, err := s.GetHostCapabilities(ctx, "host-a"); err != nil || ok {
+			t.Fatalf("unknown host: ok=%t err=%v", ok, err)
+		}
+		if err := s.RecordHostSeen(ctx, "host-a", time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := s.GetHostCapabilities(ctx, "host-a"); err != nil || ok {
+			t.Fatalf("host without a manifest: ok=%t err=%v", ok, err)
+		}
+
+		caps := []byte(`{"cpu.consumers":{"available":false,"reason":"cgroup v2 unified hierarchy not mounted"}}`)
+		if err := s.RecordHostCapabilities(ctx, "host-a", caps); err != nil {
+			t.Fatal(err)
+		}
+		got, ok, err := s.GetHostCapabilities(ctx, "host-a")
+		if err != nil || !ok {
+			t.Fatalf("ok=%t err=%v", ok, err)
+		}
+		var decoded map[string]map[string]any
+		if err := json.Unmarshal(got, &decoded); err != nil {
+			t.Fatalf("stored capabilities are not JSON: %v (%s)", err, got)
+		}
+		if decoded["cpu.consumers"]["reason"] != "cgroup v2 unified hierarchy not mounted" {
+			t.Fatalf("capabilities = %s", got)
+		}
+
+		// A later manifest replaces them in full, and recording them never
+		// touches the identity fields.
+		if err := s.RecordHostManifest(ctx, "host-a", "web-01", "1.2.3", time.Date(2026, 12, 30, 10, 1, 0, 0, time.UTC)); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.RecordHostCapabilities(ctx, "host-a", []byte(`{"cpu.consumers":{"available":true,"detail":"cgroup2"}}`)); err != nil {
+			t.Fatal(err)
+		}
+		got, _, _ = s.GetHostCapabilities(ctx, "host-a")
+		if err := json.Unmarshal(got, &decoded); err != nil || decoded["cpu.consumers"]["detail"] != "cgroup2" {
+			t.Fatalf("capabilities = %s, err = %v", got, err)
+		}
+		hosts, err := s.ListHosts(ctx)
+		if err != nil || len(hosts) != 1 || hosts[0].Hostname != "web-01" {
+			t.Fatalf("hosts = %+v, err = %v", hosts, err)
 		}
 	})
 }

@@ -440,7 +440,7 @@ func buildRegistry(requestCollection func(string), actionLists ...agentactions.A
 func queuePackageAction(dir string, request packageexecutor.Request, jobs interface{ Job(schema.Job) }, now time.Time) error {
 	job := schema.Job{ID: request.ID, JobName: string(request.Operation), HostID: request.HostID, StartedAt: now, Status: schema.JobRunning, Trigger: "systemd-path", Schema: schema.CurrentSchemaVersion}
 	if err := packageexecutor.Enqueue(dir, request); err != nil {
-		job.Status, job.ExitCode, job.FinishedAt = schema.JobFailed, 1, now
+		job.Status, job.ExitCode, job.FinishedAt = schema.JobFailed, schema.KnownExitCode(1), now
 		jobs.Job(job)
 		return err
 	}

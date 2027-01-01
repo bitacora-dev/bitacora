@@ -3,6 +3,8 @@
 package main
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -92,5 +94,20 @@ func TestExitCodeFor(t *testing.T) {
 				t.Errorf("exitCodeFor(%+v) = %d, want %d", tt.result, got, tt.want)
 			}
 		})
+	}
+}
+
+// An older agent reads the spool JSON bitacora-run writes into an int exit
+// code. A successful run must keep writing "exit_code":0 rather than omit it
+// now that the model allows a missing exit code (ADR-0034).
+func TestBuildJob_SpoolJSONKeepsAZeroExitCode(t *testing.T) {
+	started := time.Now().UTC()
+	job, _ := buildJob("nightly-backup", "host-1", []string{"some-tool"}, "manual", execwrap.Result{StartedAt: started, FinishedAt: started.Add(time.Second)})
+	raw, err := json.Marshal(job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"exit_code":0`) {
+		t.Fatalf("spool JSON must carry the zero exit code: %s", raw)
 	}
 }

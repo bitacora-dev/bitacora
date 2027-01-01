@@ -348,8 +348,8 @@ func TestCollect_EmitsOneJobPerFinishedTimerInvocation(t *testing.T) {
 	if !job.StartedAt.Equal(t0) || !job.FinishedAt.Equal(t0.Add(5*time.Minute)) || job.DurationSecond != 300 {
 		t.Errorf("job span = %s..%s (%vs)", job.StartedAt, job.FinishedAt, job.DurationSecond)
 	}
-	if job.Status != schema.JobFailed || job.ExitCode != 3 || job.Signal != "" {
-		t.Errorf("job status = %s exit=%d signal=%q", job.Status, job.ExitCode, job.Signal)
+	if job.Status != schema.JobFailed || job.ExitCode == nil || *job.ExitCode != 3 || job.Signal != "" {
+		t.Errorf("job status = %s exit=%v signal=%q", job.Status, job.ExitCode, job.Signal)
 	}
 	if !job.NextExpected.Equal(t0.Add(24 * time.Hour)) {
 		t.Errorf("next expected = %s", job.NextExpected)
@@ -485,8 +485,8 @@ func TestCollect_KilledBySignal(t *testing.T) {
 		t.Fatalf("jobs = %+v", sink.jobs)
 	}
 	job := sink.jobs[0]
-	if job.Status != schema.JobKilled || job.Signal != syscall.SIGKILL.String() || job.ExitCode != 128+9 {
-		t.Errorf("killed job = status %s signal %q exit %d", job.Status, job.Signal, job.ExitCode)
+	if job.Status != schema.JobKilled || job.Signal != syscall.SIGKILL.String() || job.ExitCode == nil || *job.ExitCode != 128+9 {
+		t.Errorf("killed job = status %s signal %q exit %v", job.Status, job.Signal, job.ExitCode)
 	}
 }
 
@@ -511,7 +511,8 @@ func TestCollect_FailureBeforeMainProcessUsesUnitTransitions(t *testing.T) {
 	if !job.StartedAt.Equal(start) || !job.FinishedAt.Equal(start.Add(2*time.Second)) {
 		t.Errorf("span = %s..%s, want the unit's own transition times", job.StartedAt, job.FinishedAt)
 	}
-	if job.ExitCode != 0 || job.Status != schema.JobFailed {
+	// An exit code that was not observed is missing, never 0 (ADR-0034).
+	if job.ExitCode != nil || job.Status != schema.JobFailed {
 		t.Errorf("the previous run's exit status must not be reused: %+v", job)
 	}
 }
@@ -755,7 +756,7 @@ func TestCollect_TimerFiredBeforeServiceStartedIsStillCaught(t *testing.T) {
 	if len(sink.jobs) != 2 {
 		t.Fatalf("the run after the timer fired was missed: %+v", sink.jobs)
 	}
-	if got := sink.jobs[1]; got.ExitCode != 3 || got.DurationSecond != 2 {
+	if got := sink.jobs[1]; got.ExitCode == nil || *got.ExitCode != 3 || got.DurationSecond != 2 {
 		t.Errorf("second run = %+v", got)
 	}
 

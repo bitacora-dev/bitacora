@@ -39,11 +39,26 @@ var inventoryColumns = []sqliteColumn{
 // both backends.
 const inventorySelect = `SELECT host_id, kind, reported_at, schema, items_json, attrs_json FROM inventories`
 
-// inventoryUpsertGuard is the ON CONFLICT ... DO UPDATE condition both
-// backends use: declarative inventories (window_end NULL) are always
-// replaced; a measurement inventory only by one whose window ends at the
-// same instant or later (ADR-0033, amendment 6 to ADR-0008).
-const inventoryUpsertGuard = `WHERE excluded.window_end IS NULL OR inventories.window_end IS NULL OR excluded.window_end >= inventories.window_end`
+// inventoryUpsertGuard returns the ON CONFLICT ... DO UPDATE condition
+// both backends use; horizon is the placeholder bound to
+// inventoryGuardHorizon. Declarative inventories (window_end NULL) are
+// always replaced. A measurement inventory is replaced by one whose window
+// ends at the same instant or later (ADR-0033, amendment 6 to ADR-0008),
+// or by any snapshot when the stored window ends after the horizon: ingest
+// rejects such windows (schema.ValidateForIngest), so a stored one can only
+// come from before that rule or from a hub clock that was stepped back,
+// and it must not freeze the host's snapshot until the clock catches up.
+// It stays one atomic statement on both engines.
+func inventoryUpsertGuard(horizon string) string {
+	return `WHERE excluded.window_end IS NULL OR inventories.window_end IS NULL OR excluded.window_end >= inventories.window_end OR inventories.window_end > ` + horizon
+}
+
+// inventoryGuardHorizon is the latest stored window_end (Unix ms) that may
+// still block an older snapshot: the hub's clock plus the skew ingest
+// accepts.
+func inventoryGuardHorizon(now time.Time) int64 {
+	return now.Add(schema.MeasurementClockSkew).UnixMilli()
+}
 
 // inventoryRow holds the values UpsertInventory binds, computed the same
 // way for both backends.
@@ -59,7 +74,7 @@ func newInventoryRow(inv schema.Inventory) (inventoryRow, error) {
 		return inventoryRow{}, fmt.Errorf("marshaling items: %w", err)
 	}
 	row := inventoryRow{items: string(itemsJSON)}
-	if len(inv.Attrs) > 0 {
+	if inv.Kind.IsMeasurement() && len(inv.Attrs) > 0 {
 		attrsJSON, err := json.Marshal(inv.Attrs)
 		if err != nil {
 			return inventoryRow{}, fmt.Errorf("marshaling attrs: %w", err)
@@ -137,7 +152,7 @@ func scanInventory(row rowScanner) (schema.Inventory, bool, error) {
 	if err := json.Unmarshal([]byte(itemsJSON), &inv.Items); err != nil {
 		return schema.Inventory{}, false, fmt.Errorf("unmarshaling inventory items: %w", err)
 	}
-	if attrsJSON.Valid && attrsJSON.String != "" {
+	if inv.Kind.IsMeasurement() && attrsJSON.Valid && attrsJSON.String != "" {
 		if err := json.Unmarshal([]byte(attrsJSON.String), &inv.Attrs); err != nil {
 			return schema.Inventory{}, false, fmt.Errorf("unmarshaling inventory attrs: %w", err)
 		}

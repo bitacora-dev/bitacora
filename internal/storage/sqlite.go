@@ -365,8 +365,8 @@ func (s *SQLiteStore) UpsertInventory(ctx context.Context, inv schema.Inventory)
 				items_json = excluded.items_json,
 				attrs_json = excluded.attrs_json,
 				window_end = excluded.window_end
-			`+inventoryUpsertGuard,
-			inv.HostID, string(inv.Kind), inv.ReportedAt.UnixMilli(), inv.Schema, row.items, row.attrs, row.windowEnd)
+			`+inventoryUpsertGuard(`?`),
+			inv.HostID, string(inv.Kind), inv.ReportedAt.UnixMilli(), inv.Schema, row.items, row.attrs, row.windowEnd, inventoryGuardHorizon(time.Now()))
 		if err != nil {
 			return fmt.Errorf("upserting inventory %s/%s: %w", inv.HostID, inv.Kind, err)
 		}

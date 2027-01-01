@@ -141,6 +141,8 @@ func TestLocalStoreDoesNotLetAnotherIPAdvanceKnownOperatorLockout(t *testing.T) 
 			t.Fatalf("other-IP failure %d: %v", attempt, err)
 		}
 	}
+	// A later step: the code used above is spent (ADR-0035 replay rule).
+	now = now.Add(totpPeriod)
 	if _, err := store.AuthenticateFromIP("password", totpCode(key, now), "198.51.100.10"); err != nil {
 		t.Fatalf("other-IP failures locked the operator: %v", err)
 	}
@@ -159,6 +161,12 @@ func TestLocalStoreCountsDistributedFailuresWithoutLockingOutValidOperator(t *te
 		t.Fatalf("decoding TOTP secret: %v", err)
 	}
 	defer zero(key)
+	// Every valid login uses the next step's code: a spent code is rejected
+	// as a replay (ADR-0035), which is not what this test is about.
+	nextCode := func() string {
+		now = now.Add(totpPeriod)
+		return totpCode(key, now)
+	}
 
 	for _, tt := range []struct {
 		name      string
@@ -169,7 +177,7 @@ func TestLocalStoreCountsDistributedFailuresWithoutLockingOutValidOperator(t *te
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.knownPeer {
-				if _, err := store.AuthenticateFromIP("password", totpCode(key, now), "198.51.100.10"); err != nil {
+				if _, err := store.AuthenticateFromIP("password", nextCode(), "198.51.100.10"); err != nil {
 					t.Fatalf("successful baseline login: %v", err)
 				}
 			}
@@ -193,7 +201,7 @@ func TestLocalStoreCountsDistributedFailuresWithoutLockingOutValidOperator(t *te
 			if state.GlobalFailures != localAuthGlobalMaxFailures || state.GlobalDelayUntil.IsZero() {
 				t.Fatalf("global state = failures %d, delay %v; want %d and a delay", state.GlobalFailures, state.GlobalDelayUntil, localAuthGlobalMaxFailures)
 			}
-			if _, err := store.AuthenticateFromIP("password", totpCode(key, now), "198.51.100.10"); err != nil {
+			if _, err := store.AuthenticateFromIP("password", nextCode(), "198.51.100.10"); err != nil {
 				t.Fatalf("valid operator login after distributed failures: %v", err)
 			}
 			state, err = store.readState()

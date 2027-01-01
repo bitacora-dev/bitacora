@@ -135,6 +135,105 @@ func runConformanceTests(t *testing.T, newStore func(t *testing.T) Relational) {
 			t.Fatalf("historical job was not persisted: job=%+v ok=%t err=%v", got, ok, err)
 		}
 	})
+	t.Run("UnknownJobKeepsAMissingEndAndExitCodeMissing", func(t *testing.T) {
+		// ADR-0034: a run that finished with an unknown result has no exit
+		// code and may have no end time. Both stay NULL, never 0, through
+		// every write and read path.
+		s := newStore(t)
+		ctx := context.Background()
+		startedAt := time.Date(2026, 12, 30, 3, 0, 0, 0, time.UTC)
+		running := sampleRunningJob("unknown-no-end", startedAt, "host-a")
+		running.JobName = "copia-fotos-nocturna"
+		if err := s.CreateJob(ctx, running); err != nil {
+			t.Fatal(err)
+		}
+		noEnd := running
+		noEnd.Status = schema.JobUnknown
+		noEnd.Trigger = schema.TriggerUnraidUserScripts
+		if err := s.FinishJob(ctx, noEnd); err != nil {
+			t.Fatalf("finishing as unknown without an end: %v", err)
+		}
+		if err := s.FinishJob(ctx, noEnd); err != nil {
+			t.Fatalf("replaying the same unknown result must be idempotent: %v", err)
+		}
+		got, ok, err := s.GetJob(ctx, "host-a", noEnd.ID)
+		if err != nil || !ok {
+			t.Fatalf("GetJob: ok=%t err=%v", ok, err)
+		}
+		if got.Status != schema.JobUnknown || got.ExitCode != nil || !got.FinishedAt.IsZero() || got.DurationSecond != 0 || got.FinishedAtApproximate {
+			t.Fatalf("unknown job read back as %+v", got)
+		}
+		columns, ok := s.(interface {
+			jobNullColumns(ctx context.Context, hostID, jobID string) (bool, bool, error)
+		})
+		if !ok {
+			t.Fatal("every backend must expose jobNullColumns to the conformance suite")
+		}
+		finishedNull, exitNull, err := columns.jobNullColumns(ctx, "host-a", noEnd.ID)
+		if err != nil || !finishedNull || !exitNull {
+			t.Fatalf("finished_at NULL=%t exit_code NULL=%t err=%v, want both NULL", finishedNull, exitNull, err)
+		}
+		withExit := noEnd
+		withExit.Status, withExit.ExitCode, withExit.FinishedAt = schema.JobSuccess, schema.KnownExitCode(0), startedAt.Add(time.Minute)
+		if err := s.FinishJob(ctx, withExit); err == nil {
+			t.Fatal("an unknown job must stay final; a success with exit code 0 cannot replace it")
+		}
+
+		withEnd := sampleRunningJob("unknown-with-end", startedAt.Add(time.Hour), "host-a")
+		withEnd.JobName = "copia-fotos-nocturna"
+		withEnd.Status = schema.JobUnknown
+		withEnd.FinishedAt = withEnd.StartedAt.Add(time.Minute)
+		withEnd.DurationSecond = 60
+		aborted := sampleRunningJob("killed-approximate", startedAt.Add(2*time.Hour), "host-a")
+		aborted.JobName = "copia-fotos-nocturna"
+		aborted.Status = schema.JobKilled
+		aborted.FinishedAt = aborted.StartedAt.Add(time.Minute)
+		aborted.FinishedAtApproximate = true
+		aborted.Trigger = schema.TriggerUnraidUserScripts
+		success := sampleRunningJob("success-zero", startedAt.Add(3*time.Hour), "host-a")
+		success.Status = schema.JobSuccess
+		success.FinishedAt = success.StartedAt.Add(time.Second)
+		success.ExitCode = schema.KnownExitCode(0)
+		for _, job := range []schema.Job{withEnd, aborted, success} {
+			if err := s.InsertJob(ctx, job); err != nil {
+				t.Fatalf("InsertJob(%s): %v", job.ID, err)
+			}
+		}
+		byID := func(jobs []schema.Job) map[string]schema.Job {
+			out := map[string]schema.Job{}
+			for _, j := range jobs {
+				out[j.ID] = j
+			}
+			return out
+		}
+		latest, err := s.ListLatestJobs(ctx, "host-a", 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ranged, err := s.ListJobs(ctx, startedAt.Add(-time.Hour), startedAt.Add(24*time.Hour), "host-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, jobs := range map[string]map[string]schema.Job{"ListLatestJobs": byID(latest), "ListJobs": byID(ranged)} {
+			if j, ok := jobs[noEnd.ID]; !ok || j.Status != schema.JobUnknown || j.ExitCode != nil || !j.FinishedAt.IsZero() {
+				t.Errorf("%s: unknown without end = %+v (present=%t)", name, j, ok)
+			}
+			if j := jobs[withEnd.ID]; j.Status != schema.JobUnknown || j.ExitCode != nil || !j.FinishedAt.Equal(withEnd.FinishedAt) {
+				t.Errorf("%s: unknown with end = %+v", name, j)
+			}
+			if j := jobs[aborted.ID]; !j.FinishedAtApproximate || j.ExitCode != nil || j.Trigger != schema.TriggerUnraidUserScripts {
+				t.Errorf("%s: aborted = %+v", name, j)
+			}
+			if j := jobs[success.ID]; j.ExitCode == nil || *j.ExitCode != 0 {
+				t.Errorf("%s: a known zero exit code must stay 0, got %+v", name, j)
+			}
+		}
+		named, err := s.LatestJobsByName(ctx, "host-a", []string{"copia-fotos-nocturna"})
+		if err != nil || len(named) != 1 || named[0].ID != aborted.ID || !named[0].FinishedAtApproximate {
+			t.Fatalf("LatestJobsByName = %+v, err = %v", named, err)
+		}
+	})
+
 	t.Run("InsertJobFinishesTheRunningJobOfTheSameHost", func(t *testing.T) {
 		// The ingest path stores every job through InsertJob. A job reported
 		// running and later reported terminal (ADR-0022 package operations)
@@ -147,21 +246,21 @@ func runConformanceTests(t *testing.T, newStore func(t *testing.T) Relational) {
 			t.Fatalf("inserting running job: %v", err)
 		}
 		finished := running
-		finished.Status, finished.ExitCode = schema.JobFailed, 100
+		finished.Status, finished.ExitCode = schema.JobFailed, schema.KnownExitCode(100)
 		finished.FinishedAt = startedAt.Add(time.Minute)
 		finished.DurationSecond = 60
 		if err := s.InsertJob(ctx, finished); err != nil {
 			t.Fatalf("inserting terminal job: %v", err)
 		}
 		got, ok, err := s.GetJob(ctx, "host-a", running.ID)
-		if err != nil || !ok || got.Status != schema.JobFailed || got.ExitCode != 100 || !got.FinishedAt.Equal(finished.FinishedAt) {
+		if err != nil || !ok || got.Status != schema.JobFailed || got.ExitCode == nil || *got.ExitCode != 100 || !got.FinishedAt.Equal(finished.FinishedAt) {
 			t.Fatalf("terminal update was not applied: job=%+v ok=%t err=%v", got, ok, err)
 		}
 
 		// Replays, a different later terminal state and a job from another
 		// host reusing the id are all ignored, as before: terminal is final.
 		other := finished
-		other.Status, other.ExitCode = schema.JobSuccess, 0
+		other.Status, other.ExitCode = schema.JobSuccess, schema.KnownExitCode(0)
 		foreign := finished
 		foreign.HostID = "host-b"
 		for _, job := range []schema.Job{finished, other, foreign} {
@@ -170,7 +269,7 @@ func runConformanceTests(t *testing.T, newStore func(t *testing.T) Relational) {
 			}
 		}
 		got, ok, err = s.GetJob(ctx, "host-a", running.ID)
-		if err != nil || !ok || got.Status != schema.JobFailed || got.ExitCode != 100 {
+		if err != nil || !ok || got.Status != schema.JobFailed || got.ExitCode == nil || *got.ExitCode != 100 {
 			t.Fatalf("terminal job changed after being final: job=%+v ok=%t err=%v", got, ok, err)
 		}
 	})
@@ -463,7 +562,7 @@ func runConformanceTests(t *testing.T, newStore func(t *testing.T) Relational) {
 		newer := sampleRunningJob("backup-new", base.Add(24*time.Hour), "host-a")
 		newer.JobName = "backup"
 		newer.Status = schema.JobFailed
-		newer.ExitCode = 1
+		newer.ExitCode = schema.KnownExitCode(1)
 		newer.FinishedAt = base.Add(24*time.Hour + time.Minute)
 		newer.DurationSecond = 60
 		if err := s.InsertJob(ctx, newer); err != nil {

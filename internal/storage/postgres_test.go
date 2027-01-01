@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"os"
 	"testing"
 )
@@ -67,4 +68,11 @@ func TestPostgresStore_MigratesCleanlyTwice(t *testing.T) {
 	if err := s2.Close(); err != nil {
 		t.Fatalf("unexpected error closing: %v", err)
 	}
+}
+
+// jobNullColumns: see the SQLite implementation.
+func (s *PostgresStore) jobNullColumns(ctx context.Context, hostID, jobID string) (bool, bool, error) {
+	var finishedNull, exitNull bool
+	err := s.db.QueryRowContext(ctx, `SELECT finished_at IS NULL, exit_code IS NULL FROM jobs WHERE id=$1 AND host_id=$2`, jobID, hostID).Scan(&finishedNull, &exitNull)
+	return finishedNull, exitNull, err
 }

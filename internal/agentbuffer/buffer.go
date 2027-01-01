@@ -71,6 +71,13 @@ type Buffer struct {
 	// each measurement inventory kind (ADR-0033, amendment 6 to ADR-0008).
 	// A new snapshot of the same kind replaces it.
 	pendingMeasurement map[schema.InventoryKind]uint64
+	// superseded holds the sequences of measurement snapshots a newer one
+	// of the same kind replaced while they were still buffered. They stay
+	// on disk, are skipped by every read, and are dropped for good when
+	// their segment is sealed or acknowledged; Open coalesces them after a
+	// crash. Marking instead of rewriting keeps a snapshot Append at one
+	// write and one fsync, however full the active segment is.
+	superseded map[uint64]struct{}
 }
 
 type sealedSegment struct {
@@ -138,7 +145,7 @@ func (b *Buffer) Close() error {
 	if b.active == nil {
 		return b.closeLock()
 	}
-	seg, err := b.active.seal()
+	seg, err := b.sealActiveLocked()
 	if err != nil {
 		closeErr = err
 	} else {
@@ -188,8 +195,9 @@ func (b *Buffer) closeLock() error {
 // A measurement inventory (schema.InventoryKind.IsMeasurement) replaces the
 // pending snapshot of its kind instead of queuing behind it: after a long
 // outage only the newest one is worth sending (ADR-0033, amendment 6 to
-// ADR-0008). The new snapshot is written first and the old one removed
-// after, so a crash in between leaves two, which Open coalesces.
+// ADR-0008). The new snapshot is written and fsynced like any item; the
+// old one is only marked superseded in memory, so a crash leaves both on
+// disk and Open coalesces them.
 func (b *Buffer) Append(item Item) (uint64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -209,27 +217,50 @@ func (b *Buffer) Append(item Item) (uint64, error) {
 		return 0, err
 	}
 	b.totalLen++
+	b.replaceMeasurementLocked(item)
 
 	if b.active.rawBytes >= b.segmentBytes {
-		seg, err := b.active.seal()
+		seg, err := b.sealActiveLocked()
 		if err != nil {
 			return 0, err
 		}
 		b.sealed = append(b.sealed, seg)
 		b.active = nil
 	}
-
-	if err := b.replaceMeasurementLocked(item); err != nil {
-		return item.Seq, err
-	}
 	return item.Seq, nil
 }
 
+// sealActiveLocked seals the active segment without the snapshots marked
+// superseded: sealing rewrites the whole segment anyway, so dropping them
+// costs nothing there.
+func (b *Buffer) sealActiveLocked() (sealedSegment, error) {
+	if len(b.superseded) > 0 {
+		kept := b.active.items[:0]
+		for _, it := range b.active.items {
+			if _, ok := b.superseded[it.Seq]; ok {
+				delete(b.superseded, it.Seq)
+				b.totalLen--
+				continue
+			}
+			kept = append(kept, it)
+		}
+		b.active.items = kept
+	}
+	return b.active.seal()
+}
+
+// isSupersededLocked reports whether seq is a snapshot a newer one of the
+// same measurement kind replaced: reads skip it.
+func (b *Buffer) isSupersededLocked(seq uint64) bool {
+	_, ok := b.superseded[seq]
+	return ok
+}
+
 // replaceMeasurementLocked records item as the pending snapshot of its
-// measurement kind and removes the one it supersedes, if still buffered.
-func (b *Buffer) replaceMeasurementLocked(item Item) error {
+// measurement kind and marks the one it supersedes, if still buffered.
+func (b *Buffer) replaceMeasurementLocked(item Item) {
 	if item.Inventory == nil || !item.Inventory.Kind.IsMeasurement() {
-		return nil
+		return
 	}
 	if b.pendingMeasurement == nil {
 		b.pendingMeasurement = make(map[schema.InventoryKind]uint64)
@@ -238,12 +269,12 @@ func (b *Buffer) replaceMeasurementLocked(item Item) error {
 	prev, ok := b.pendingMeasurement[kind]
 	b.pendingMeasurement[kind] = item.Seq
 	if !ok || prev == item.Seq || !b.holdsSeqLocked(prev) {
-		return nil
+		return
 	}
-	if err := b.removeItemLocked(prev); err != nil {
-		return fmt.Errorf("replacing pending %s snapshot: %w", kind, err)
+	if b.superseded == nil {
+		b.superseded = make(map[uint64]struct{})
 	}
-	return nil
+	b.superseded[prev] = struct{}{}
 }
 
 // holdsSeqLocked reports whether seq can still be in the buffer: within
@@ -307,7 +338,7 @@ func (b *Buffer) coalesceMeasurementsLocked() error {
 func (b *Buffer) Len() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.totalLen
+	return b.totalLen - len(b.superseded)
 }
 
 // segmentPaths returns every segment file (sealed, in order, then the

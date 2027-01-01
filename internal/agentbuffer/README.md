@@ -11,8 +11,11 @@ or host restart — never loses what happened in the meantime.
   segments and an orphaned active segment left by an unclean shutdown.
 - Measurement inventories (ADR-0033, amendment 6 to ADR-0008): the
   buffer keeps at most one pending snapshot per measurement kind
-  (`cpu_consumers` today). `Append` writes the new one and then removes the
-  one it replaces; `Open` coalesces any leftover duplicates after a crash.
+  (`cpu_consumers` today). `Append` writes and fsyncs the new one like any
+  item and only marks the one it replaces as superseded, in memory: reads
+  skip it, sealing or acking its segment drops it, and `Open` coalesces any
+  leftover duplicates after a crash. Replacing is never a segment rewrite,
+  so it costs one fsync however full the active segment is.
   Every other item is still backfilled in full, oldest first.
 - `capacity.go` — `EnforceCapacity`: discards by priority (log lines, then
   raw metrics, **never events**), oldest first within a tier, until back

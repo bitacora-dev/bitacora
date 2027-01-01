@@ -24,7 +24,11 @@ func TestFleetScheduledAttentionForUnknownAndManualAborts(t *testing.T) {
 		want int
 	}{
 		{"unknown result is not a problem", run(schema.JobUnknown, schema.TriggerUnraidUserScripts), 0},
-		{"unknown without an end is not a problem", func() schema.Job { j := run(schema.JobUnknown, schema.TriggerUnraidUserScripts); j.FinishedAt = time.Time{}; return j }(), 0},
+		{"unknown without an end is not a problem", func() schema.Job {
+			j := run(schema.JobUnknown, schema.TriggerUnraidUserScripts)
+			j.FinishedAt = time.Time{}
+			return j
+		}(), 0},
 		{"manual abort from the Unraid plugin is not a problem", run(schema.JobKilled, schema.TriggerUnraidUserScripts), 0},
 		{"killed from any other source is still a problem", run(schema.JobKilled, "systemd-timer"), 1},
 		{"killed without a trigger is still a problem", run(schema.JobKilled, ""), 1},

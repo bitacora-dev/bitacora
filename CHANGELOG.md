@@ -29,6 +29,12 @@ it ships a first tagged release.
   kind must declare `window_start` and `window_end`. The agent buffer keeps
   at most one pending snapshot per measurement kind, and the hub ignores a
   snapshot whose window ends before the stored one (SQLite and PostgreSQL).
+  The hub rejects at ingest a measurement window that ends more than 30 s
+  after its own clock or lasts more than 90 s, and a `cpu_consumers`
+  snapshot over 512 items, with an id over 255 bytes or with a core figure
+  that is not finite or exceeds twice `online_cpus`; a stored window in the
+  hub's future never blocks a newer snapshot, and `/v1/summary` never calls
+  such a snapshot current.
   The hub now also keeps each host's latest capability object from its
   manifest.
 - Secrets no longer need to be process arguments: `bitacora-hub -add-token=-`

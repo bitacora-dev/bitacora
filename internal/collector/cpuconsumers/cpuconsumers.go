@@ -161,7 +161,7 @@ func (c *Collector) Collect(ctx context.Context, sink collector.Sink) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	now := c.now()
+	started := c.now()
 	host, err := c.readHostTimes()
 	if err != nil {
 		return fmt.Errorf("reading %s: %w", c.procStat, err)
@@ -170,6 +170,10 @@ func (c *Collector) Collect(ctx context.Context, sink collector.Sink) error {
 	if err != nil {
 		return err
 	}
+	// The pass is stamped at the middle of its reads, so both ends of a
+	// window sit where /proc/stat and the cpu.stat files were read, not
+	// before them, however long the walk took.
+	now := started.Add(c.now().Sub(started) / 2)
 
 	cgroups := c.spare
 	if cgroups == nil {
@@ -240,6 +244,14 @@ func (c *Collector) walk(ctx context.Context) (tree, error) {
 	if err != nil {
 		return t, fmt.Errorf("listing %s: %w", c.cgroupRoot, err)
 	}
+	// allocated counts the nodes the walk holds: like the reads, never
+	// more than maxCgroups, so a directory with thousands of children
+	// costs no more per cycle than the cap (ADR-0033 section 3).
+	if len(level) > maxCgroups {
+		t.truncated = true
+		level = level[:maxCgroups]
+	}
+	allocated := len(level)
 	reads := 0
 	for len(level) > 0 {
 		next = next[:0]
@@ -276,8 +288,16 @@ func (c *Collector) walk(ctx context.Context) (tree, error) {
 			if n.read && descends(n) {
 				before := len(next)
 				if next, err = c.children(next, n.path, idx, n.depth+1); err == nil {
+					added := len(next) - before
+					n.hasChildren = added > 0
+					remaining := maxCgroups - allocated
+					if added > remaining {
+						t.truncated = true
+						next = next[:before+remaining]
+						added = remaining
+					}
+					allocated += added
 					n.descended = true
-					n.hasChildren = len(next) > before
 				}
 			}
 			t.nodes = append(t.nodes, n)
@@ -305,7 +325,8 @@ func descends(n node) bool {
 	}
 }
 
-// children appends the child cgroups of rel to out, in name order.
+// children appends the child cgroups of rel to out, in name order, at most
+// maxListed of them; walk trims them to the budget left.
 func (c *Collector) children(out []node, rel string, parent, depth int) ([]node, error) {
 	dir := c.cgroupRoot
 	if rel != "" {
@@ -316,7 +337,7 @@ func (c *Collector) children(out []node, rel string, parent, depth int) ([]node,
 	if err != nil {
 		return out, err
 	}
-	slices.Sort(c.names)
+	// listDirs already returns them in name order, at most maxListed.
 	for _, name := range c.names {
 		c.pathBuf = c.pathBuf[:0]
 		if rel != "" {
@@ -474,13 +495,40 @@ type row struct {
 	system   int64
 }
 
+// maxWallDrift is how far the published window (wall clock) may differ
+// from the one the figures are divided by (monotonic clock) before the
+// pass only becomes the new baseline: a step of the system clock between
+// two passes, such as NTP correcting an agent that booted a day ahead.
+const maxWallDrift = time.Second
+
+// publishableWindow reports whether the window between two passes can be
+// published. It must be positive, no longer than
+// schema.MeasurementMaxWindow (the hub rejects longer ones, and a pass
+// that follows a suspend or a run of failed cycles is better used as a
+// fresh baseline), and its wall-clock length must agree with the measured
+// one, so window_start and window_end say what the figures cover. A
+// rejected window publishes nothing; the current pass is the baseline of
+// the next one either way.
+func publishableWindow(start, end time.Time) bool {
+	measured := end.Sub(start)
+	if measured <= 0 || measured > schema.MeasurementMaxWindow {
+		return false
+	}
+	wall := end.Round(0).Sub(start.Round(0))
+	return wall > 0 && wall <= schema.MeasurementMaxWindow && (wall-measured).Abs() <= maxWallDrift
+}
+
 // snapshot applies ADR-0033 section 4 to two passes. ok is false when the
-// window cannot be measured (no time or no host ticks elapsed).
+// window cannot be published (see publishableWindow) or no host ticks
+// elapsed.
 func (c *Collector) snapshot(prev, cur *pass, t tree) (schema.Inventory, bool) {
+	if !publishableWindow(prev.at, cur.at) {
+		return schema.Inventory{}, false
+	}
 	window := cur.at.Sub(prev.at).Seconds()
 	dTotal := float64(cur.host.total) - float64(prev.host.total)
 	dBusy := float64(cur.host.busy) - float64(prev.host.busy)
-	if window <= 0 || dTotal <= 0 {
+	if dTotal <= 0 {
 		return schema.Inventory{}, false
 	}
 	online := cur.host.online

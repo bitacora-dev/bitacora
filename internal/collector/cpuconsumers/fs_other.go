@@ -17,7 +17,7 @@ func (c *Collector) listDirs(dir string, names []string) ([]string, error) {
 	}
 	for _, e := range entries {
 		if e.IsDir() {
-			names = append(names, e.Name())
+			names = keepName(names, []byte(e.Name()), maxListed)
 		}
 	}
 	return names, nil

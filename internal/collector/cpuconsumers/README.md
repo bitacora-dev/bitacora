@@ -15,6 +15,9 @@ CPU in the window, in cores (fractions of one logical CPU).
   inside `system.slice/system-*.slice` (template instances). Never below
   `user-<uid>.slice`. At most 512 cgroups and 4 KiB per file; what does not
   fit stays in its parent's residual and the snapshot says `truncated`.
+  Each directory listing keeps at most 513 names, the smallest in name
+  order, so a directory with thousands of children costs no more than the
+  cap. Files and directories are opened with `O_NOFOLLOW`.
 - `/etc/passwd`: only `pw_name`, only for the uids of `user-<uid>.slice`
   rows that are published. Never GECOS.
 
@@ -23,6 +26,12 @@ It never reads `/proc/<pid>/` and never runs a command (ADR-0012).
 ## Arithmetic (ADR-0033 section 4)
 
 - The first pass only sets the baseline and publishes nothing.
+- A pass is stamped at the middle of its reads. A window is published only
+  if it is positive, at most `schema.MeasurementMaxWindow` (90 s) long and
+  its wall-clock length matches the measured one within 1 s; otherwise
+  (suspend, failed cycles under backoff, a clock step such as NTP
+  correcting a clock that ran ahead) the pass only becomes the new
+  baseline.
 - A cgroup with children is reported by its children plus a residual row
   (`residual: "true"`, the parent's id and kind). The residual is clamped
   at 0 per cgroup; a negative over 1 % of `online_cpus` marks the snapshot
@@ -44,7 +53,9 @@ Items carry only `kind`, `residual`, `uid`, `user_name`, `container_id`,
 `coverage_reason` (`internal/schema/cpuconsumers.go`, pinned by tests).
 The item id is the cgroup path with systemd's `\xNN` escape untouched,
 sanitised as untrusted input: control characters and terminal escape
-sequences removed, at most 255 bytes.
+sequences removed, at most 255 bytes. A longer path keeps its first bytes
+plus `~` and 16 hex digits of its SHA-256, so two long paths sharing a
+prefix stay two ids.
 
 ## Capability
 

@@ -1,6 +1,8 @@
 package cpuconsumers
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"strings"
 	"unicode/utf8"
 )
@@ -12,8 +14,12 @@ import (
 // BEL or ST", and any other "ESC x" pair), so nothing reaching a terminal
 // or a log can move the cursor, clear the screen or retitle a window.
 // systemd's own \xNN escapes are plain printable text and stay exactly as
-// on disk (ADR-0033 section 2). The result is cut to maxIDBytes on a rune
-// boundary.
+// on disk (ADR-0033 section 2).
+//
+// The result is at most maxIDBytes. A longer clean path keeps its first
+// bytes, cut on a rune boundary, plus "~" and 16 hex digits of the SHA-256
+// of the original path, so two long paths sharing their first 255 bytes
+// stay two ids instead of collapsing into one row.
 func sanitizeID(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
@@ -30,14 +36,26 @@ func sanitizeID(s string) string {
 			i += size
 			continue
 		}
-		if b.Len()+size > maxIDBytes {
-			break
-		}
 		b.WriteString(s[i : i+size])
 		i += size
 	}
-	return b.String()
+	clean := b.String()
+	if len(clean) <= maxIDBytes {
+		return clean
+	}
+	sum := sha256.Sum256([]byte(s))
+	suffix := "~" + hex.EncodeToString(sum[:idHashBytes])
+	cut := maxIDBytes - len(suffix)
+	for cut > 0 && !utf8.RuneStart(clean[cut]) {
+		cut--
+	}
+	return clean[:cut] + suffix
 }
+
+// idHashBytes is how much of the SHA-256 a cut id keeps: 8 bytes, 16 hex
+// digits, enough that two cgroups under the same 238-byte prefix do not
+// collide by chance.
+const idHashBytes = 8
 
 // skipEscape returns the index just past the escape sequence whose ESC was
 // at i-1.

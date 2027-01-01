@@ -16,13 +16,15 @@ import (
 // call and the loop handles the rest.
 const direntBufSize = 32 << 10
 
-// listDirs appends the names of dir's subdirectories to names, unsorted.
+// listDirs returns, in name order, at most maxListed names of dir's
+// subdirectories (see keepName); names is reused as the backing array.
 // It reads the directory with getdents into a buffer kept across cycles,
 // so only the names it keeps allocate: os.ReadDir allocates an entry and a
 // name for every interface file too, which on a real host was most of the
 // collector's garbage (ADR-0033 section 3, ADR-0024).
 func (c *Collector) listDirs(dir string, names []string) ([]string, error) {
-	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	// O_NOFOLLOW: cgroupfs has no symlinks, so one here is never a cgroup.
+	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		return names, &fs.PathError{Op: "open", Path: dir, Err: err}
 	}
@@ -71,14 +73,16 @@ func (c *Collector) listDirs(dir string, names []string) ([]string, error) {
 			} else if typ != unix.DT_DIR {
 				continue
 			}
-			names = append(names, string(name))
+			names = keepName(names, name, maxListed)
 		}
 	}
 }
 
-// readInto reads at most len(buf) bytes of the file at p into buf.
+// readInto reads at most len(buf) bytes of the file at p into buf. It does
+// not follow a symlink: neither cgroupfs nor /proc/stat has one, so one is
+// never the file this collector means to read.
 func readInto(p string, buf []byte) (int, error) {
-	fd, err := unix.Open(p, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	fd, err := unix.Open(p, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		return 0, &fs.PathError{Op: "open", Path: p, Err: err}
 	}

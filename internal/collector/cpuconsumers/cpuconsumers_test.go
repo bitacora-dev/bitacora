@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bitacora-dev/bitacora/internal/capabilities"
 	"github.com/bitacora-dev/bitacora/internal/collector"
@@ -808,5 +809,145 @@ func TestDoesNotImportOSExec(t *testing.T) {
 				t.Fatalf("%s imports %s", name, imp.Path.Value)
 			}
 		}
+	}
+}
+
+// ADR-0033 review, point 7: two paths longer than 255 bytes that share
+// their first 255 bytes stay two ids, each at most 255 bytes, valid UTF-8
+// and stable across cycles; a path that fits is never touched.
+func TestLongIDsRemainDistinct(t *testing.T) {
+	prefix := "system.slice/" + strings.Repeat("é", 150)
+	a, b := sanitizeID(prefix+"-alpha.service"), sanitizeID(prefix+"-beta.service")
+	if a == b {
+		t.Fatalf("long ids collide: %q", a)
+	}
+	for _, id := range []string{a, b} {
+		if len(id) > maxIDBytes || !utf8.ValidString(id) || !strings.HasPrefix(id, "system.slice/é") {
+			t.Fatalf("cut id: %d bytes, %q", len(id), id)
+		}
+	}
+	if sanitizeID(prefix+"-alpha.service") != a {
+		t.Fatal("cut id is not deterministic")
+	}
+	fits := "system.slice/" + strings.Repeat("a", maxIDBytes-len("system.slice/"))
+	if got := sanitizeID(fits); got != fits {
+		t.Fatalf("a %d-byte id was changed: %q", len(fits), got)
+	}
+	// Escape sequences are removed before measuring: a raw path over the
+	// limit whose clean form fits is not cut.
+	raw := fits[:200] + strings.Repeat("\x1b[0m", 20)
+	if got := sanitizeID(raw); got != fits[:200] {
+		t.Fatalf("clean id that fits was cut: %q", got)
+	}
+}
+
+func TestReadIntoRejectsSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target")
+	if err := os.WriteFile(target, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readInto(link, make([]byte, 20)); err == nil {
+		t.Fatal("readInto followed a symlink")
+	}
+	c := &Collector{}
+	if _, err := c.listDirs(link, nil); err == nil {
+		t.Fatal("listDirs followed a symlink")
+	}
+}
+
+// ADR-0033 review, point 6: listing a directory keeps at most maxListed
+// names, and they are the smallest ones in name order whatever order the
+// directory returns them in.
+func TestDirectoryListingIsBoundedAndInNameOrder(t *testing.T) {
+	dir := t.TempDir()
+	for i := 599; i >= 0; i-- {
+		if err := os.Mkdir(filepath.Join(dir, fmt.Sprintf("unit-%04d.service", i)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "cpu.stat"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := &Collector{}
+	names, err := c.listDirs(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != maxListed {
+		t.Fatalf("listed %d names, want %d", len(names), maxListed)
+	}
+	for i, name := range names {
+		if want := fmt.Sprintf("unit-%04d.service", i); name != want {
+			t.Fatalf("names[%d] = %q, want %q", i, name, want)
+		}
+	}
+}
+
+func TestKeepName(t *testing.T) {
+	var names []string
+	for _, n := range []string{"d", "b", "f", "a", "e", "c", "b"} {
+		names = keepName(names, []byte(n), 3)
+	}
+	if got := strings.Join(names, ","); got != "a,b,c" {
+		t.Fatalf("kept %q, want a,b,c", got)
+	}
+	full := []string{"a", "b", "c"}
+	if allocs := testing.AllocsPerRun(100, func() { keepName(full, []byte("z"), 3) }); allocs != 0 {
+		t.Fatalf("skipping a name past the cap allocated %v times", allocs)
+	}
+}
+
+// A window longer than schema.MeasurementMaxWindow (a suspend, or a run of
+// failed cycles under backoff) is not published: the pass becomes the new
+// baseline, and the next ordinary window is published as usual.
+func TestLongWindowRestartsTheBaseline(t *testing.T) {
+	root := copyFixture(t, "busy-runners")
+	clock := &fakeClock{now: t0}
+	c := newTestCollector(t, root, clock)
+	collectOnce(t, c)
+
+	steadyWindow(t, root)
+	clock.now = t0.Add(schema.MeasurementMaxWindow + time.Second)
+	if got := collectOnce(t, c); len(got) != 0 {
+		t.Fatalf("a %s window was published", schema.MeasurementMaxWindow+time.Second)
+	}
+
+	steadyWindow(t, root)
+	setProcStat(t, root, 2*10500, 2*1500, 4) // steadyWindow sets absolute ticks
+	clock.now = clock.now.Add(30 * time.Second)
+	got := collectOnce(t, c)
+	if len(got) != 1 {
+		t.Fatalf("published %d snapshots after the new baseline, want 1", len(got))
+	}
+	start, _ := time.Parse(time.RFC3339Nano, got[0].Attrs["window_start"])
+	if want := t0.Add(schema.MeasurementMaxWindow + time.Second); !start.Equal(want) {
+		t.Fatalf("window_start = %s, want the new baseline %s", start, want)
+	}
+	if err := got[0].ValidateForIngest(clock.now); err != nil {
+		t.Fatalf("published snapshot fails the hub's checks: %v", err)
+	}
+}
+
+func TestPublishableWindow(t *testing.T) {
+	if !publishableWindow(t0, t0.Add(30*time.Second)) || !publishableWindow(t0, t0.Add(schema.MeasurementMaxWindow)) {
+		t.Fatal("ordinary windows rejected")
+	}
+	for name, end := range map[string]time.Time{
+		"zero": t0, "negative": t0.Add(-time.Second), "too long": t0.Add(schema.MeasurementMaxWindow + time.Millisecond),
+	} {
+		if publishableWindow(t0, end) {
+			t.Errorf("%s window accepted", name)
+		}
+	}
+	// Real clock readings carry a monotonic reading; the wall and
+	// monotonic lengths agree when the clock was not stepped.
+	now := time.Now()
+	if !publishableWindow(now, now.Add(30*time.Second)) {
+		t.Fatal("window with monotonic readings rejected")
 	}
 }

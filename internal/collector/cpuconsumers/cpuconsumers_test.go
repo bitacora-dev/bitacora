@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -842,6 +843,9 @@ func TestLongIDsRemainDistinct(t *testing.T) {
 }
 
 func TestReadIntoRejectsSymlink(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("no-follow reader is Linux-specific")
+	}
 	dir := t.TempDir()
 	target := filepath.Join(dir, "target")
 	if err := os.WriteFile(target, []byte("secret"), 0o600); err != nil {

@@ -866,6 +866,34 @@ func runConformanceTests(t *testing.T, newStore func(t *testing.T) Relational) {
 		}
 	})
 
+	t.Run("OlderMeasurementDiagnostic", func(t *testing.T) {
+		s := newStore(t)
+		reporter, ok := s.(interface {
+			UpsertInventoryWithResult(context.Context, schema.Inventory) (bool, error)
+		})
+		if !ok {
+			t.Fatal("missing result reporting")
+		}
+		ctx := context.Background()
+		now := time.Now().UTC()
+		ignored, err := reporter.UpsertInventoryWithResult(ctx, sampleCPUConsumers("host-a", now.Add(-time.Minute), "system.slice/stored.service"))
+		if err != nil || ignored {
+			t.Fatalf("initial: ignored=%v err=%v", ignored, err)
+		}
+		ignored, err = reporter.UpsertInventoryWithResult(ctx, sampleCPUConsumers("host-a", now.Add(-90*time.Second), "system.slice/reordered.service"))
+		if err != nil || ignored {
+			t.Fatalf("minor reordering: ignored=%v err=%v", ignored, err)
+		}
+		ignored, err = reporter.UpsertInventoryWithResult(ctx, sampleCPUConsumers("host-a", now.Add(-time.Hour), "system.slice/old.service"))
+		if err != nil || !ignored {
+			t.Fatalf("backwards clock: ignored=%v err=%v", ignored, err)
+		}
+		got, ok, err := s.GetInventory(ctx, "host-a", schema.InventoryCPUConsumers)
+		if err != nil || !ok || got.Items[0].ID != "system.slice/stored.service" {
+			t.Fatalf("stored snapshot changed: %+v %v", got, err)
+		}
+	})
+
 	// ADR-0033 review, SHOULD 3: the header is stored and served for
 	// measurement kinds only, so a declarative inventory reads back exactly
 	// as before ADR-0033 even if an agent sent attrs with it.

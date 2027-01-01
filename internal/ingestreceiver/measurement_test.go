@@ -2,10 +2,15 @@ package ingestreceiver
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
+	"net/url"
+	"os"
 	"testing"
 	"time"
 
 	"github.com/bitacora-dev/bitacora/internal/schema"
+	"github.com/bitacora-dev/bitacora/internal/storage"
 	"github.com/bitacora-dev/bitacora/proto/bitacorapb"
 )
 
@@ -109,5 +114,74 @@ func TestReceiveBatch_RejectsHostileCPUConsumers(t *testing.T) {
 func fillItems(items []*bitacorapb.InventoryItem) {
 	for i := range items {
 		items[i] = &bitacorapb.InventoryItem{Id: "system.slice/u.service", Name: "u", Attrs: map[string]string{"kind": "systemd_unit", "cores": "0.001"}}
+	}
+}
+
+func TestReceiveBatch_BackwardsClockDiagnosticIsRateLimited(t *testing.T) {
+	for _, engine := range []string{"sqlite", "postgres"} {
+		t.Run(engine, func(t *testing.T) {
+			var store storage.Relational
+			if engine == "sqlite" {
+				store = newRelationalStore(t)
+			} else {
+				dsn := os.Getenv("BITACORA_TEST_POSTGRES_DSN")
+				if dsn == "" {
+					t.Skip("BITACORA_TEST_POSTGRES_DSN not set")
+				}
+				db, err := sql.Open("pgx", dsn)
+				if err != nil {
+					t.Fatal(err)
+				}
+				schemaName := fmt.Sprintf("measurement_test_%d", time.Now().UnixNano())
+				if _, err := db.Exec("CREATE SCHEMA " + schemaName); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					_, err := db.Exec("DROP SCHEMA " + schemaName + " CASCADE")
+					if err != nil {
+						t.Error(err)
+					}
+					db.Close()
+				})
+				parsed, err := url.Parse(dsn)
+				if err != nil {
+					t.Fatal(err)
+				}
+				q := parsed.Query()
+				q.Set("search_path", schemaName)
+				parsed.RawQuery = q.Encode()
+				pg, err := storage.NewPostgresStore(parsed.String())
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { pg.Close() })
+				store = pg
+			}
+			logs, _ := newLogStore(t)
+			r := New(newMetricStore(t), store, logs, WithInventoryUpserter(store))
+			now := time.Now().UTC()
+			r.now = func() time.Time { return now }
+			receiveInventory(t, r, cpuConsumersProto("host-a", now.Add(-time.Minute), "system.slice/stored.service"))
+			for i := 0; i < 2; i++ {
+				receiveInventory(t, r, cpuConsumersProto("host-a", now.Add(-time.Hour), "system.slice/old.service"))
+			}
+			got, ok, err := store.GetInventory(context.Background(), "host-a", schema.InventoryCPUConsumers)
+			if err != nil || !ok || got.Items[0].ID != "system.slice/stored.service" {
+				t.Fatalf("stored snapshot changed: %+v %v", got, err)
+			}
+			events, err := store.ListEvents(context.Background(), now.Add(-time.Minute), now.Add(time.Minute), "host-a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := 0
+			for _, e := range events {
+				if e.Type == "ingest.validation_rejected" && e.Attrs["reason"] == "measurement window substantially older than stored snapshot" {
+					n++
+				}
+			}
+			if n != 1 {
+				t.Fatalf("got %d diagnostics, want one: %+v", n, events)
+			}
+		})
 	}
 }

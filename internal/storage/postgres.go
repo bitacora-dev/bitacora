@@ -274,16 +274,29 @@ func (s *PostgresStore) SearchEventTitles(ctx context.Context, query string, lim
 
 // UpsertInventory implements Relational.
 func (s *PostgresStore) UpsertInventory(ctx context.Context, inv schema.Inventory) error {
+	_, err := s.UpsertInventoryWithResult(ctx, inv)
+	return err
+}
+
+// UpsertInventoryWithResult reports a significant discarded older measurement.
+func (s *PostgresStore) UpsertInventoryWithResult(ctx context.Context, inv schema.Inventory) (bool, error) {
 	if err := inv.Validate(); err != nil {
-		return fmt.Errorf("invalid inventory: %w", err)
+		return false, fmt.Errorf("invalid inventory: %w", err)
 	}
 
 	row, err := newInventoryRow(inv)
 	if err != nil {
-		return err
+		return false, err
 	}
 
-	_, err = s.db.ExecContext(ctx, `
+	// Keep the row lock from the upsert until the diagnostic comparison so
+	// a concurrent update cannot change the margin we report.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `
 		INSERT INTO inventories (host_id, kind, reported_at, schema, items_json, attrs_json, window_end)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		ON CONFLICT (host_id, kind) DO UPDATE SET
@@ -295,9 +308,21 @@ func (s *PostgresStore) UpsertInventory(ctx context.Context, inv schema.Inventor
 		`+inventoryUpsertGuard(`$8`),
 		inv.HostID, string(inv.Kind), inv.ReportedAt.UnixMilli(), inv.Schema, row.items, row.attrs, row.windowEnd, inventoryGuardHorizon(time.Now()))
 	if err != nil {
-		return fmt.Errorf("upserting inventory %s/%s: %w", inv.HostID, inv.Kind, err)
+		return false, fmt.Errorf("upserting inventory %s/%s: %w", inv.HostID, inv.Kind, err)
 	}
-	return nil
+	n, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n == 0 && row.windowEnd.Valid {
+		var stored int64
+		if err := tx.QueryRowContext(ctx, `SELECT window_end FROM inventories WHERE host_id = $1 AND kind = $2`, inv.HostID, string(inv.Kind)).Scan(&stored); err != nil {
+			return false, err
+		}
+		ignored := stored-row.windowEnd.Int64 > measurementReorderMargin.Milliseconds()
+		return ignored, tx.Commit()
+	}
+	return false, tx.Commit()
 }
 
 // GetInventory implements Relational.

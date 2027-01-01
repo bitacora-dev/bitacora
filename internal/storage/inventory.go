@@ -60,6 +60,9 @@ func inventoryGuardHorizon(now time.Time) int64 {
 	return now.Add(schema.MeasurementClockSkew).UnixMilli()
 }
 
+// measurementReorderMargin suppresses diagnostics for ordinary reordering.
+const measurementReorderMargin = time.Minute
+
 // inventoryRow holds the values UpsertInventory binds, computed the same
 // way for both backends.
 type inventoryRow struct {

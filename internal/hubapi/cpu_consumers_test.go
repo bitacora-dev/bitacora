@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bitacora-dev/bitacora/internal/schema"
+	"github.com/bitacora-dev/bitacora/internal/storage"
 )
 
 type fakeCapabilities map[string]string
@@ -349,5 +350,29 @@ func TestSummaryReadsDockerInventoryOnlyForTopContainers(t *testing.T) {
 				t.Fatalf("docker inventory read %d times, want %d", counter.dockerReads, tc.reads)
 			}
 		})
+	}
+}
+
+// A stored snapshot eventually becomes stale when a backwards agent clock
+// prevents newer windows from replacing it.
+func TestSummaryBackwardsAgentClockEventuallyStale(t *testing.T) {
+	stored := cpuSnapshot(time.Now().Add(-2 * time.Minute))
+	db, err := storage.NewSQLiteStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.UpsertInventory(context.Background(), stored); err != nil {
+		t.Fatal(err)
+	}
+	older := cpuSnapshot(time.Now().Add(-time.Hour))
+	if err := db.UpsertInventory(context.Background(), older); err != nil {
+		t.Fatal(err)
+	}
+	srv := cpuServer(nil)
+	srv.Inventories = db
+	_, got := summaryCPUConsumers(t, srv)
+	if got.State != CPUConsumersStale {
+		t.Fatalf("state = %q, want stale", got.State)
 	}
 }

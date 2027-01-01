@@ -260,3 +260,94 @@ func TestSummaryCPUConsumersSanitizesTheCapabilityReason(t *testing.T) {
 		t.Fatalf("reason not sanitized: %q", got.Reason)
 	}
 }
+
+func TestMilliCoresRejectsNonFiniteAndExcessive(t *testing.T) {
+	for _, raw := range []string{"NaN", "nan", "Inf", "+Inf", "-Inf", "1e300", "-1", "32768.001", ""} {
+		t.Run(raw, func(t *testing.T) {
+			if m, ok := milliCores(raw); ok {
+				t.Fatalf("milliCores(%q) = %d, accepted", raw, m)
+			}
+		})
+	}
+	if m, ok := milliCores("3.500"); !ok || m != 3500 {
+		t.Fatalf("milliCores(3.500) = %d, %t", m, ok)
+	}
+}
+
+// A snapshot stored before ingest enforced the bounds never puts huge or
+// negative figures in /v1/summary: the bad figure is left out.
+func TestSummaryCPUConsumersDropsNonFiniteStoredFigures(t *testing.T) {
+	inv := cpuSnapshot(time.Now())
+	inv.Attrs["host_busy_cores"] = "1e300"
+	inv.Attrs["unattributed_cores"] = "NaN"
+	inv.Items[1].Attrs["cores"] = "Inf"
+	raw, got := summaryCPUConsumers(t, cpuServer(nil, inv))
+	if got.HostBusyCores != nil || got.UnattributedCores != nil {
+		t.Fatalf("non-finite header figures served: busy=%v unattributed=%v", got.HostBusyCores, got.UnattributedCores)
+	}
+	if got.Top[1].Cores != 0 {
+		t.Fatalf("non-finite row figure served: %v", got.Top[1].Cores)
+	}
+	for _, c := range got.Top {
+		if c.Cores < 0 || c.Cores > schema.CPUConsumersMaxCores {
+			t.Fatalf("out-of-range row in %s", raw)
+		}
+	}
+}
+
+// ADR-0033 review, MUST 1: a window ending after now plus the skew (a
+// negative age) is never current; inside the skew it still is.
+func TestSummaryCPUConsumersFutureSnapshotIsNotCurrent(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ahead time.Duration
+		want  string
+	}{
+		"a day ahead":       {24 * time.Hour, CPUConsumersStale},
+		"just past skew":    {schema.MeasurementClockSkew + 5*time.Second, CPUConsumersStale},
+		"inside the skew":   {schema.MeasurementClockSkew - 5*time.Second, CPUConsumersCurrent},
+		"ordinary snapshot": {-10 * time.Second, CPUConsumersCurrent},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, got := summaryCPUConsumers(t, cpuServer(nil, cpuSnapshot(time.Now().Add(tc.ahead))))
+			if got.State != tc.want {
+				t.Fatalf("state = %q, want %q", got.State, tc.want)
+			}
+		})
+	}
+}
+
+type countingInventories struct {
+	*fakeInventories
+	dockerReads int
+}
+
+func (f *countingInventories) GetInventory(ctx context.Context, host string, kind schema.InventoryKind) (schema.Inventory, bool, error) {
+	if kind == schema.InventoryDockerContainer {
+		f.dockerReads++
+	}
+	return f.fakeInventories.GetInventory(ctx, host, kind)
+}
+
+// ADR-0033 review, SHOULD 5: the docker_container inventory is read only
+// when a container made the top three.
+func TestSummaryReadsDockerInventoryOnlyForTopContainers(t *testing.T) {
+	for name, tc := range map[string]struct {
+		drop  int
+		reads int
+	}{
+		"no container in the top": {drop: 1, reads: 0},
+		"container in the top":    {drop: 0, reads: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inv := cpuSnapshot(time.Now())
+			inv.Items = inv.Items[tc.drop:]
+			srv := cpuServer(nil, inv, dockerInventory())
+			counter := &countingInventories{fakeInventories: srv.Inventories.(*fakeInventories)}
+			srv.Inventories = counter
+			summaryCPUConsumers(t, srv)
+			if counter.dockerReads != tc.reads {
+				t.Fatalf("docker inventory read %d times, want %d", counter.dockerReads, tc.reads)
+			}
+		})
+	}
+}

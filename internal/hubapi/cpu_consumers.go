@@ -3,6 +3,7 @@ package hubapi
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -115,10 +116,7 @@ func (s *Server) cpuConsumersSummary(ctx context.Context, hostID string, now tim
 		return out, nil
 	}
 
-	out.State = CPUConsumersCurrent
-	if now.Sub(end) > 3*cpuConsumersInterval {
-		out.State = CPUConsumersStale
-	}
+	out.State = cpuConsumersFreshness(end, now)
 	reported := inv.ReportedAt
 	out.ReportedAt = &reported
 	out.WindowEnd = &end
@@ -131,10 +129,18 @@ func (s *Server) cpuConsumersSummary(ctx context.Context, hostID string, now tim
 	out.Coverage = inv.Attrs[schema.CPUAttrCoverage]
 	out.CoverageReason = inv.Attrs[schema.CPUAttrCoverageReason]
 
-	names := s.containerNames(ctx, hostID)
 	top := inv.Items
 	if len(top) > schema.CPUConsumersSummaryTopN {
 		top = top[:schema.CPUConsumersSummaryTopN]
+	}
+	// The docker_container inventory is only read when a container made
+	// the extract: most summaries name none.
+	var names map[string]string
+	for _, item := range top {
+		if item.Attrs[schema.CPUAttrKind] == string(schema.CPUConsumerContainer) {
+			names = s.containerNames(ctx, hostID)
+			break
+		}
 	}
 	// Rows beyond the extract are folded into other_cores, in thousandths
 	// of a core like the agent computed them, so the identity still holds
@@ -157,6 +163,19 @@ func (s *Server) cpuConsumersSummary(ctx context.Context, hostID string, now tim
 		out.Top = append(out.Top, cpuConsumerRow(it, names))
 	}
 	return out, nil
+}
+
+// cpuConsumersFreshness is current for a snapshot whose window ended at
+// most three intervals ago, and stale otherwise, including a window that
+// ends after now plus schema.MeasurementClockSkew: a negative age beyond
+// the skew is a clock problem, never a current snapshot (ADR-0033 review,
+// MUST 1). Ingest already rejects such windows; this covers rows stored
+// before that rule and a hub clock stepped back.
+func cpuConsumersFreshness(end, now time.Time) string {
+	if now.Sub(end) > 3*cpuConsumersInterval || end.After(now.Add(schema.MeasurementClockSkew)) {
+		return CPUConsumersStale
+	}
+	return CPUConsumersCurrent
 }
 
 // cpuConsumersCapability reads what the host's latest manifest said about
@@ -251,12 +270,16 @@ func cpuConsumerRow(it schema.InventoryItem, names map[string]string) CPUConsume
 }
 
 // milliCores parses the agent's decimal core figures into thousandths.
+// NaN, infinities, negatives and figures above schema.CPUConsumersMaxCores
+// are dropped, so the float-to-int conversion is always defined. Ingest
+// enforces the tighter per-snapshot bound; this one also covers rows
+// stored before it did.
 func milliCores(raw string) (int64, bool) {
-	f, err := strconv.ParseFloat(raw, 64)
-	if err != nil || f < 0 {
+	f, ok := schema.ParseCPUCores(raw, schema.CPUConsumersMaxCores)
+	if !ok {
 		return 0, false
 	}
-	return int64(f*1000 + 0.5), true
+	return int64(math.Round(f * 1000)), true
 }
 
 func coresPtr(m int64) *float64 {

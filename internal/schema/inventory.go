@@ -3,6 +3,7 @@
 package schema
 
 import (
+	"errors"
 	"fmt"
 	"time"
 )
@@ -183,6 +184,54 @@ func (inv Inventory) validateWindow() error {
 	}
 	if bounds[1].Before(bounds[0]) {
 		return fmt.Errorf("inventory %q/%q: window_end is before window_start", inv.HostID, inv.Kind)
+	}
+	return nil
+}
+
+// MeasurementClockSkew is how far ahead of the hub's clock a measurement
+// window may end. One collection interval of the 30 s class absorbs a
+// lagging NTP sync or batch transit without letting a clock that runs
+// ahead pin a future snapshot (ADR-0033 section 4).
+const MeasurementClockSkew = 30 * time.Second
+
+// MeasurementMaxWindow is the longest measurement window the hub accepts:
+// three 30 s intervals, the same three intervals after which a snapshot is
+// stale (ADR-0033 section 5). The agent starts a new baseline instead of
+// publishing a longer window.
+const MeasurementMaxWindow = 90 * time.Second
+
+// ErrMeasurementFromFuture is wrapped by ValidateForIngest when a
+// measurement window ends after the hub's clock plus MeasurementClockSkew.
+var ErrMeasurementFromFuture = errors.New("measurement window ends in the future")
+
+// ValidateForIngest is Validate plus the limits the hub enforces on an
+// untrusted agent's measurement inventory, as of now on the hub's clock:
+// the window must not end after now+MeasurementClockSkew nor last longer
+// than MeasurementMaxWindow, and a cpu_consumers snapshot must respect the
+// bounds of ADR-0033 (see validateCPUConsumers). A declarative inventory
+// only needs Validate. A rejected snapshot is dropped whole, never
+// truncated, so what is stored is always exactly what the agent measured.
+func (inv Inventory) ValidateForIngest(now time.Time) error {
+	if err := inv.Validate(); err != nil {
+		return err
+	}
+	if !inv.Kind.IsMeasurement() {
+		return nil
+	}
+	// Validate already parsed both bounds.
+	start, _ := time.Parse(time.RFC3339Nano, inv.Attrs[AttrWindowStart])
+	end, _ := time.Parse(time.RFC3339Nano, inv.Attrs[AttrWindowEnd])
+	if end.After(now.Add(MeasurementClockSkew)) {
+		return fmt.Errorf("inventory %q/%q: window_end %s is more than %s after the hub clock %s: %w",
+			inv.HostID, inv.Kind, end.UTC().Format(time.RFC3339), MeasurementClockSkew, now.UTC().Format(time.RFC3339), ErrMeasurementFromFuture)
+	}
+	if end.Sub(start) > MeasurementMaxWindow {
+		return fmt.Errorf("inventory %q/%q: window of %s is longer than %s", inv.HostID, inv.Kind, end.Sub(start), MeasurementMaxWindow)
+	}
+	if inv.Kind == InventoryCPUConsumers {
+		if err := inv.validateCPUConsumers(); err != nil {
+			return fmt.Errorf("inventory %q/%q: %w", inv.HostID, inv.Kind, err)
+		}
 	}
 	return nil
 }

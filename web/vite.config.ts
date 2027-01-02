@@ -7,6 +7,11 @@ import tailwindcss from "@tailwindcss/vite";
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   build: {
+    // Vite 7 moved the default target from "modules" to
+    // "baseline-widely-available" (Chrome/Edge 111, Firefox 114, Safari 16.4
+    // in Vite 8). Pin the target Vite 6 used so the upgrade does not change
+    // which browsers get a working bundle; raising it is a separate decision.
+    target: ["es2020", "edge88", "firefox78", "chrome87", "safari14"],
     outDir: "../internal/webui/dist",
     emptyOutDir: true,
   },

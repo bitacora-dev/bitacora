@@ -101,6 +101,10 @@ it ships a first tagged release.
   same fields at the same rate; on a 30-core test host the idle agent went
   from 2.41 % to 1.49 % of one core. The agent now holds one descriptor per
   file it samples (two per CPU plus one per temperature input).
+- The agent runs Go code on at most two OS threads at once (GOMAXPROCS 2)
+  unless the operator sets `GOMAXPROCS`; a lower value from a cgroup CPU limit
+  is kept. Idle extra Ps spun and ran garbage-collector workers for nothing on
+  many-core hosts; collection latency did not get worse.
 - Jobs whose main process was not observed no longer show an invented exit
   status (ADR-0034). On existing hosts, a systemd timer run whose main
   process systemd did not report for that invocation (for example, one that

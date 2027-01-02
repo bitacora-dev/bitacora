@@ -52,8 +52,20 @@ turned into spaces, 128 and 256 runes at most. An HTML fragment stays text.
 - Job IDs are derived from the host, the folder and the start, so re-reading
   a log never duplicates a run. The cursor (`/var/lib/bitacora/cursors/`)
   keeps the last start published per folder.
-- Marker times carry no zone; they are read in the host's zone
-  (`time.Local`). The PHP CLI default zone (UTC) is not used.
+- Marker times carry no zone; they are read in the host's zone. The PHP CLI
+  default zone (UTC) is not used. Go reads `/etc/localtime` once per
+  process, so the collector stats it every cycle and reads it again when its
+  size, mtime or link target changed, re-parsing the logs it already holds
+  in the new zone. With the file missing or unreadable it reads in UTC (as
+  Go does) and logs one warning per episode. With `TZ` set, Go's local zone
+  follows it and the file is not read. A zone change moves old markers: a
+  move to a zone behind the old one can re-emit the last runs once as new
+  Jobs (the markers carry no zone to tell them apart).
+- A start marker later than the host clock plus 5 minutes
+  (`schema.UserScriptMaxStartAhead`) is dropped, and an end taken from such
+  a marker is not believed: a forged `Script Starting Dec 31, 2099 ...`
+  would otherwise anchor the script's next expected run in 2099. The hub
+  applies the same rule at ingest and when it evaluates lateness.
 
 ## Budget (ADR-0034 section 5, ADR-0024/ADR-0029 method)
 
@@ -68,17 +80,33 @@ second, one size per process.
 
 | Scripts | Cycles | CPU per cycle (incl. the cold first cycle) | At the 60 s cadence | RSS added at peak |
 |---:|---:|---:|---:|---:|
-| 50 | 12 | 9.2 ms (110 ms CPU in 120 s) | 0.015 % of a core | 1.02 MiB (13.64 → 14.66) |
-| 200 | 12 | 17.5 ms (210 ms CPU in 120 s) | 0.029 % of a core | 1.73 MiB (14.14 → 15.87) |
+| 50 | 12 | 5 ms (60 ms CPU in 120 s) | 0.008 % of a core | 1.14 MiB (13.73 → 14.87) |
+| 200 | 12 | 9.2 ms (110 ms CPU in 120 s) | 0.015 % of a core | 1.59 MiB (13.79 → 15.38) |
+
+Re-measured on 2027-01-02 after the review round of PR #206 (ingest
+validation, future-marker drop, zone re-read). Two more 200-script runs gave
+peaks of 15.33 and 15.49 MiB with 15 and 18 ms per cycle (0.025 and 0.031 %
+of a core); their "before" baseline was sampled higher (15.23 and
+14.67 MiB), so their "added" figures (0.11 and 0.82 MiB) are not comparable
+and are not used. The absolute 200-script peak, 15.33–15.49 MiB, is below
+the 15.87 MiB of the first round.
 
 Both sizes are inside the collector's own cap (at most 2 MiB of RSS and
-0.05 % of a core added). The CPU column is an upper bound: it averages in the
+0.05 % of a core added), with 0.41 MiB of headroom at 200 scripts in the
+comparable run: thin, which is why the real-host measurement stays an open
+item. The CPU column is an upper bound: it averages in the
 cold first cycle, and `/proc/self/stat` counts in 10 ms ticks. Before two
 fixes in this change (building a `strings.Replacer` per call, and keeping
 every parsed run after its Job was emitted) the 200-script run added
 2.46–2.80 MiB at peak; `TestEmittedRunsAreNotRetained` pins the second fix.
-The full agent's figure (ADR-0024, last published above its own budget) was
-not re-measured here.
+The whole agent was measured with the ADR-0024 load harness
+(`go test -tags loadharness`, hub down, journal at 20 lines/s, 3 minutes,
+`development` at 1f35479 and this branch side by side on the same machine):
+steady RSS median 45.6 → 46.1 MiB (peak 46.4 → 46.7), steady CPU 2.06 →
+2.07 % of a core. This machine is not Unraid, so this collector does not run
+there: the figure shows the rest of the agent is unchanged, not the
+collector's cost on a real host. The harness's journal load keeps both
+builds near the 2 % CPU line, as in earlier ADR-0024 reports.
 
 Steady-state cycle (nothing changed, stat only) from
 `go test -run '^$' -bench CollectSynthetic -benchmem`: about 0.8 ms and
@@ -92,3 +120,27 @@ Reproduce the process measurement with:
 
 **Open item:** the measurement ADR-0034 requires on a real Unraid test host
 with at least 50 scripts has not been done.
+
+## Manual check list for the owner (read-only commands only)
+
+1. `ls -ld /tmp/user.scripts /tmp/user.scripts/*`: still root and 0755
+   after a reboot.
+2. `stat -c '%U:%G %a %n' /tmp/user.scripts/tmpScripts/*/`: every
+   per-script log directory is `root:root` and not group- or
+   world-writable (for example 755). Only the top-level directories were
+   checked on 2026-12-31; a loose umask here would make every script read
+   as unreadable.
+3. `readlink -f /etc/localtime; date`: marker times agree with
+   `stat -c %y` of a script's `log.txt`.
+4. Run a script in the background from the plugin page: the panel shows it
+   running, then "finished, result unknown", within about 2 minutes.
+5. Abort one from the plugin page: it shows "aborted by hand" and the host
+   does not go into attention.
+6. A script with an array-start schedule shows "runs on an array event".
+7. A custom schedule such as `@daily`, an `L`/`W` form or `0 0 *,5 * 1`
+   shows "schedule not understood".
+8. `grep VmRSS /proc/$(pidof bitacora-agent)/status`, before and after, with
+   50 or more scripts (the real budget measurement).
+9. Whether `crond` accepts `@` shorthands (not verified).
+10. Whether dcron ORs the two day fields when both are restricted and do not
+    start with `*` (`0 0 15 * 1`), as the evaluator assumes.

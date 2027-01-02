@@ -162,12 +162,33 @@ it ships a first tagged release.
   `transport.AgentRoutes`, with a guard test that fails if a served or
   agent-used path is left unmounted. The manifest route keeps the ingest
   protections: the host's own token, the host_id match, the per-token rate
-  limit and the body limit. Effect: `GET /v1/hosts` and `GET /v1/fleet` now
-  carry the agent-reported `hostname` and `agent_version`, so the panel shows
-  the agent version in the host bar and names hosts without a display name
-  by hostname instead of host_id. Package actions, collector states and
-  every other panel message are unaffected: they come from ingest, not from
-  the manifest. The agent still sends the manifest only once, at start.
+  limit and the body limit (an oversized body gets 413, as on ingest).
+  The hub now refuses, with 400, a `hostname` over 253 bytes, an
+  `agent_version` over 64 bytes, invalid UTF-8, control characters, line
+  separators and invisible or bidirectional formatting characters, and a
+  capability object over 32 KiB or 64 entries.
+  Effect, display only: `GET /v1/hosts` and `GET /v1/fleet` carry the
+  agent-reported `hostname` and `agent_version`, so the host bar shows the
+  agent version and a host without an operator-set name is labelled by its
+  hostname instead of its host_id (the host selector adds the last six
+  characters of the host id to such a label). `GET /v1/summary`
+  `cpu_consumers.state` (ADR-0033) reads the stored capabilities: with no
+  manifest it was `not_declared` whenever the host had no CPU consumers
+  data; now it is `no_data` for a host that declared the capability
+  available, or `unavailable` with the agent's `reason` for one that
+  declared it unavailable. No action depends on the manifest: package
+  actions (ADR-0022) and collector states come from ingest and are
+  unchanged.
+  The hostname is chosen by the agent: an operator-set name still wins,
+  but until a host is named, any agent with a valid token picks the label
+  the panel shows for its own host, and two hosts can send the same one.
+- The agent no longer sends its manifest only once at start. It retries in
+  the background with a capped backoff (5 s doubling to 5 min) until the
+  hub accepts it, then re-sends it every hour, so a hub that was down
+  during a rollout, or whose data was reset, gets hostname, version and
+  capabilities without an agent restart. A 404 from a hub older than the
+  manifest route is asked again hourly; one log line per change of
+  delivery state.
 - A collector disabled at runtime (third consecutive hard timeout,
   ADR-0007) now comes back on its own (ADR-0036): the agent retries it with
   a single `Collect` 5 minutes after the disable, doubling the wait after

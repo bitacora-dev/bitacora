@@ -110,7 +110,12 @@ func main() {
 	detectCfg := capabilities.DefaultConfig
 	detectCfg.PubliclyExposed = os.Getenv("BITACORA_PUBLIC_EXPOSED") == "1"
 	manifest := capabilities.Detect(detectCfg, hostID, hostname, agentVersion, time.Now())
-	reportManifest(ctx, manifest, cfg, logger)
+	// Delivered in the background, retried until the hub accepts it and
+	// re-sent hourly (ADR-0004): a hub that is down at agent start, or whose
+	// data is reset later, still gets the manifest without a restart.
+	if reporter := newManifestReporter(manifest, cfg, logger); reporter != nil {
+		go reporter.Run(ctx)
+	}
 
 	rt := collector.Runtime{}
 	reg := buildRegistry(rt.RequestCollection, allowlist)
@@ -533,16 +538,16 @@ func readToken(path, fallback string) (string, error) {
 	return strings.TrimSpace(string(data)), nil
 }
 
-func reportManifest(ctx context.Context, m capabilities.Manifest, cfg config, logger *log.Logger) {
+// newManifestReporter returns the manifest's delivery loop, or nil when no
+// hub is configured.
+func newManifestReporter(m capabilities.Manifest, cfg config, logger *log.Logger) *capabilities.Reporter {
 	if cfg.hubURL == "" {
-		return
+		return nil
 	}
-
-	client := capabilities.Client{BaseURL: cfg.hubURL, Token: cfg.token}
-	sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if err := client.Send(sendCtx, m); err != nil {
-		logger.Printf("sending manifest to hub: %v", err)
+	return &capabilities.Reporter{
+		Sender:   &capabilities.Client{BaseURL: cfg.hubURL, Token: cfg.token},
+		Manifest: m,
+		Logf:     logger.Printf,
 	}
 }
 

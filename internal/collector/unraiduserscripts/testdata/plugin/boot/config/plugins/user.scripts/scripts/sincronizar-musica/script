@@ -1,0 +1,5 @@
+#!/bin/bash
+#name=Sincronizar musica
+#description=Sincroniza la biblioteca de musica
+#argumentDefault=argument-canary-do-not-ship
+sleep 3600 # body-canary-do-not-ship

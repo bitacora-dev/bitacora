@@ -1,0 +1,3 @@
+#!/bin/bash
+#description=Vacia las papeleras de los recursos compartidos
+find /mnt/user -name .Recycle.Bin -mtime +30 -delete

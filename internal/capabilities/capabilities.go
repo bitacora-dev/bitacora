@@ -48,6 +48,9 @@ const (
 	VMLibvirt     collector.Capability = "vm.libvirt"
 	NetWireguard  collector.Capability = "net.wireguard"
 	PowerUPS      collector.Capability = "power.ups"
+	// JobsUnraidUserScripts is "this host is Unraid and has the User Scripts
+	// plugin installed" (ADR-0034 section 4, new area jobs).
+	JobsUnraidUserScripts collector.Capability = "jobs.unraid_user_scripts"
 )
 
 // All lists every capability the agent knows how to probe, in the order
@@ -80,6 +83,7 @@ var All = []collector.Capability{
 	VMLibvirt,
 	NetWireguard,
 	PowerUPS,
+	JobsUnraidUserScripts,
 }
 
 // Status is one entry in the manifest's "capabilities" object.

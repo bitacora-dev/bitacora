@@ -7,8 +7,9 @@
 // month, month, day of week) with lists, ranges, steps and month and day
 // names. Everything else is ErrNotUnderstood, never a guess: "@" shorthands,
 // six-field lines, L/W/#/?/H, a step on a single value ("5/10"), Sunday as 7,
-// and a "*/n" day field beside a restricted one (whether the two day fields
-// are then ORed or ANDed differs between cron implementations). The caller
+// and a day field that starts with "*" but is not exactly "*" ("*/n", "*,5")
+// beside a restricted one (whether the two day fields are then ORed or
+// ANDed differs between cron implementations). The caller
 // shows the text and expects no date.
 package cronexpr
 
@@ -81,10 +82,15 @@ func Parse(expr string) (Schedule, error) {
 		return Schedule{}, err
 	}
 	s.domStar, s.dowStar = parts[2] == "*", parts[4] == "*"
-	domStepped := strings.HasPrefix(parts[2], "*/")
-	dowStepped := strings.HasPrefix(parts[4], "*/")
-	if (domStepped && !s.dowStar) || (dowStepped && !s.domStar) {
-		return Schedule{}, fmt.Errorf("%w: a stepped wildcard day field beside a restricted one", ErrNotUnderstood)
+	// Vixie cron and dcron decide whether the day fields are ORed or ANDed
+	// by the field's first character: a field that starts with "*" ("*/2",
+	// "*,5") counts as a star there, so "0 0 *,5 * 1" runs only on Mondays,
+	// while the classic rule reads it as restricted and ORs it. Such a field
+	// beside a restricted one is not understood rather than guessed.
+	domLeadStar := strings.HasPrefix(parts[2], "*") && !s.domStar
+	dowLeadStar := strings.HasPrefix(parts[4], "*") && !s.dowStar
+	if (domLeadStar && !s.dowStar) || (dowLeadStar && !s.domStar) {
+		return Schedule{}, fmt.Errorf("%w: a day field starting with a wildcard beside a restricted one", ErrNotUnderstood)
 	}
 	return s, nil
 }

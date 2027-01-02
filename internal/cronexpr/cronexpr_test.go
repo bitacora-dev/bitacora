@@ -31,6 +31,9 @@ func TestParse_Understood(t *testing.T) {
 		"5 4 * * sun",
 		"0 0 1,15 * 1",
 		"  0   2  *  *  *  ",
+		"0 0 *,5 * *", // a leading-star day field beside an exact star is unambiguous
+		"0 0 * * */2",
+		"0 0 */2 * *",
 		"0\t2\t*\t*\t*",
 	} {
 		if _, err := Parse(expr); err != nil {
@@ -69,6 +72,13 @@ func TestParse_NotUnderstood(t *testing.T) {
 		"-1 * * * *",
 		"0 0 */2 * 1", // star-with-step beside a restricted field: OR or AND depends on the cron
 		"0 0 1 * */2",
+		// Any day field that starts with "*" but is not exactly "*", beside a
+		// restricted one: vixie and dcron treat the leading "*" as a star and
+		// AND the day fields, the classic rule ORs them (review of PR #206, S3).
+		"0 0 *,5 * 1",
+		"0 0 15 * *,1",
+		"0 0 */2,5 * mon",
+		"0 0 *,1 * *,2",
 	} {
 		if _, err := Parse(expr); !errors.Is(err, ErrNotUnderstood) {
 			t.Errorf("Parse(%q) = %v, want ErrNotUnderstood", expr, err)

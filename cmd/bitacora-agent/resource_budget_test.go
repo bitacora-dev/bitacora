@@ -44,74 +44,82 @@ const (
 )
 
 // TestResourceBudget builds and launches the real agent binary and checks
-// it against the ADR-0001 ceiling (≤60 MB RSS, ≤2% of one core) over one
+// it against ADR-0024's ceiling (≤ 60 MiB RSS, ≤ 2 % of one core) over one
 // steady-state collection cycle.
 //
-// It is deliberately not parallel, and neither is
-// TestResourceBudget_DetectsSustainedCPU: the agents that test starts would
-// otherwise run beside this one and compete with it for the same cores,
-// system bus and Docker daemon.
+// In the same window it launches two more builds of the agent with a
+// test-only file added (through `go build -overlay`, so product code is
+// untouched) that burns a fixed fraction of one core for the whole life of
+// the process, and measures them exactly the same way. That proves the
+// measurement cannot hide a real regression: an agent burning 3 % of a core
+// on top of its own work must breach the budget, one burning 0.5 % must not.
+//
+// The three agents run at the same time so the whole test takes one warm-up
+// and one cycle instead of three. Their own work is a few percent of one
+// core together, and the CPU of other processes is never charged to an agent:
+// each one is metered from its own /proc/<pid>/stat.
 func TestResourceBudget(t *testing.T) {
-	m, ok := measureAgentSteadyState(t, buildAgent(t, nil))
-	if !ok {
-		return
-	}
-	t.Logf("agent with blackbox: %s", m)
-	if err := m.checkBudget(); err != nil {
-		t.Fatalf("agent exceeded ADR-0001 resource budget: %v\n%s", err, m)
-	}
-}
-
-// TestResourceBudget_DetectsSustainedCPU proves the measurement above cannot
-// hide a real regression. It builds the agent with a test-only file (added
-// through `go build -overlay`, so product code is untouched) that burns a
-// fixed fraction of one core for the whole life of the process, and measures
-// it exactly like TestResourceBudget does. An agent burning 3 % of a core on
-// top of its own work must fail the budget; one burning 0.5 % on top of its
-// own work must pass.
-func TestResourceBudget_DetectsSustainedCPU(t *testing.T) {
-	cases := []struct {
+	agents := []struct {
 		name       string
 		injected   float64
 		wantBreach bool
 	}{
+		{name: "agent within budget"},
 		{name: "injected 3% of a core fails", injected: 0.03, wantBreach: true},
-		{name: "injected 0.5% of a core passes", injected: 0.005, wantBreach: false},
+		{name: "injected 0.5% of a core passes", injected: 0.005},
 	}
+	bins := make([]string, len(agents))
+	for i, a := range agents {
+		var overlay map[string]string
+		if a.injected > 0 {
+			overlay = map[string]string{"zz_injected_cpu_budget_hook.go": injectedCPUHook(a.injected)}
+		}
+		bins[i] = buildAgent(t, overlay)
+	}
+
 	var wg sync.WaitGroup
-	results := make([]steadyStateMeasurement, len(cases))
-	complete := make([]bool, len(cases))
-	for i, tc := range cases {
-		bin := buildAgent(t, map[string]string{"zz_injected_cpu_budget_hook.go": injectedCPUHook(tc.injected)})
+	results := make([]steadyStateMeasurement, len(agents))
+	complete := make([]bool, len(agents))
+	for i := range agents {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			results[i], complete[i] = measureAgentSteadyState(t, bin)
+			results[i], complete[i] = measureAgentSteadyState(t, bins[i])
 		}()
 	}
 	wg.Wait()
-	for i := range cases {
+	for i := range agents {
 		if !complete[i] {
-			return
+			return // measureAgentSteadyState already failed the test
 		}
 	}
 
-	for i, tc := range cases {
+	for i, a := range agents {
 		m := results[i]
-		err := m.checkBudget()
-		t.Logf("%s: %s", tc.name, m)
-		if tc.wantBreach {
-			if err == nil || !strings.Contains(err.Error(), "CPU fraction") {
-				t.Errorf("%s: budget check = %v, want a CPU fraction breach\n%s", tc.name, err, m)
+		t.Run(a.name, func(t *testing.T) {
+			t.Logf("%s", m)
+			err := m.checkBudget()
+			switch {
+			case a.injected == 0:
+				if err != nil {
+					t.Fatalf("agent exceeded the ADR-0024 resource budget: %v\n%s", err, m)
+				}
+			case a.wantBreach:
+				if err == nil || !strings.Contains(err.Error(), "CPU fraction") {
+					t.Errorf("budget check = %v, want a CPU fraction breach\n%s", err, m)
+				}
+				// The injected burn alone is a.injected of the window; the
+				// meter must see at least that (minus one 10 ms clock tick
+				// over 30 s).
+				if got := m.cpuFraction(); got < a.injected-0.001 {
+					t.Errorf("measured %.4f, want at least the injected %.4f\n%s", got, a.injected, m)
+				}
+			default:
+				if err != nil {
+					t.Errorf("budget check = %v, want within budget\n%s", err, m)
+				}
 			}
-			// The injected burn alone is 3 % of the window; the meter must see
-			// at least that (minus one 10 ms clock tick over 30 s).
-			if got := m.cpuFraction(); got < tc.injected-0.001 {
-				t.Errorf("%s: measured %.4f, want at least the injected %.4f\n%s", tc.name, got, tc.injected, m)
-			}
-		} else if err != nil {
-			t.Errorf("%s: budget check = %v, want within budget\n%s", tc.name, err, m)
-		}
+		})
 	}
 }
 
@@ -148,18 +156,22 @@ func (m steadyStateMeasurement) checkBudget() error {
 	return resourcebudget.CheckBudget(m.maxRSS(), m.cpuFraction())
 }
 
-// String prints the estimator and every sample it was computed from.
+// String prints the estimator, every raw sample it was computed from and
+// the rate of each sub-window.
 func (m steadyStateMeasurement) String() string {
 	var b strings.Builder
 	first, last := m.samples[0], m.samples[len(m.samples)-1]
 	fmt.Fprintf(&b, "cpu_fraction=%.6f over %s (from +%s to +%s after launch) max_rss_bytes=%d",
 		m.cpuFraction(), last.at.Sub(first.at).Round(time.Millisecond),
 		first.at.Sub(m.launched).Round(time.Millisecond), last.at.Sub(m.launched).Round(time.Millisecond), m.maxRSS())
+	for i, s := range m.samples {
+		fmt.Fprintf(&b, "\n  sample %d: +%s cpu_seconds=%.2f rss_bytes=%d", i, s.at.Sub(m.launched).Round(time.Millisecond), s.cpuSeconds, s.rssBytes)
+	}
 	for i := 1; i < len(m.samples); i++ {
 		prev, cur := m.samples[i-1], m.samples[i]
-		fmt.Fprintf(&b, "\n  sub-window %d: +%s..+%s cpu_seconds=%.2f cpu_fraction=%.6f rss_bytes=%d",
+		fmt.Fprintf(&b, "\n  sub-window %d: +%s..+%s cpu_seconds=%.2f cpu_fraction=%.6f",
 			i, prev.at.Sub(m.launched).Round(time.Millisecond), cur.at.Sub(m.launched).Round(time.Millisecond),
-			cur.cpuSeconds-prev.cpuSeconds, (cur.cpuSeconds-prev.cpuSeconds)/cur.at.Sub(prev.at).Seconds(), cur.rssBytes)
+			cur.cpuSeconds-prev.cpuSeconds, (cur.cpuSeconds-prev.cpuSeconds)/cur.at.Sub(prev.at).Seconds())
 	}
 	return b.String()
 }
@@ -256,6 +268,13 @@ func buildAgent(t *testing.T, overlay map[string]string) string {
 // its own thread's CPU time (RUSAGE_THREAD) instead of wall time, so on a
 // saturated host it catches up after being descheduled and the burn stays
 // at fraction instead of shrinking with the CPU share it gets.
+//
+// The hook must cost nothing beyond the burn it is asked for, or the 0.5 %
+// case would really test more: it wakes once a second, burns what it owes
+// in one go and checks its thread CPU every 200 µs while spinning. An
+// earlier version woke every 50 ms and added about 0.4 % of a core of its
+// own on top of the requested burn. The burn lags by at most one second's
+// worth, fraction / 30 of the 30 s window.
 func injectedCPUHook(fraction float64) string {
 	return fmt.Sprintf(`package main
 
@@ -273,12 +292,11 @@ func init() {
 		start, base := time.Now(), injectedThreadCPU()
 		for {
 			target := time.Duration(injectedCPUFraction * float64(time.Since(start)))
-			if injectedThreadCPU()-base < target {
+			for injectedThreadCPU()-base < target {
 				for spin := time.Now(); time.Since(spin) < 200*time.Microsecond; {
 				}
-				continue
 			}
-			time.Sleep(50 * time.Millisecond)
+			time.Sleep(time.Second)
 		}
 	}()
 }

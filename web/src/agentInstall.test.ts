@@ -12,7 +12,6 @@ import {
   remainingMinutes,
   REPORT_WAIT_MS,
   servedOverHTTPS,
-  serverLabel,
   shellQuote,
 } from "./agentInstall";
 
@@ -246,13 +245,5 @@ describe("flowTiming", () => {
     const timing = flowTiming({ kind: "reporting", host }, received, received + REPORT_WAIT_MS * 2);
     expect(timing.polling).toBe(false);
     expect(timing.overdue).toBe(false);
-  });
-});
-
-describe("serverLabel", () => {
-  it("falls back from name to hostname to id", () => {
-    expect(serverLabel({ id: "ID", name: "n", hostname: "h" })).toBe("n");
-    expect(serverLabel({ id: "ID", hostname: "h" })).toBe("h");
-    expect(serverLabel({ id: "ID" })).toBe("ID");
   });
 });

@@ -139,3 +139,21 @@ it("announces stale refresh data", () => {
   const html = renderToStaticMarkup(<FleetOverview hosts={[]} staleSince={1_700_000_000_000} onSelect={() => {}} />);
   expect(html).toContain('role="status"');
 });
+
+describe("FleetOverview card labels", () => {
+  const renderAll = (hosts: FleetHost[]) => renderToStaticMarkup(<FleetOverview hosts={hosts} onSelect={() => {}} />);
+  it("tells apart agents that report the same hostname and falls back to the id for a blank one", () => {
+    selected.locale = "en";
+    const html = renderAll([
+      { ...base, id: "01J0000000000000000000BBBBBB", name: "", hostname: "web-01.example.net" },
+      { ...base, id: "01J0000000000000000000CCCCCC", name: "", hostname: "web-01.example.net" },
+      { ...base, id: "01J0000000000000000000DDDDDD", name: "", hostname: "\u00a0" },
+      { ...base, id: "01J0000000000000000000EEEEEE", name: "garza", hostname: "web-01.example.net" },
+    ]);
+    expect(html).toContain("<strong>web-01.example.net · BBBBBB</strong>");
+    expect(html).toContain("<strong>web-01.example.net · CCCCCC</strong>");
+    expect(html).toContain("<strong>01J0000000000000000000DDDDDD</strong>");
+    expect(html).toContain("<strong>garza</strong>");
+  });
+});
+

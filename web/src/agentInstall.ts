@@ -172,10 +172,6 @@ function hasReported(host: Host): boolean {
   return hasInstant(host.last_seen_at) || hasInstant(host.token_last_seen_at);
 }
 
-export function serverLabel(host: Host): string {
-  return host.name || host.hostname || host.id;
-}
-
 export interface FlowTiming {
   // Milliseconds left before the code expires; never negative.
   remainingMs: number;

@@ -1,0 +1,7 @@
+Script Starting Dec 30, 2026  02:00.01
+sending incremental file list
+body-canary-do-not-ship output line
+Script Finished Dec 30, 2026  02:04.31
+Script Starting Dec 31, 2026  02:00.01
+sending incremental file list
+Script Finished Dec 31, 2026  02:03.58

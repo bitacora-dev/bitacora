@@ -63,7 +63,8 @@ Fuente: repositorio `Squidly271/user.scripts` (<https://github.com/Squidly271/us
 `usr/local/emhttp/plugins/user.scripts/` dentro de ese paquete, y `plg:<línea>` se refiere al manifiesto. No se ejecutó ningún fichero del paquete.
 
 Cada afirmación lleva una marca: **[verificado]** si se lee en ese código; **[supuesto]** si depende de algo que el paquete no contiene (Unraid, cron,
-emhttpd) o de una inferencia. No hay acceso a servidores reales y no se ha pedido.
+emhttpd) o de una inferencia. No hay acceso a servidores reales y no se ha pedido. **[verificado por el propietario, 2026-12-31]** marca lo que el propietario
+comprobó en su host Unraid y contestó el 2026-12-31 (sin identificadores del host); sustituye al supuesto que había en ese punto.
 
 **Dónde viven los scripts.**
 
@@ -124,6 +125,10 @@ emhttpd) o de una inferencia. No hay acceso a servidores reales y no se ha pedid
   y llama a `/usr/local/sbin/update_cron` (pkg:exec.php:151-163).
 - [supuesto] `update_cron` es de Unraid, no del plugin; se supone que fusiona
   los `*.cron` de los plugins en el crontab de root.
+- [verificado por el propietario, 2026-12-31] `crond` corre como root y su comportamiento es coherente con
+  dcron. Las expresiones `custom` en uso son todas de cinco campos estándar
+  (por ejemplo `0 15,21 * * *`, `0 16,22 * * 1-5`, `0 2 * * *`, `30 6 * * *`);
+  ninguna usa abreviaturas `@…` como `@daily`.
 - [verificado] `hourly`, `daily`, `weekly` y `monthly`: la instalación copia
   `cron/user.script.start.<frecuencia>.sh` en `/etc/cron.<frecuencia>`
   (plg:268-271), y cada uno llama a `startSchedule.php <frecuencia>`
@@ -135,7 +140,7 @@ emhttpd) o de una inferencia. No hay acceso a servidores reales y no se ha pedid
   `event/disks_mounted` (lanza `start` siempre y `boot` solo si no existe
   `/tmp/user.scripts/booted`, que crea) y `event/stopping_svcs` (lanza `stop`).
   [supuesto] emhttpd ejecuta esos ficheros al montar los discos y al parar los
-  servicios del array.
+  servicios del array. [verificado por el propietario, 2026-12-31] emhttpd corre como root.
 - [verificado] Antes de lanzar, se salta el script si `arrayStarted` está
   activo y el array no está en `STARTED`, o si `noParity` está activo y hay una
   comprobación o reconstrucción de paridad en curso (pkg:startSchedule.php:18-36;
@@ -150,18 +155,25 @@ emhttpd) o de una inferencia. No hay acceso a servidores reales y no se ha pedid
   La secuencia es: `Script Starting <fecha>` (línea 17), la salida del script
   añadida con `>> log.txt 2>&1` (línea 22), `Script Finished <fecha>`
   (línea 26). El formato de fecha es `M d, Y  H:i.s`, por ejemplo
-  `Dec 29, 2026  04:40.03`, **sin zona horaria**.
+  `Dec 29, 2026  04:40.03`, **sin zona horaria**. [verificado por el propietario, 2026-12-31] Las líneas
+  reales tienen esa forma, con dos espacios antes de la hora y un punto antes
+  de los segundos: `Script Starting Dec 31, 2026  15:00.01`, y lo mismo para
+  `Script Finished`.
 - [verificado] El registro se abre siempre en modo añadir y no se rota ni se
   limita; solo se vacía si el script declara `clearLog` (líneas 14-15) o si el
   usuario lo borra desde la página (pkg:exec.php:137).
-- [supuesto] `/tmp` vive en memoria en Unraid: los registros y marcadores se
-  pierden al reiniciar.
+- [verificado por el propietario, 2026-12-31] `/tmp` está en rootfs, no en un disco del array ni en `/boot`;
+  de ahí se sigue que los registros y marcadores se pierden al reiniciar.
 - [verificado] La desinstalación del plugin borra `/tmp/user.scripts`
   (`rm -rf /tmp/user.scripts`, plg:292), registros incluidos.
 - [verificado] Los directorios `/tmp/user.scripts/{running,finished,tmpScripts}`
   se crean con `mkdir -p` sin modo explícito (pkg:startCustom.php:12-14;
-  pkg:Userscripts.page:16). [supuesto] Con la máscara habitual de root quedan
-  como propiedad de root y no escribibles por otros usuarios.
+  pkg:Userscripts.page:16). [verificado por el propietario, 2026-12-31] `/tmp/user.scripts` y
+  `running`, `finished` y `tmpScripts` son de uid 0 y gid 0, con modo 0755: de
+  root y no escribibles por otros usuarios.
+- [verificado por el propietario, 2026-12-31] `/boot` es vfat, que no aplica permisos: la comprobación de
+  dueño y modo solo tiene sentido bajo `/tmp`, y bajo `/boot` solo se exige no
+  seguir enlaces simbólicos.
 - [verificado] Mientras corre, existe `/tmp/user.scripts/running/<carpeta>`,
   que contiene el PID del proceso PHP `startBackground.php`, no el del script.
   Se crea justo antes de lanzar el script (línea 23) y se borra al volver
@@ -185,8 +197,8 @@ emhttpd) o de una inferencia. No hay acceso a servidores reales y no se ha pedid
   **Esas ejecuciones no dejan rastro.**
 - [verificado] No hay ningún bloqueo que impida dos ejecuciones solapadas del
   mismo script.
-- [supuesto] Los scripts corren como root: el plugin no cambia de usuario, y
-  cron, `at` y emhttp corren como root en Unraid; el código de abortar quita
+- Los scripts corren como root: el plugin no cambia de usuario, y
+  [verificado por el propietario, 2026-12-31] `crond` y emhttpd corren como root; el código de abortar quita
   `root` de la salida de `ps` (pkg:exec.php:124), lo que indica que el autor lo
   da por hecho.
 
@@ -317,7 +329,10 @@ Reglas de lectura:
   lograra, del registro solo se retienen líneas con el formato exacto de los
   tres marcadores.
 - Las fechas de los marcadores no llevan zona horaria; se interpretan en la
-  zona del host. [supuesto] PHP usa la misma zona que el sistema en Unraid.
+  zona del host. [verificado por el propietario, 2026-12-31] Los marcadores están en la zona horaria del
+  host y coinciden con el `mtime` del registro. La zona por defecto del PHP de
+  línea de órdenes es UTC, así que la zona **no** se deduce de PHP: se toma de
+  la del sistema.
 
 ### 2. Cómo se traduce al modelo existente
 
@@ -592,7 +607,12 @@ crontabs de usuario necesitan un helper, ADR-0030, y cron no deja rastro de las 
 - Verificar en un Unraid real, antes de construir encima, los cuatro
   supuestos de los que depende el diseño: que los scripts corren como root,
   que `/tmp` está en memoria, que PHP usa la zona del sistema y qué
-  abreviaturas cron acepta el cron de Unraid.
+  abreviaturas cron acepta el cron de Unraid. [verificado por el propietario, 2026-12-31] root, sí
+  (`crond` y emhttpd); `/tmp` está en rootfs; los marcadores van en la zona
+  del host aunque el PHP de línea de órdenes use UTC por defecto; y solo hay en
+  uso expresiones de cinco campos estándar, con un `crond` coherente con dcron.
+  Qué abreviaturas aceptaría ese cron sigue sin comprobarse; el evaluador trata
+  cualquier `@…` como «no entendida».
 
 ## Preguntas abiertas para el propietario
 
@@ -645,3 +665,47 @@ ADR-0031, ADR-0010 y ADR-0004. Respuestas a las preguntas abiertas:
    de estados: la ejecución abortada desde el plugin se sigue registrando
    como `killed`, pero los contadores de atención de la flota y del resumen
    de historial no la cuentan cuando su origen es este descubrimiento.
+
+## Adenda propuesta (pendiente de aceptación del propietario)
+
+Esta sección no cambia ninguna decisión aceptada arriba. Recoge lo que la
+implementación (parte 2) necesitó añadir fuera de la lista cerrada del punto 3
+y un hueco que dejó sin construir, para que el propietario lo acepte o lo
+rechace. Mientras no lo acepte, nada de esto se considera decidido.
+
+**Ninguno de estos portadores lleva contenido del usuario**: solo valores de un
+enumerado cerrado, que el hub valida a la entrada y descarta si no los conoce.
+Nunca un nombre de script, una descripción, una ruta, un PID ni texto del
+registro.
+
+1. **Atributo de cabecera `degraded`** del inventario `unraid_user_script`.
+   Es la única clave de cabecera; lista, separados por comas y ordenados, los
+   motivos por los que un inventario publicado omitió entradas (punto 3 y
+   punto 4, «capacidad degradada»). Valores cerrados:
+   - `id_collision`: dos carpetas producen el mismo `id` tras sanear y
+     truncar; se omite la segunda.
+   - `invalid_id`: el nombre de una carpeta queda vacío tras sanear.
+   - `too_many_scripts`: hay más de 200 carpetas de scripts; se omiten las
+     que pasan del límite.
+   El hub rechaza entero un inventario con cualquier otra clave de cabecera
+   o cualquier otro valor, y solo almacena la clave `degraded`.
+2. **Evento `unraid_user_scripts.read_failed`**, la «lectura fallida» del
+   punto 2: el agente no publica inventario y emite este evento, con un único
+   atributo `reason` de valores cerrados `scripts_dir_missing` |
+   `scripts_dir_unreadable`. Se envía en la transición y se reenvía cada
+   5 minutos mientras dure, para que el hub siga viendo la degradación.
+3. **Estado `not_evaluated`**, solo del hub (no viaja desde el agente): la
+   entrada no se juzga ni a tiempo ni atrasada porque aquello de lo que se
+   calcularía no es fiable (inventario antiguo o degradado, carpeta o
+   programación ilegible, expresión cron no entendida). Es el «sin cálculo de
+   atraso» y «sin aviso de atraso» del punto 4 con nombre propio; no cuenta
+   para la atención.
+4. **Hueco sin construir: «omitido por array parado» y «omitido por
+   paridad»** (punto 2, «Atraso y avisos»). No se implementan: el hub no
+   recibe hoy el estado del array (arrancado, parado, comprobación de paridad
+   en curso), así que no puede distinguir un atraso omitido de uno real. Frase
+   propuesta para el punto 2: «Hasta que el host informe del estado del array
+   (arrancado, parado, paridad en curso), un script con `arrayStarted` o
+   `noParity` que no corrió se muestra atrasado como cualquier otro, con la
+   nota de que el plugin lo salta en esos casos; el marcado "omitido por array
+   parado" y "omitido por paridad" queda pendiente de esa fuente de datos».

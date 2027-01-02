@@ -41,6 +41,7 @@ import (
 	"github.com/bitacora-dev/bitacora/internal/collector/shares"
 	"github.com/bitacora-dev/bitacora/internal/collector/shareusage"
 	systemdunits "github.com/bitacora-dev/bitacora/internal/collector/systemd"
+	"github.com/bitacora-dev/bitacora/internal/collector/unraiduserscripts"
 	"github.com/bitacora-dev/bitacora/internal/collector/ups"
 	"github.com/bitacora-dev/bitacora/internal/collector/users"
 	"github.com/bitacora-dev/bitacora/internal/collector/vm"
@@ -435,6 +436,10 @@ func buildRegistry(requestCollection func(string), actionLists ...agentactions.A
 	// operations watch the same unit: their Job IDs differ, so every run
 	// would be stored twice.
 	reg.Register(systemdunits.New(), 30*time.Second, 10*time.Second)
+	// The Unraid User Scripts plugin's scripts, read-only (ADR-0034): file
+	// stats every 60 s, re-reading only what changed; registered only on an
+	// Unraid host with the plugin (jobs.unraid_user_scripts).
+	reg.Register(unraiduserscripts.New(), unraiduserscripts.Interval, unraiduserscripts.Timeout)
 	return reg
 }
 

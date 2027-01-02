@@ -53,6 +53,9 @@ type Config struct {
 	WireguardModule   string
 	NUTConf           string
 	ApcupsdConf       string
+	// UserScriptsPluginDir is where the Unraid User Scripts plugin's package
+	// installs it (ADR-0034 section 4, verified in the plugin's package).
+	UserScriptsPluginDir string
 
 	// PubliclyExposed is operator-declared, not detected: whether the host's
 	// ingestion surface reaches the public internet can't be inferred from
@@ -97,6 +100,8 @@ var DefaultConfig = Config{
 	WireguardModule: "/sys/module/wireguard",
 	NUTConf:         "/etc/nut/ups.conf",
 	ApcupsdConf:     "/etc/apcupsd/apcupsd.conf",
+
+	UserScriptsPluginDir: "/usr/local/emhttp/plugins/user.scripts",
 }
 
 // degradedImpact documents, for capabilities whose absence has a known
@@ -164,6 +169,14 @@ func (cfg Config) readable(p string) bool {
 	var buf [1]byte
 	_, err = f.Read(buf[:])
 	return err == nil
+}
+
+func (cfg Config) isDir(p string) bool {
+	if p == "" {
+		return false
+	}
+	info, err := os.Stat(cfg.path(p))
+	return err == nil && info.IsDir()
 }
 
 func (cfg Config) anyExists(paths []string) (string, bool) {
@@ -387,6 +400,18 @@ func detectOne(cfg Config, cap collector.Capability) Status {
 			return Status{Available: true, Detail: path}
 		}
 		return Status{Available: false, Reason: "no UPS monitoring daemon configured"}
+
+	case JobsUnraidUserScripts:
+		// The reasons are distinct on purpose: the hub tells "not Unraid"
+		// (the capability does not apply, nothing is shown) from "Unraid
+		// without the plugin" by storage.unraid_array, and shows the second.
+		if !cfg.exists(cfg.UnraidMdcmd) {
+			return Status{Available: false, Reason: "not running on Unraid"}
+		}
+		if !cfg.isDir(cfg.UserScriptsPluginDir) {
+			return Status{Available: false, Reason: "User Scripts plugin not installed"}
+		}
+		return Status{Available: true, Detail: "user.scripts"}
 
 	default:
 		return Status{Available: false, Reason: "unknown capability"}

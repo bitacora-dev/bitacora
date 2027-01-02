@@ -46,6 +46,17 @@ describe("folded jobs summary", () => {
     expect(dictionaries.en.narrowJobsHistorySummary(2, 0, 1)).not.toContain("all succeeded");
   });
 
+  // Owner answer 8 of ADR-0034 only spares a run of a discovered script
+  // (review of PR #206, S1): the fold is told which jobs those are.
+  it("spares a manual abort only for a discovered script", () => {
+    phone();
+    const aborted = { ...job("2", "killed", 2), trigger: "unraid-user-scripts" };
+    const jobs = [job("3", "success", 3), aborted, job("1", "success", 1)];
+    const discovered = renderToStaticMarkup(<LocaleProvider><JobsList jobs={jobs} discoveredScripts={new Set(["job-2"])} /></LocaleProvider>);
+    expect(summaryOf(discovered)).toBe(dictionaries.es.narrowJobsHistorySummary(3, 0, 2));
+    expect(summaryOf(renderJobs(jobs))).toBe(dictionaries.es.narrowJobsHistorySummary(3, 1, 2));
+  });
+
   it("states the problem count in both locales", () => {
     expect(dictionaries.en.narrowJobsHistorySummary(5, 1, 4)).toBe("5 earlier runs · 1 unsuccessful");
   });

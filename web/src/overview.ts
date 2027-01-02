@@ -1,4 +1,4 @@
-import { isManualAbortFromDiscovery, type BitacoraEvent, type Inventory, type InventoryItem, type Job, type SeriesPoint, type Summary } from "./api";
+import { isManualAbortFromDiscovery, type BitacoraEvent, type Inventory, type InventoryItem, type Job, type ScheduledJobEvaluation, type SeriesPoint, type Summary } from "./api";
 import { groupDisks, sumUsage, type DiskUsage, type SmartStatus } from "./disks";
 
 // Pure derivation of the dense overview's readouts. The constants band and
@@ -178,17 +178,32 @@ export function splitJobs(jobs: Job[]): { running: Job[]; finished: Job[] } {
   return { running: jobs.filter(isRunning), finished: jobs.filter((job) => !isRunning(job)) };
 }
 
+// The names of the host's discovered Unraid User Scripts: the scripts the hub
+// evaluates from the current snapshot (source unraid_user_scripts). Runs of a
+// deleted script come back "undeclared" and are left out, like any job the
+// snapshot does not back.
+export function discoveredScriptNames(evaluations: ScheduledJobEvaluation[] | undefined): Set<string> {
+  return new Set((evaluations ?? []).filter((e) => e.source === "unraid_user_scripts" && e.state !== "undeclared").map((e) => e.job));
+}
+
 // How the finished runs behind a folded history ended. `problems` is every
 // status that is not a clean success and not still going (warning, failed,
 // timeout, killed), except a run aborted by hand from the Unraid plugin
 // (ADR-0034, owner answer 8); `successes` is success only. "unknown" and any
 // status outside the known set count as neither, so they can never make a
 // fold read better than it is.
-export function summariseFinishedJobs(jobs: Job[]): { count: number; problems: number; successes: number } {
+//
+// The abort exception is bound to the discovery source, as on the hub: the
+// run's job must be one of the host's discovered scripts
+// (`discoveredScripts`, the names the hub evaluates with source
+// unraid_user_scripts). The trigger alone is set by the agent and never hides
+// another job's killed run; without the set nothing is spared.
+export function summariseFinishedJobs(jobs: Job[], discoveredScripts?: ReadonlySet<string>): { count: number; problems: number; successes: number } {
   const problemStatuses: Job["status"][] = ["warning", "failed", "timeout", "killed"];
+  const spared = (job: Job) => isManualAbortFromDiscovery(job) && (discoveredScripts?.has(job.job_name) ?? false);
   return {
     count: jobs.length,
-    problems: jobs.filter((job) => problemStatuses.includes(job.status) && !isManualAbortFromDiscovery(job)).length,
+    problems: jobs.filter((job) => problemStatuses.includes(job.status) && !spared(job)).length,
     successes: jobs.filter((job) => job.status === "success").length,
   };
 }

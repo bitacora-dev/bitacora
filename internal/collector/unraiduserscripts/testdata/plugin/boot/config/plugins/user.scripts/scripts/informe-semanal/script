@@ -1,0 +1,9 @@
+#!/bin/bash
+# Informe semanal (comentario sin igual)
+#name=Informe semanal
+#description=Envia el informe semanal=con un igual de mas
+#noParity=true
+#arrayStarted=yes
+#clearLog=true
+
+/usr/local/bin/informe --token=body-canary-do-not-ship

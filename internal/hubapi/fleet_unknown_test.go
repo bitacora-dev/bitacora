@@ -10,8 +10,10 @@ import (
 // The fleet attention counter for scheduled jobs (ADR-0030) judged against
 // the last run's status (ADR-0034): unknown is neither a success nor a
 // problem, and a run aborted by hand from the Unraid plugin (owner answer 8)
-// is killed but not a problem. The discovery source itself is part 2; these
-// jobs are synthetic runs carrying that source's trigger.
+// is killed but not a problem — only when the job comes from that discovery
+// source (TestFleetCountsUnraidUserScripts). Here the job is a declared one:
+// its runs carry the plugin's trigger, which the agent sets and the hub
+// cannot authenticate, so a killed run still counts.
 func TestFleetScheduledAttentionForUnknownAndManualAborts(t *testing.T) {
 	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
 	inv := schema.Inventory{Kind: schema.InventoryScheduledJob, Items: []schema.InventoryItem{{ID: "copia-fotos-nocturna", Attrs: schema.Labels{"every_seconds": "86400", "grace_seconds": "7200"}}}}
@@ -29,7 +31,7 @@ func TestFleetScheduledAttentionForUnknownAndManualAborts(t *testing.T) {
 			j.FinishedAt = time.Time{}
 			return j
 		}(), 0},
-		{"manual abort from the Unraid plugin is not a problem", run(schema.JobKilled, schema.TriggerUnraidUserScripts), 0},
+		{"a declared job cannot claim the plugin's manual-abort exception", run(schema.JobKilled, schema.TriggerUnraidUserScripts), 1},
 		{"killed from any other source is still a problem", run(schema.JobKilled, "systemd-timer"), 1},
 		{"killed without a trigger is still a problem", run(schema.JobKilled, ""), 1},
 		{"failed from the Unraid plugin is still a problem", run(schema.JobFailed, schema.TriggerUnraidUserScripts), 1},

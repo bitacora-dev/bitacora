@@ -50,6 +50,44 @@ it ships a first tagged release.
   drops an `unknown` job at validation. A run killed from the Unraid user
   scripts plugin (trigger `unraid-user-scripts`) stays `killed` but no longer
   counts as a problem in the fleet attention counter or the history summary.
+- Unraid User Scripts as scheduled jobs (ADR-0034, part 2 of 2). A new
+  `unraid_user_scripts` agent collector discovers the scripts of the Unraid
+  "User Scripts" plugin read-only, without running anything: every 60 s it
+  stats the plugin's folders under `/boot/config/plugins/user.scripts/` and
+  `/tmp/user.scripts/`, re-reading a file only when its size or mtime
+  changed. It reads at most the script's header plus the first byte that
+  proves a non-header line (no script body leaves the host), the last 64 KiB
+  of each log keeping only the exact `Script Starting` / `Script Finished` /
+  abort marker lines, and never follows a symlinked path component; every
+  directory under `/tmp/user.scripts` must be root-owned and not group- or
+  world-writable. It publishes the `unraid_user_script` inventory (a closed
+  list of fields: sanitised name and description, schedule kind and
+  expression, next expected run, the plugin's skip flags, running state,
+  last start/finish) for at most 200 scripts, and each logged run becomes a
+  Job with trigger `unraid-user-scripts`: a finished run is `unknown` (the
+  plugin records no exit code), an aborted one `killed` with an approximate
+  end. A new in-agent cron evaluator understands only the standard five
+  fields with lists, ranges, steps and names; anything else (`@…`, `L`, `W`,
+  `#`, `?`, day-of-week 7, …) is "not understood" and never judged late.
+  New capability `jobs.unraid_user_scripts` ("not running on Unraid" /
+  "User Scripts plugin not installed" when unavailable). The hub evaluates
+  the scripts with the existing lateness rules plus the new states
+  `event_triggered` (array start/stop scripts, never late) and
+  `not_evaluated` (schedule not understood or unreadable, folder unreadable,
+  stale snapshot), and `/v1/summary` gains `unraid_user_scripts` with a state
+  that tells apart "plugin not installed", "no scripts", "degraded" (with the
+  reason) and "not reported". The scheduled-jobs panel shows the scripts by
+  their visible name (EN/ES); a script with no known run reads "no record
+  since boot" and is not counted as needing attention. The hub validates an
+  `unraid_user_script` snapshot at ingest against the ADR's bounds (at most
+  200 items; id and name at most 128 runes, description 256; a schedule of at
+  most 64 bytes of `[0-9A-Za-z*,/ -]`; closed attribute keys and enumerated
+  values; a header whose only key is `degraded`) and rejects it whole when
+  one fails; what it serves is clamped to the same bounds. A run of this
+  source that starts more than 5 minutes after the clock is dropped by the
+  agent and rejected by the hub, and never anchors a script's lateness. The
+  agent re-reads the host zone from `/etc/localtime` when it changes (UTC
+  with one warning when it is missing).
 - Secrets no longer need to be process arguments: `bitacora-hub -add-token=-`
   (stdin) and `-add-token-file=PATH`, and the installer's `--code-file PATH`
   and `BITACORA_ENROLL_CODE`. `-add-token=<host_id>:<token>` and `--code` keep
@@ -92,6 +130,14 @@ it ships a first tagged release.
 
 ### Changed
 
+- The manual-abort exception of ADR-0034 part 1 is now bound to the
+  discovery source: the hub only exempts a `killed` run with trigger
+  `unraid-user-scripts` when it belongs to a script of the
+  `unraid_user_script` inventory, so a declared job cannot hide a kill by
+  sending that trigger. The panel applies the same binding: "aborted by
+  hand" only on a discovered script's row, and the folded job history only
+  spares the killed runs of the host's discovered scripts. Storage keeps the header of declarative inventories
+  that carry one (`unraid_user_script`) instead of dropping it.
 - Jobs whose main process was not observed no longer show an invented exit
   status (ADR-0034). On existing hosts, a systemd timer run whose main
   process systemd did not report for that invocation (for example, one that

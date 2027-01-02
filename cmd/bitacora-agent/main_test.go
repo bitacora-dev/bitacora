@@ -324,7 +324,7 @@ func TestParseConfig_RejectsHubURLWithoutTokenSource(t *testing.T) {
 
 func TestBuildRegistryIncludesProductionCollectors(t *testing.T) {
 	reg := buildRegistry(nil)
-	want := []string{"cpu", "cpuconsumers", "diskarray", "diskio", "docker", "hostvitals", "hwidentity", "hwmon", "job-spool", "journald", "memory", "network", "operations", "package-actions", "pkgupdates", "public_surface", "scheduledjobs", "shares", "shareusage", "systemd", "ups", "users", "vm"}
+	want := []string{"cpu", "cpuconsumers", "diskarray", "diskio", "docker", "hostvitals", "hwidentity", "hwmon", "job-spool", "journald", "memory", "network", "operations", "package-actions", "pkgupdates", "public_surface", "scheduledjobs", "shares", "shareusage", "systemd", "unraid_user_scripts", "ups", "users", "vm"}
 	if got := reg.Names(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("unexpected production collector catalog: got %v, want %v", got, want)
 	}

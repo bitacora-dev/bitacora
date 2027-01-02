@@ -1,0 +1,4 @@
+#!/bin/bash
+#foregroundOnly=true
+#name=Solo en primer plano
+read -p "continuar?" x

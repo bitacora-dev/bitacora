@@ -1009,6 +1009,48 @@ func runConformanceTests(t *testing.T, newStore func(t *testing.T) Relational) {
 		}
 	})
 
+	// ADR-0034: the unraid_user_script inventory is declarative but keeps
+	// its header (the closed "degraded" set), and the fleet list reads it so
+	// overdue scripts count in the host's attention.
+	t.Run("UnraidUserScriptInventoryKeepsItsHeaderAndReachesTheFleet", func(t *testing.T) {
+		s := newStore(t)
+		inv := schema.Inventory{
+			HostID: "host-a", Kind: schema.InventoryUnraidUserScript, ReportedAt: time.Now().UTC().Truncate(time.Millisecond), Schema: 1,
+			Attrs: schema.Labels{schema.UserScriptsHeaderDegraded: schema.UserScriptsDegradedIDCollision, "hostname": "nas-ejemplo"},
+			Items: []schema.InventoryItem{{ID: "copia-fotos-nocturna", Name: "Copia nocturna de fotos", Attrs: schema.Labels{"source": "unraid_user_scripts", "schedule_kind": "daily"}}},
+		}
+		if err := s.UpsertInventory(context.Background(), inv); err != nil {
+			t.Fatal(err)
+		}
+		got, ok, err := s.GetInventory(context.Background(), "host-a", schema.InventoryUnraidUserScript)
+		if err != nil || !ok || got.Attrs[schema.UserScriptsHeaderDegraded] != schema.UserScriptsDegradedIDCollision || len(got.Items) != 1 {
+			t.Fatalf("read back %+v, %v, %v", got, ok, err)
+		}
+		// Only the one known header key is stored (review of PR #206, M1).
+		if len(got.Attrs) != 1 {
+			t.Fatalf("stored header %v, want only %q", got.Attrs, schema.UserScriptsHeaderDegraded)
+		}
+		fleet, ok := s.(interface {
+			FleetInventories(context.Context) ([]schema.Inventory, error)
+		})
+		if !ok {
+			t.Skip("store has no fleet listing")
+		}
+		all, err := fleet.FleetInventories(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, it := range all {
+			if it.Kind == schema.InventoryUnraidUserScript && it.HostID == "host-a" {
+				found = it.Attrs[schema.UserScriptsHeaderDegraded] == schema.UserScriptsDegradedIDCollision
+			}
+		}
+		if !found {
+			t.Fatalf("fleet listing lacks the unraid_user_script snapshot or its header: %+v", all)
+		}
+	})
+
 	// ADR-0033: a measurement inventory keeps its header, and the hub never
 	// replaces a stored snapshot with one whose window ends earlier (a late
 	// backfill after a reconnection). Equal or later windows replace it.

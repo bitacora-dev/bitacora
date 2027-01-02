@@ -544,6 +544,26 @@ export interface Dictionary {
   scheduleLastRun: (relative: string) => string;
   scheduleLastResult: Record<"success" | "warning" | "failed" | "timeout" | "killed" | "running" | "unknown", string>;
   scheduleNoRunKnown: string;
+  // Unraid User Scripts in the scheduled-jobs panel (ADR-0034).
+  userScriptsState: Record<"plugin_not_installed" | "no_scripts" | "degraded" | "not_reported", string>;
+  userScriptsDegradedReason: Record<"scripts_dir_missing" | "scripts_dir_unreadable" | "id_collision" | "invalid_id" | "too_many_scripts", string>;
+  userScriptsStaleNote: string;
+  userScriptsSourceLabel: string;
+  userScriptsScheduleKind: Record<"hourly" | "daily" | "weekly" | "monthly" | "array_start" | "array_stop" | "first_array_start" | "disabled" | "manual_only", string>;
+  userScriptsInactive: string;
+  userScriptsInactiveDetail: string;
+  userScriptsEventTriggered: string;
+  userScriptsEventTriggeredDetail: string;
+  userScriptsNotUnderstood: string;
+  userScriptsScheduleUnknown: string;
+  userScriptsUnreadable: string;
+  userScriptsNotEvaluatedStale: string;
+  userScriptsNoRecordSinceBoot: string;
+  userScriptsNoRecordSinceBootDetail: string;
+  userScriptsAbortedByHand: string;
+  userScriptsRequiresArrayStarted: string;
+  userScriptsSkipsDuringParity: string;
+  userScriptsRunningUnverified: string;
   // Dense overview: the band of constants, the host bar and the three
   // columns. Every label here names a host-wide fact, so the wording has to
   // work in a cell about 11 rem wide.

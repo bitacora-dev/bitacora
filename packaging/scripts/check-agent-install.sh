@@ -393,6 +393,27 @@ for h in json.load(sys.stdin):
 done
 [ -n "$reported" ] || fail "host $host_id never reported to the hub (GET /v1/hosts)"
 pass "host $host_id appears in GET /v1/hosts and has reported (last_seen_at $reported)"
+
+# ADR-0004: the agent posts its capability manifest once at start, before its
+# first batch, and the hub records the hostname and agent version from it.
+# Both stay empty when the hub does not mount /v1/manifest: the agent then
+# logs "hub rejected manifest: status 404 Not Found" and keeps collecting.
+agent_journal() {
+  journalctl --no-pager _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value bitacora-agent.service)"
+}
+manifest=$(curl -fsS -H "Authorization: Bearer $device_token" "$HUB/v1/hosts" | python3 -c '
+import json, sys
+for h in json.load(sys.stdin):
+    if h.get("id") == sys.argv[1] and h.get("hostname") and h.get("agent_version"):
+        print(h["hostname"] + " " + h["agent_version"])
+' "$host_id")
+[ -n "$manifest" ] || { agent_journal | grep -i manifest; fail "the hub recorded no manifest (hostname, agent_version) for $host_id"; }
+pass "the hub recorded the agent's manifest ($manifest)"
+if agent_journal | grep -q 'sending manifest to hub'; then
+  agent_journal | grep 'sending manifest to hub'
+  fail "the agent could not deliver its manifest"
+fi
+pass "the agent delivered its manifest without an error"
 assert_eq "installed bitacora-agent is the kit's build" \
   "$(sha256sum /usr/bin/bitacora-agent | awk '{print $1}')" \
   "$(tar -xzOf "$work/kit.tar.gz" SHA256SUMS | awk '$2 == "bin/bitacora-agent" {print $1}')"

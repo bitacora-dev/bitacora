@@ -154,7 +154,12 @@ func TestSampler_SteadySampleAllocationsDoNotScale(t *testing.T) {
 	}
 	small := allocs(2, 2, 1)
 	large := allocs(48, 300, 20)
-	if large > small {
+	// Under -race, sync.Pool drops a random share of Put calls, so the same
+	// fixed-cost sample can count one or two allocations more or less from run
+	// to run. Allocating per CPU, per IRQ line or per sensor would add at least
+	// 46 on the large host, so a slack of a few allocations cannot hide it.
+	const raceNoise = 4
+	if large > small+raceNoise {
 		t.Fatalf("allocations per steady sample grow with the host: 2 CPUs/2 IRQs/1 sensor %.0f, 48 CPUs/300 IRQs/20 sensors %.0f", small, large)
 	}
 	t.Logf("allocations per steady sample: %.0f (small host), %.0f (large host)", small, large)

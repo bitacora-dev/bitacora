@@ -105,6 +105,10 @@ it ships a first tagged release.
   unless the operator sets `GOMAXPROCS`; a lower value from a cgroup CPU limit
   is kept. Idle extra Ps spun and ran garbage-collector workers for nothing on
   many-core hosts; collection latency did not get worse.
+- The systemd collector's first collection after the agent starts, which
+  reads the properties of every unit, costs about a third less CPU: replies
+  are read from the system bus through a buffer instead of a few bytes per
+  system call, and a `GetAll` reply is no longer copied into a second map.
 - Jobs whose main process was not observed no longer show an invented exit
   status (ADR-0034). On existing hosts, a systemd timer run whose main
   process systemd did not report for that invocation (for example, one that

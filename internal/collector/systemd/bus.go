@@ -1,8 +1,10 @@
 package systemd
 
 import (
+	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"os"
@@ -84,7 +86,7 @@ func dialBusAddress(ctx context.Context, address string) (Bus, error) {
 			continue
 		}
 		stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
-		conn, err := dbus.NewConn(raw)
+		conn, err := dbus.NewConn(newBufferedBusConn(raw))
 		if err == nil {
 			err = conn.Auth(nil)
 		}
@@ -175,6 +177,29 @@ func parseBusAddress(entry string) (string, string, error) {
 	}
 }
 
+// busReadBuffer is the size of the read buffer in front of the bus socket.
+// It holds a whole GetAll reply of a service (about 12 KB) several times.
+const busReadBuffer = 64 << 10
+
+// bufferedBusConn puts a read buffer between godbus and the bus socket.
+//
+// godbus's generic transport decodes a message straight from the connection
+// it is given, with one small read per field (4 bytes for a length, a few
+// bytes for a string). Over a bare socket each of those is a read(2) plus,
+// when the socket is momentarily empty, a trip through the network poller:
+// the first full refresh of the units on a test host took about 17,000 reads
+// in one second. Writes and Close go straight to the socket; only reads are
+// buffered, and they return exactly the bytes the socket delivered. It is the
+// io.ReadWriteCloser dbus.NewConn takes, nothing more.
+type bufferedBusConn struct {
+	*bufio.Reader
+	io.WriteCloser
+}
+
+func newBufferedBusConn(conn net.Conn) *bufferedBusConn {
+	return &bufferedBusConn{Reader: bufio.NewReaderSize(conn, busReadBuffer), WriteCloser: conn}
+}
+
 type dbusBus struct{ conn *dbus.Conn }
 
 // listUnitsRow mirrors the a(ssssssouso) signature of ListUnitsByPatterns.
@@ -216,9 +241,9 @@ func (b *dbusBus) Properties(ctx context.Context, path, iface string) (map[strin
 	if !objectPath.IsValid() {
 		return nil, fmt.Errorf("invalid unit object path %q", path)
 	}
-	var props map[string]dbus.Variant
 	call := b.conn.Object(busName, objectPath).CallWithContext(ctx, methodGetAll, 0, iface)
-	if err := call.Store(&props); err != nil {
+	props, err := getAllReply(call.Err, call.Body)
+	if err != nil {
 		return nil, fmt.Errorf("reading %s of %s: %w", iface, path, err)
 	}
 	out := make(map[string]any, len(props))
@@ -226,6 +251,26 @@ func (b *dbusBus) Properties(ctx context.Context, path, iface string) (map[strin
 		out[k] = v.Value()
 	}
 	return out, nil
+}
+
+// getAllReply returns the a{sv} body of a GetAll reply as decoded. The
+// decoder already builds a map[string]dbus.Variant for that signature;
+// call.Store would copy it, entry by entry and through reflection, into
+// another map of the same type, which was a third of the CPU of the first
+// full refresh of a host's units. The reply is checked exactly as Store
+// checks it: one body value of that type, or an error.
+func getAllReply(callErr error, body []any) (map[string]dbus.Variant, error) {
+	if callErr != nil {
+		return nil, callErr
+	}
+	if len(body) != 1 {
+		return nil, fmt.Errorf("GetAll reply has %d values, want 1", len(body))
+	}
+	props, ok := body[0].(map[string]dbus.Variant)
+	if !ok {
+		return nil, fmt.Errorf("GetAll reply is %T, want map[string]dbus.Variant", body[0])
+	}
+	return props, nil
 }
 
 func (b *dbusBus) Close() error {

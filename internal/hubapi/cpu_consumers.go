@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/bitacora-dev/bitacora/internal/schema"
@@ -287,14 +288,19 @@ func coresPtr(m int64) *float64 {
 	return &v
 }
 
-// sanitizeText drops control characters and invalid UTF-8 from untrusted
-// agent text and cuts it to max bytes on a rune boundary.
+// sanitizeText drops control characters, invalid UTF-8 and the invisible
+// characters the manifest route refuses in a hostname (format characters
+// such as bidi overrides and zero-width spaces, line and paragraph
+// separators, private use) from untrusted agent text, and cuts it to max
+// bytes on a rune boundary. It drops rather than refuses: the text is a
+// reason shown next to a state, and the manifest that carried it was
+// already accepted.
 func sanitizeText(s string, max int) string {
 	var b strings.Builder
 	for i := 0; i < len(s); {
 		r, size := utf8.DecodeRuneInString(s[i:])
 		i += size
-		if (r == utf8.RuneError && size <= 1) || r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+		if (r == utf8.RuneError && size <= 1) || unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp, unicode.Co) {
 			continue
 		}
 		if b.Len()+size > max {

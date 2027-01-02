@@ -47,8 +47,8 @@ type Reporter struct {
 	ResendInterval time.Duration
 	SendTimeout    time.Duration
 
-	// Test hooks. Jitter spreads a backoff so agents restarted together do
-	// not retry in lockstep; Wait sleeps for d unless ctx ends first and
+	// Test hooks. Jitter spreads every wait (the backoff and the slow
+	// interval) so agents restarted together do not send in lockstep; Wait sleeps for d unless ctx ends first and
 	// reports whether the wait completed.
 	Jitter func(time.Duration) time.Duration
 	Wait   func(ctx context.Context, d time.Duration) bool
@@ -93,11 +93,14 @@ func (r *Reporter) Run(ctx context.Context) {
 		}
 
 		next, code := classify(err)
-		delay := slow
+		// Every wait is spread, the slow one too, so agents started
+		// together do not reach the hub in the same instant every hour.
+		var delay time.Duration
 		if next == stateRetrying {
 			delay = jitter(backoff)
 			backoff = min(backoff*2, maxBackoff)
 		} else {
+			delay = jitter(slow)
 			backoff = initial
 		}
 		if next != state || (next == stateRefused && code != refusedCode) {

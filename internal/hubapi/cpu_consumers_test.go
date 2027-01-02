@@ -262,6 +262,18 @@ func TestSummaryCPUConsumersSanitizesTheCapabilityReason(t *testing.T) {
 	}
 }
 
+// The reason is stored as the agent sent it and served to the panel, so the
+// read side drops the same invisible characters the manifest route refuses
+// in a hostname: format characters (bidi overrides, zero-width), line and
+// paragraph separators and private use.
+func TestSummaryCPUConsumersDropsInvisibleCharactersFromTheReason(t *testing.T) {
+	srv := cpuServer(fakeCapabilities{cpuHost: `{"cpu.consumers":{"available":false,"reason":"no\u202e cgroup\u200b v2\u2028 here\ue000"}}`})
+	_, got := summaryCPUConsumers(t, srv)
+	if got.Reason != "no cgroup v2 here" {
+		t.Fatalf("reason = %q, want the invisible characters dropped", got.Reason)
+	}
+}
+
 func TestMilliCoresRejectsNonFiniteAndExcessive(t *testing.T) {
 	for _, raw := range []string{"NaN", "nan", "Inf", "+Inf", "-Inf", "1e300", "-1", "32768.001", ""} {
 		t.Run(raw, func(t *testing.T) {

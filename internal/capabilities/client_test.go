@@ -3,6 +3,7 @@ package capabilities
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -55,5 +56,37 @@ func TestClient_SendReturnsErrorOnNon2xx(t *testing.T) {
 	err := client.Send(context.Background(), Manifest{})
 	if err == nil {
 		t.Fatal("expected an error for a 401 response")
+	}
+}
+
+// A redirect is not a delivery: the manifest client never follows one, so a
+// 307 to another host neither hands it the manifest body nor turns that
+// host's 204 into "delivered".
+func TestClient_SendDoesNotFollowRedirects(t *testing.T) {
+	var elsewhereHits int
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		elsewhereHits++
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer elsewhere.Close()
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, elsewhere.URL+ManifestPath, http.StatusTemporaryRedirect)
+	}))
+	defer hub.Close()
+
+	for name, client := range map[string]*Client{
+		"default HTTP client": {BaseURL: hub.URL, Token: "secret-token"},
+		"caller HTTP client":  {BaseURL: hub.URL, Token: "secret-token", HTTPClient: &http.Client{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := client.Send(context.Background(), Manifest{HostID: "01HOST"})
+			var statusErr *StatusError
+			if !errors.As(err, &statusErr) || statusErr.Code != http.StatusTemporaryRedirect {
+				t.Fatalf("Send error = %#v, want a *StatusError with code 307", err)
+			}
+		})
+	}
+	if elsewhereHits != 0 {
+		t.Fatalf("the redirect target received %d manifest requests, want 0", elsewhereHits)
 	}
 }

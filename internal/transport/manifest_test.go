@@ -168,7 +168,8 @@ func TestManifest_RejectsTokenBoundToInvalidHostID(t *testing.T) {
 	}
 }
 
-// MaxBodyBytes bounds the manifest exactly as it bounds an ingest batch.
+// MaxBodyBytes bounds the manifest exactly as it bounds an ingest batch,
+// with the same 413.
 func TestManifest_HonoursConfiguredBodyLimit(t *testing.T) {
 	tokens := NewMemoryTokenStore()
 	if err := tokens.AddToken("host-a", "ingest-token"); err != nil {
@@ -178,8 +179,8 @@ func TestManifest_HonoursConfiguredBodyLimit(t *testing.T) {
 	srv := &Server{Tokens: tokens, Manifests: store, MaxBodyBytes: 16}
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, manifestRequestFor("host-a", "ingest-token"))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusRequestEntityTooLarge)
 	}
 	if store.hostID != "" {
 		t.Fatalf("an oversized manifest was recorded: %+v", store)

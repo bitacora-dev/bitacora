@@ -18,6 +18,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -540,7 +541,7 @@ func (c *Collector) describe(item *schema.InventoryItem, folder string, e *entry
 		desc = e.hdr.description
 	}
 	// Line breaks become spaces before sanitising (ADR-0034 section 3).
-	desc = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(desc)
+	desc = lineBreaks.Replace(desc)
 	if d := strings.TrimSpace(textsafe.OneLine(desc, schema.UserScriptMaxDescriptionRunes)); d != "" {
 		a[schema.UserScriptAttrDescription] = textsafe.Truncate(d, schema.UserScriptMaxDescriptionRunes)
 	}
@@ -825,8 +826,28 @@ func (c *Collector) emitRuns(id, folder string, e *entry, alive bool, sink colle
 		c.cursor[folder] = cur
 		c.cursorDirty = true
 	}
+	e.runs = dropEmitted(e.runs, cur)
 	return firstErr
 }
+
+// dropEmitted keeps only the runs later cycles still need: those the cursor
+// has not finished with, and always the last one (lastRun reports it). A
+// 64 KiB log tail holds hundreds of runs; keeping them all after their Jobs
+// reached the sink would cost memory for nothing (ADR-0034 section 5). The
+// kept runs get a fresh backing array so the old one can be collected.
+func dropEmitted(runs []run, cur cursorEntry) []run {
+	i := 0
+	for i < len(runs)-1 && (runs[i].start.Before(cur.Start) || (runs[i].start.Equal(cur.Start) && cur.Terminal)) {
+		i++
+	}
+	if i == 0 {
+		return runs
+	}
+	return slices.Clone(runs[i:])
+}
+
+// lineBreaks turns a description's line breaks into spaces; built once.
+var lineBreaks = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ")
 
 // jobID is deterministic in the host, the folder and the start, so reading
 // the same log again (or after a restart with a lost cursor) produces the

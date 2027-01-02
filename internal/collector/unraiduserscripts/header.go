@@ -125,6 +125,10 @@ func (h header) done() header {
 	return h
 }
 
+// parensRemover drops the brackets PHP's getRawVariables strips; built once,
+// since a strings.Replacer builds its tables on first use.
+var parensRemover = strings.NewReplacer("(", "", ")", "")
+
 // apply processes one complete line that starts with '#'.
 func (h *header) apply(raw []byte) {
 	s := string(raw)
@@ -133,7 +137,7 @@ func (h *header) apply(raw []byte) {
 	}
 	s = strings.ReplaceAll(s, "#", "")
 	s = strings.Trim(s, phpTrimSet)
-	s = strings.NewReplacer("(", "", ")", "").Replace(s)
+	s = parensRemover.Replace(s)
 	parts := strings.SplitN(s, "=", 3)
 	if len(parts) < 2 {
 		return

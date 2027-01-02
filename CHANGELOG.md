@@ -92,6 +92,17 @@ it ships a first tagged release.
 
 ### Changed
 
+- Jobs whose main process was not observed no longer show an invented exit
+  status (ADR-0034). On existing hosts, a systemd timer run whose main
+  process systemd did not report for that invocation (for example, one that
+  failed in `ExecStartPre=`) used to be stored and shown with an "exit 0"
+  line; it now has no exit code and the panel shows no exit-status line. Its
+  status is unchanged: it still comes from systemd's `Result`. Upgrade the
+  hub before the agents: a hub older than this change reads a missing exit
+  code as 0, so a `killed` or `failed` job without an observed exit code
+  from a newer agent would be shown as "exit 0" there (its status stays
+  right), and a hub older than this change drops an `unknown` job at
+  validation.
 - **Breaking:** OIDC sign-in now requires an allowlist. With OIDC enabled the
   hub refuses to start unless `BITACORA_OIDC_ALLOWED_SUBJECTS` and/or
   `BITACORA_OIDC_ALLOWED_EMAILS` (comma-separated) name at least one identity;

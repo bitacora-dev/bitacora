@@ -123,6 +123,19 @@ describe.each([["en", en], ["es", es]] as const)("Unraid User Scripts in %s", (l
     expect(html).toContain("schedule-summary--attention");
   });
 
+  // A declared job's killed run keeps its killed result even when its
+  // trigger claims the plugin: owner answer 8 is bound to the discovery
+  // source, not to the trigger alone (review of PR #206, S1).
+  it("shows a declared job's killed run as killed whatever its trigger", () => {
+    locale.value = lang;
+    const html = render([
+      { job: "backup-db", state: "on_time", source: "declared", every_seconds: 86400, grace_seconds: 3600, next_expected_at: "2027-01-02T01:00:00Z", last_status: "killed", last_trigger: "unraid-user-scripts", last_started_at: "2027-01-01T11:00:00Z" },
+    ], { state: "current" });
+    expect(html).not.toContain(t.userScriptsAbortedByHand);
+    expect(html).toContain("job-status--killed");
+    expect(html).toContain(t.scheduleLastResult.killed);
+  });
+
   it("keeps a declared job and a script of the same name apart", () => {
     locale.value = lang;
     const html = render([

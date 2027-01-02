@@ -29,7 +29,7 @@ import SharesPanel from "./components/SharesPanel";
 import ContainerPanel, { readContainerStates, summariseContainers } from "./components/ContainerPanel";
 import { buildConsumerView } from "./cpuConsumers";
 import VirtualMachinePanel from "./components/VirtualMachinePanel";
-import { loadAverage, newestSampleAt, systemIdentity, uptimeParts } from "./overview";
+import { discoveredScriptNames, loadAverage, newestSampleAt, systemIdentity, uptimeParts } from "./overview";
 import { startPolling } from "./polling";
 import { settleIfCurrent } from "./requestGuard";
 import { hostReporting, selectAccessibleHost } from "./serverSelection";
@@ -745,7 +745,7 @@ export default function App() {
                   <h2>{t.jobsHeading}</h2>
                   <span className="inventory-count">{summary.jobs.length}</span>
                 </div>
-                <JobsList jobs={summary.jobs} maxRows={OVERVIEW_JOB_ROWS} onShowLogs={(job, target) => showReferencedLogs(job.job_name, target)} />
+                <JobsList jobs={summary.jobs} maxRows={OVERVIEW_JOB_ROWS} discoveredScripts={discoveredScriptNames(summary.scheduled_jobs)} onShowLogs={(job, target) => showReferencedLogs(job.job_name, target)} />
               </article>
 
               <DiskArrayPanel inventory={disks} jobs={summary.jobs} />

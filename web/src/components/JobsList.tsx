@@ -55,6 +55,9 @@ interface Props {
   // Caps the finished rows on the dense overview. The running job is never
   // capped: a run in progress is the one row the operator came for.
   maxRows?: number;
+  // The host's discovered Unraid User Scripts (ADR-0034): only their manual
+  // aborts are spared from the folded history's problem count.
+  discoveredScripts?: ReadonlySet<string>;
 }
 
 // The instant a job last moved: when it finished, or when it started if it
@@ -64,7 +67,7 @@ function jobInstant(job: Job): string {
   return hasInstant(job.finished_at) ? job.finished_at : job.started_at;
 }
 
-export default function JobsList({ jobs, onShowLogs, maxRows }: Props) {
+export default function JobsList({ jobs, onShowLogs, maxRows, discoveredScripts }: Props) {
   const { t } = useTranslation();
   if (jobs.length === 0) return <div className="events-empty"><h3>{t.jobsEmptyHeading}</h3><p>{t.jobsEmptyBody}</p></div>;
 
@@ -86,7 +89,7 @@ export default function JobsList({ jobs, onShowLogs, maxRows }: Props) {
       {shown.length > 0 && (
         <NarrowCollapse
           className="jobs-history-collapse"
-          summary={(({ count, problems, successes }) => t.narrowJobsHistorySummary(count, problems, successes))(summariseFinishedJobs(shown))}
+          summary={(({ count, problems, successes }) => t.narrowJobsHistorySummary(count, problems, successes))(summariseFinishedJobs(shown, discoveredScripts))}
         >
           <div className="event-days">
             {groupByDay(shown, jobInstant).map((day) => (

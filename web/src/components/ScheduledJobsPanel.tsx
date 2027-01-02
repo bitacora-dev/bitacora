@@ -151,7 +151,7 @@ function ScheduleRow({ evaluation: e, now }: { evaluation: ScheduledJobEvaluatio
       </td>
       <td data-label={t.scheduleColumn.next}>{next}</td>
       <td data-label={t.scheduleColumn.last}>
-        {e.last_status && isManualAbortFromDiscovery({ status: e.last_status, trigger: e.last_trigger }) ? (
+        {userScript && e.last_status && isManualAbortFromDiscovery({ status: e.last_status, trigger: e.last_trigger }) ? (
           <>
             <span className="job-status job-status--unknown">{t.userScriptsAbortedByHand}</span>
             {lastRelative && <span className="schedule-last-age" title={e.last_started_at ? new Date(e.last_started_at).toLocaleString(intlTag) : undefined}>{t.scheduleLastRun(lastRelative)}</span>}

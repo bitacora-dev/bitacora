@@ -739,7 +739,7 @@ export default function App() {
             </section>
 
             <section className="overview-column" aria-label={t.columnOperationsLabel}>
-              <ScheduledJobsPanel evaluations={summary.scheduled_jobs} />
+              <ScheduledJobsPanel evaluations={summary.scheduled_jobs} userScripts={summary.unraid_user_scripts} />
               <article className="control-panel events-panel">
                 <div className="panel-title-row">
                   <h2>{t.jobsHeading}</h2>

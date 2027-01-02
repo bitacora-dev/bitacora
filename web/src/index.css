@@ -3370,6 +3370,10 @@ body {
 
 .schedule-summary--attention { color: var(--red); font-weight: 650; }
 
+/* ADR-0034: the Unraid User Scripts source state, under the heading. */
+.schedule-source-status { margin: 0 0 0.5rem; color: var(--muted); font-size: 0.78rem; }
+.schedule-description { overflow-wrap: anywhere; }
+
  .schedule-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .schedule-table, .schedule-table tbody, .schedule-table tr, .schedule-table th, .schedule-table td { display: block; }
 .schedule-table thead { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }

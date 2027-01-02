@@ -191,6 +191,10 @@ export interface Summary {
   // scheduled job: the panel is then not drawn at all. The UI renders this
   // verdict and never recomputes lateness itself.
   scheduled_jobs?: ScheduledJobEvaluation[];
+  // The Unraid User Scripts source (ADR-0034 section 4): which of its
+  // states the host is in. The scripts themselves are in scheduled_jobs with
+  // source "unraid_user_scripts". Absent from an older hub.
+  unraid_user_scripts?: UnraidUserScriptsSummary;
   // Discovered systemd services visible by default (ADR-0031). Not rendered
   // yet; typed so the contract is explicit.
   services?: ServiceSummary[];
@@ -261,7 +265,29 @@ export interface CollectorStop {
   retry_at?: string;
 }
 
-export type ScheduledJobState = "on_time" | "overdue" | "never_run" | "undeclared" | "running" | "timer_inactive";
+// event_triggered and not_evaluated come from the Unraid User Scripts source
+// (ADR-0034): a script started by an array event is never late, and a script
+// whose schedule the hub cannot understand, or could not read, is not judged.
+export type ScheduledJobState = "on_time" | "overdue" | "never_run" | "undeclared" | "running" | "timer_inactive" | "event_triggered" | "not_evaluated";
+
+// How the User Scripts plugin schedules a script (ADR-0034).
+export type UserScriptScheduleKind = "cron" | "hourly" | "daily" | "weekly" | "monthly" | "array_start" | "array_stop" | "first_array_start" | "disabled" | "manual_only";
+
+export type UnraidUserScriptsState = "not_applicable" | "plugin_not_installed" | "no_scripts" | "degraded" | "not_reported" | "current";
+
+// Why the User Scripts source is degraded: the agent's read failure or the
+// snapshot leaving entries out.
+export type UnraidUserScriptsDegradation = "scripts_dir_missing" | "scripts_dir_unreadable" | "id_collision" | "invalid_id" | "too_many_scripts";
+
+export interface UnraidUserScriptsSummary {
+  state: UnraidUserScriptsState;
+  degraded?: UnraidUserScriptsDegradation[];
+  // The scripts shown come from a snapshot that is no longer current: none
+  // of them is judged late.
+  stale?: boolean;
+  reported_at?: string;
+  scripts?: number;
+}
 
 export interface ScheduledJobEvaluation {
   job: string;
@@ -283,7 +309,8 @@ export interface ScheduledJobEvaluation {
   overdue_seconds?: number;
   // ADR-0031: "systemd" when a discovered timer triggers the job (even if it
   // is also declared), "declared" otherwise. Absent from an older hub.
-  source?: "systemd" | "declared";
+  // "unraid_user_scripts" for a script of the Unraid plugin (ADR-0034).
+  source?: "systemd" | "declared" | "unraid_user_scripts";
   // The timer's calendar/monotonic expression, as text.
   schedule?: string;
   // Only on running: when the service started its current run.
@@ -297,6 +324,21 @@ export interface ScheduledJobEvaluation {
   origin?: string;
   // The systemd inventory is older than the hub accepts as current.
   stale?: boolean;
+  // Unraid User Scripts only (ADR-0034). The name and description are
+  // sanitised plain text from the host; render them as text, never as HTML.
+  name?: string;
+  description?: string;
+  schedule_kind?: UserScriptScheduleKind;
+  // The script folder could not be read safely.
+  unreadable?: boolean;
+  // The plugin's schedule file could not be read, so the schedule is unknown.
+  schedule_unreadable?: boolean;
+  // A running marker the agent could not confirm with a live process.
+  running_unverified?: boolean;
+  // The plugin's own skip rules, as the script's header declares them.
+  requires_array_started?: boolean;
+  skips_during_parity?: boolean;
+  foreground_only?: boolean;
 }
 
 // A discovered systemd service (ADR-0031), as the summary lists it.

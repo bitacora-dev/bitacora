@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -59,6 +60,8 @@ type manifestRequest struct {
 // malformed one: neither is stored, so the previous copy stays). ok is
 // false when the object is over MaxManifestCapabilitiesBytes or
 // MaxManifestCapabilities entries: the whole manifest is refused then.
+// Entries are counted as sent, so a key repeated many times counts each
+// time even though it decodes into one map entry.
 func (m manifestRequest) capabilityObject() (raw []byte, ok bool) {
 	raw = bytes.TrimSpace(m.Capabilities)
 	if len(raw) == 0 || raw[0] != '{' {
@@ -67,32 +70,95 @@ func (m manifestRequest) capabilityObject() (raw []byte, ok bool) {
 	if len(raw) > MaxManifestCapabilitiesBytes {
 		return nil, false
 	}
-	var probe map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &probe); err != nil {
+	if !json.Valid(raw) {
 		return nil, true
 	}
-	if len(probe) > MaxManifestCapabilities {
+	if countObjectEntries(raw, MaxManifestCapabilities) > MaxManifestCapabilities {
 		return nil, false
 	}
 	return raw, true
 }
 
+// countObjectEntries counts the members of the JSON object raw, duplicate
+// keys included, and stops once it passes limit. raw must be valid JSON
+// whose first byte is '{'.
+func countObjectEntries(raw []byte, limit int) int {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if _, err := dec.Token(); err != nil {
+		return 0
+	}
+	n := 0
+	for dec.More() && n <= limit {
+		if _, err := dec.Token(); err != nil {
+			return n
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return n
+		}
+		n++
+	}
+	return n
+}
+
 // validManifestText reports whether s is a value the hub may store and
-// serve as a host label: at most maxBytes of valid UTF-8 with no control
-// characters (C0, C1, DEL), no line or paragraph separators, no format
-// characters (bidirectional overrides and isolates, zero-width characters,
-// byte order mark, soft hyphen: Unicode category Cf) and no U+FFFD, which is
-// what encoding/json turns an unpaired surrogate escape into.
+// serve as a host label: at most maxBytes of valid UTF-8 that renders as
+// visible text. It refuses:
+//   - a value that is empty after trimming Unicode white space, so no agent
+//     can make the panel show a blank label;
+//   - control characters (C0, C1, DEL), line and paragraph separators and
+//     format characters (bidirectional overrides and isolates, zero-width
+//     characters, byte order mark, soft hyphen: Unicode category Cf);
+//   - every space separator (Zs) except the plain ASCII space: one ASCII
+//     space between visible characters stays allowed in hostname and
+//     agent_version, a no-break, em or ideographic space does not;
+//   - private use (Co) and unassigned code points (Cn, which includes the
+//     noncharacters such as U+FFFE), whose rendering depends on the font;
+//   - the letters that render blank (see blankLetters);
+//   - U+FFFD, which is what encoding/json turns an unpaired surrogate
+//     escape into.
+//
+// Cn is judged against the Unicode version of the Go release that built the
+// hub: a character assigned in a later version is refused until the hub is
+// rebuilt with a Go release that knows it.
 func validManifestText(s string, maxBytes int) bool {
 	if len(s) > maxBytes || !utf8.ValidString(s) {
 		return false
 	}
+	if strings.TrimFunc(s, unicode.IsSpace) == "" {
+		return false
+	}
 	for _, r := range s {
-		if r == utf8.RuneError || unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+		switch {
+		case r == utf8.RuneError, unicode.IsControl(r), blankLetters[r]:
+			return false
+		case r != ' ' && unicode.Is(unicode.Zs, r):
+			return false
+		case unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp, unicode.Co):
+			return false
+		case !unicode.In(r, assignedCategories...):
 			return false
 		}
 	}
 	return true
+}
+
+// blankLetters are code points Unicode classifies as letters or symbols
+// that fonts draw as empty space: the Hangul fillers and the braille blank.
+var blankLetters = map[rune]bool{
+	'\u115f': true, // HANGUL CHOSEONG FILLER
+	'\u1160': true, // HANGUL JUNGSEONG FILLER
+	'\u2800': true, // BRAILLE PATTERN BLANK
+	'\u3164': true, // HANGUL FILLER
+	'\uffa0': true, // HALFWIDTH HANGUL FILLER
+}
+
+// assignedCategories are every general category but Cn, so a rune outside
+// all of them is unassigned. The C subcategories are listed one by one:
+// unicode.C itself also covers unassigned code points.
+var assignedCategories = []*unicode.RangeTable{
+	unicode.L, unicode.M, unicode.N, unicode.P, unicode.S, unicode.Z,
+	unicode.Cc, unicode.Cf, unicode.Co, unicode.Cs,
 }
 
 func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {

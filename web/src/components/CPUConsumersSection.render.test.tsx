@@ -30,7 +30,9 @@ function render(summary: CPUConsumersSummary, { locale = "es", containersCores =
   return renderToStaticMarkup(<LocaleProvider initialLocale={locale}><CPUConsumersSection view={view} containersCores={containersCores} now={NOW} /></LocaleProvider>);
 }
 
-const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+// Tags are dropped without a space: a name is drawn as two adjacent spans
+// (head and tail, for the middle ellipsis) and must still read as one word.
+const text = (html: string) => html.replace(/<[^>]+>/g, "").replace(/\s+/g, " ");
 
 describe("CPUConsumersSection", () => {
   it("says an older agent does not report consumers, with no list and no zero", () => {
@@ -58,10 +60,11 @@ describe("CPUConsumersSection", () => {
 
   it("ranks consumers in cores against the host, with the measurement window", () => {
     const html = text(render(snapshot()));
-    expect(html).toContain("actions.runner.example-org-widgets.runner-01.service");
+    expect(html).toContain("actions.runner.example-org-widgets.runner-01");
     expect(html).toContain("30,20 núcleos");
     expect(html).toContain("31,60 de 32 núcleos ocupados");
-    expect(html).toMatch(/Medido de .*10:00:00.* a .*10:00:30/);
+    // Local time, so only the minutes and seconds are fixed across time zones.
+    expect(html).toMatch(/Medido de \d{1,2}:00:00 a \d{1,2}:00:30/);
     expect(html).toContain("Resto de consumidores");
     expect(html).toContain("Sin atribuir");
     expect(html).toContain("servicio");
@@ -87,13 +90,18 @@ describe("CPUConsumersSection", () => {
   it("shows a stale snapshot with its time, as old data and never as current", () => {
     const html = render(snapshot({ state: "stale", reported_at: "2026-12-30T09:55:30Z", window_start: "2026-12-30T09:55:00Z", window_end: "2026-12-30T09:55:30Z" }));
     expect(html).toContain("cpu-consumers--stale");
-    expect(text(html)).toMatch(/Dato antiguo: foto de las .*09:55:30.*hace 5 min.*No es el consumo actual/);
+    expect(text(html)).toMatch(/Dato antiguo: foto de las \d{1,2}:55:30 \(hace 5 min[^)]*\)\. No es el consumo actual/);
   });
 
   it("says the host clock is ahead when a stale snapshot ends in the future", () => {
     const html = text(render(snapshot({ state: "stale", window_start: "2026-12-30T11:00:00Z", window_end: "2026-12-30T11:00:30Z", reported_at: "2026-12-30T11:00:30Z" }), { locale: "en" }));
     expect(html).toContain("the host clock is ahead");
     expect(html).toContain("This is not the current usage");
+  });
+
+  it("cuts a family's names in the middle so their distinguishing tails stay visible", () => {
+    const html = render(snapshot());
+    expect(html).toContain('<span class="consumer-name-head">actions.runner.example-org-widgets.</span><span class="consumer-name-tail">runner-01</span>');
   });
 
   it("keeps a long name truncatable with the full id reachable in the row's detail", () => {
@@ -138,6 +146,6 @@ describe("CPUConsumersSection", () => {
 
   it("gives every meter an accessible reading", () => {
     const html = render(snapshot());
-    expect(html).toContain('aria-label="actions.runner.example-org-widgets.runner-01.service: 30,20 núcleos de 32"');
+    expect(html).toContain('aria-label="actions.runner.example-org-widgets.runner-01: 30,20 núcleos de 32"');
   });
 });

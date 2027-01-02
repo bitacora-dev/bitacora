@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CPUConsumersSummary, Inventory } from "./api";
-import { buildConsumerView, consumerLabel, containersShare, unescapeSystemd } from "./cpuConsumers";
+import { buildConsumerView, consumerLabel, containersShare, middleEllipsis, unescapeSystemd } from "./cpuConsumers";
 
 const runner = (n: number, cores: number) => ({
   id: `system.slice/actions.runner.example-org-widgets.runner-0${n}.service`,
@@ -118,6 +118,13 @@ describe("buildConsumerView", () => {
     expect(buildConsumerView(current({ host_busy_cores: 0.06, other_cores: 0.01, unattributed_cores: 0.02, top: [runner(1, 0.03)] }), null)!.distribution).toBe("idle");
     expect(buildConsumerView(current({ online_cpus: 32, host_busy_cores: 31.6, other_cores: 0.8, unattributed_cores: 0.3, top: [runner(1, 30.2), runner(2, 0.2), runner(3, 0.1)] }), null)!.distribution).toBe("dominant");
     expect(buildConsumerView(current({ online_cpus: 32, host_busy_cores: 20, other_cores: 17.5, unattributed_cores: 0.5, top: [runner(1, 0.8), runner(2, 0.7), runner(3, 0.5)] }), null)!.distribution).toBe("spread");
+    // A family of runners each under a fifth of the load is not "spread":
+    // the list names where the CPU goes.
+    const family = snapshot(
+      { ...fullSnapshot.attrs, online_cpus: "32", host_busy_cores: "31.600", other_cores: "0.100", unattributed_cores: "0.300" },
+      Array.from({ length: 8 }, (_, i) => item(`system.slice/actions.runner.example-org-widgets.runner-0${i + 1}.service`, { kind: "systemd_unit", cores: (3.9).toFixed(3) })),
+    );
+    expect(buildConsumerView(current({ online_cpus: 32, host_busy_cores: 31.6 }), family)!.distribution).toBe("mixed");
   });
 
   it("exposes the hub's stale verdict and never upgrades it", () => {
@@ -142,7 +149,11 @@ describe("unescapeSystemd", () => {
 
 describe("consumerLabel", () => {
   it("names a unit by its last path segment with its parent as context", () => {
-    expect(consumerLabel(runner(1, 1))).toEqual({ name: "actions.runner.example-org-widgets.runner-01.service", parent: "system.slice", unnamed: false });
+    expect(consumerLabel(runner(1, 1))).toEqual({ name: "actions.runner.example-org-widgets.runner-01", parent: "system.slice", unnamed: false });
+  });
+
+  it("keeps the suffix of a residual row, whose name is the parent slice", () => {
+    expect(consumerLabel({ id: "system.slice", kind: "systemd_slice", residual: true, cores: 1, user_cores: 1, system_cores: 0 }).name).toBe("system.slice");
   });
 
   it("names a user slice by its user, or its uid when it does not resolve", () => {
@@ -162,5 +173,26 @@ describe("containersShare", () => {
     expect(containersShare(null, 31.5)).toBeNull();
     expect(containersShare(0.1, null)).toBeNull();
     expect(containersShare(0.1, 0)).toBeNull();
+  });
+});
+
+describe("middleEllipsis", () => {
+  it("keeps the distinguishing tail of a family of units", () => {
+    expect(middleEllipsis("actions.runner.example-org-widgets.runner-01")).toEqual(["actions.runner.example-org-widgets.", "runner-01"]);
+  });
+
+  it("does not split a short name", () => {
+    expect(middleEllipsis("example-backup")).toEqual(["example-backup", ""]);
+  });
+
+  it("falls back to the last twelve characters without a separator", () => {
+    const id = "4c3b2a1f0e9d88776655443322110000ffeeddccbbaa99887766554433221100";
+    expect(middleEllipsis(id)).toEqual([id.slice(0, -12), id.slice(-12)]);
+  });
+
+  it("always joins back to the whole name", () => {
+    for (const name of ["a".repeat(40), "x-".repeat(30), "example-very-long-generated-unit-name@stage-42.suffix"]) {
+      expect(middleEllipsis(name).join("")).toBe(name);
+    }
   });
 });

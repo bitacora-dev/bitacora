@@ -4,6 +4,7 @@ import { useTranslation } from "../i18n";
 import type { Dictionary } from "../i18n/types";
 import { useNarrowViewport } from "../narrowViewport";
 import { ageSeconds, formatAge } from "../relativeTime";
+import { CONTAINERS_MINOR_SHARE, containersShare } from "../cpuConsumers";
 
 const CONTAINER_PANEL_PREFERENCES_KEY = "bitacora_container_panel_preferences";
 
@@ -319,7 +320,16 @@ interface Props {
   // error: without docker-socket-proxy the panel keeps showing resources
   // and simply does not speak about lifecycle (ADR-0005, ADR-0012).
   state?: Inventory | null;
+  // The host's busy cores from the current CPU consumer snapshot (ADR-0033),
+  // or null without one. With it, the panel says in words when containers
+  // are not where the host's CPU goes, instead of leaving a small total for
+  // the reader to interpret.
+  hostBusyCores?: number | null;
 }
+
+// Below this many busy cores the host is idle, and "containers are not the
+// cause" would be answering a question nobody is asking.
+const NOT_THE_CAUSE_MIN_BUSY_CORES = 0.5;
 
 // stateClass keeps colour as reinforcement only — the word beside the dot
 // is the answer, exactly as .tunnel-state does for VPN tunnels.
@@ -363,7 +373,7 @@ function containerTitle(row: ContainerSnapshot): string {
   return parts.join(" · ");
 }
 
-export default function ContainerPanel({ containers, formatBytes, state = null }: Props) {
+export default function ContainerPanel({ containers, formatBytes, state = null, hostBusyCores = null }: Props) {
   const { t, intlTag } = useTranslation();
   const narrow = useNarrowViewport();
   const [chosen, setChosen] = useState(() => readContainerPanelChoice());
@@ -376,6 +386,8 @@ export default function ContainerPanel({ containers, formatBytes, state = null }
   // fresh one otherwise.
   const stateStale = overview.stateReported && containerStateIsStale(state?.reported_at);
   const stateAge = stateStale ? formatAge(state?.reported_at, intlTag) : null;
+  const share = containersShare(overview.totalCPUCoresUsed, hostBusyCores);
+  const notTheCause = share !== null && share <= CONTAINERS_MINOR_SHARE && hostBusyCores !== null && hostBusyCores >= NOT_THE_CAUSE_MIN_BUSY_CORES;
 
   // Written only when the operator actually toggles. Persisting the viewport
   // default instead would turn "this page was once opened on a phone" into a
@@ -395,6 +407,7 @@ export default function ContainerPanel({ containers, formatBytes, state = null }
             infer from cells that show no state: the panel is not claiming
             everything is fine, it was never told. */}
         {!overview.stateReported && overview.rows.length > 0 && <p className="container-panel-note">{t.containersStateUnavailable}</p>}
+        {notTheCause && <p className="container-panel-note container-panel-not-cause">{t.containersNotTheCause(cores.format(overview.totalCPUCoresUsed ?? 0), cores.format(hostBusyCores ?? 0))}</p>}
       </div>
       {/* The totals have to survive the collapsed state: a panel that hides
           both the detail and the sum answers nothing. The toggle sits with

@@ -650,6 +650,52 @@ shape of a hardware dashboard rather than a catalogue. Its contract:
   cursor. Its readable current value lives in its own header, and the full
   inspectable CPU history stays in the `TimeSeriesChart` under the columns.
 
+### Who is using the CPU
+
+ADR-0033 answers the question the per-core bars raise. The processor panel
+draws it as `CPUConsumersSection`, directly under the total-load bar and
+above the averaging control, and the band's Processor cell names the top
+consumer. Both read one `ConsumerView` (`web/src/cpuConsumers.ts`), built
+once in `App.tsx`, so they can never name different consumers.
+
+- **The hub decides the state.** `not_declared`, `unavailable`, `no_data`,
+  `stale` and `current` come from `summary.cpu_consumers.state`; the panel
+  never recomputes freshness. The first three are sentences, never an empty
+  list or a zero. A stale snapshot is drawn with its time, a gold sentence
+  saying it is not the current usage, and grey bars. One whose window ends
+  in the future says the host clock is ahead: a relative age would round it
+  to "now".
+- **One snapshot, never two.** Rows come from the full `cpu_consumers`
+  inventory (up to ten) only when its `window_end` is the summary's;
+  otherwise from the summary extract (three). Consumers, then "Everything
+  else" (`other_cores`), then "Unattributed", so the rows add up to the
+  `host_busy_cores` the heading states. A remainder of zero is not drawn; one
+  the hub did not send is absent, never zero.
+- **One unit, one ceiling.** Figures are cores with two decimals, as in the
+  containers panel. Every bar, and the composition strip under the heading,
+  is drawn against the host's online CPUs, so a row reads as a share of the
+  machine and the strip matches the total bar above it.
+- **Names cut in the middle.** Units of one family share a long prefix and
+  differ at the end (`actions.runner.…runner-01`), so `ConsumerName` keeps
+  the tail and lets the head take the ellipsis. The unit-type suffix is
+  dropped for display because the row states the kind. The full id is in the
+  title and, since touch has no title, in the row's disclosure.
+- **Untrusted text.** `id`, names and the agent's reason are React text
+  children only: never HTML, a link or a path. systemd's `\xNN` escapes are
+  undone for display only when they decode to printable ASCII.
+- **Idle, dominant, spread.** Under 0.2 busy cores the section is one line
+  with the measured figure. A consumer holding half the busy CPU gets larger
+  type and a sentence with its share. "Spread" is said only when no consumer
+  reaches a fifth and most of the load sits outside the list; eight runners
+  at four cores each are not spread, the list names them.
+- **Containers.** Against a current snapshot, the section states the
+  containers' total beside the busy cores, and says they do not explain the
+  load at or under 10 %. The containers panel says the same from its side.
+- **The band.** The Processor cell puts the top consumer on its own line,
+  the figure wrapping under the name on a phone. Without a snapshot the three
+  states replace only the generic "no context" line, never a temperature.
+- No action on a consumer (ADR-0012).
+
 ## Accessibility
 
 The current baseline comes from [`index.css`](src/index.css),

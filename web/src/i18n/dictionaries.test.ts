@@ -22,8 +22,10 @@ describe("cpu consumer copy", () => {
     for (const locale of locales) {
       const t = dictionaries[locale];
       for (const kind of ["systemd_unit", "systemd_slice", "user_slice", "container", "vm"]) {
-        expect(t.cpuConsumerKind(kind), `${locale}:${kind}`).not.toBe(kind);
+        // A reader's word, not the wire token: no underscores, never blank.
+        expect(t.cpuConsumerKind(kind), `${locale}:${kind}`).not.toContain("_");
         expect(t.cpuConsumerKind(kind).trim()).not.toBe("");
+        if (locale === "es") expect(t.cpuConsumerKind(kind)).not.toBe(kind);
       }
       expect(t.cpuConsumerKind("something_new")).toBe("something_new");
     }

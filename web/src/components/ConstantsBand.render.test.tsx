@@ -263,7 +263,8 @@ describe("ConstantsBand top CPU consumer", () => {
   it("names the top consumer and its figure in cores", () => {
     const html = render(<ConstantsBand summary={summary()} disks={null} temperature={null} powerWatts={null} consumers={consumers()} now={NOW} />);
     expect(html).toContain("band-consumer");
-    expect(html).toContain("actions.runner.example-org-widgets.runner-01.service");
+    expect(html).toContain('title="system.slice/actions.runner.example-org-widgets.runner-01.service"');
+    expect(html).toContain('<span class="consumer-name-tail">runner-01</span>');
     expect(html).toContain("30,20 de 32 núcleos");
     expect(html).toContain("Mayor consumidor:");
   });
@@ -271,13 +272,19 @@ describe("ConstantsBand top CPU consumer", () => {
   it("keeps the temperature beside the consumer", () => {
     const html = render(<ConstantsBand summary={summary()} disks={null} temperature={{ chip: "coretemp-isa-0000", sensor: "package_id_0", value: 46.5, package: true }} powerWatts={null} consumers={consumers()} now={NOW} />);
     expect(html).toContain("46,5 °C");
-    expect(html).toContain("runner-01.service");
+    expect(html).toContain("runner-01");
   });
 
   it("dates a stale top consumer instead of presenting it as current", () => {
     const html = render(<ConstantsBand summary={summary()} disks={null} temperature={null} powerWatts={null} consumers={consumers({ state: "stale", window_end: "2026-12-30T09:55:30Z", window_start: "2026-12-30T09:55:00Z" })} now={NOW} />);
     expect(html).toContain("band-consumer--stale");
     expect(html).toContain("hace 5 min");
+  });
+
+  it("says the host clock is ahead instead of dating a future snapshot as now", () => {
+    const html = render(<ConstantsBand summary={summary()} disks={null} temperature={null} powerWatts={null} consumers={consumers({ state: "stale", window_end: "2026-12-30T12:00:30Z", window_start: "2026-12-30T12:00:00Z" })} now={NOW} />);
+    expect(html).toContain("Reloj del host adelantado");
+    expect(html).not.toContain("ahora");
   });
 
   it("says an idle host is idle rather than naming a consumer of nothing", () => {
@@ -288,8 +295,10 @@ describe("ConstantsBand top CPU consumer", () => {
 
   it("says why there is no consumer instead of the generic no-context line", () => {
     const notDeclared = render(<ConstantsBand summary={summary()} disks={null} temperature={null} powerWatts={null} consumers={buildConsumerView({ state: "not_declared", interval_seconds: 30, top: [] }, null)} now={NOW} />);
-    expect(notDeclared).toContain("El agente no informa de quién usa la CPU");
-    expect(notDeclared).not.toContain("Sin datos de contexto reportados");
+    // Only the Processor cell: the other cells keep their own generic line.
+    const processorCell = notDeclared.split('class="band-cell"')[1];
+    expect(processorCell).toContain("El agente no informa de quién usa la CPU");
+    expect(processorCell).not.toContain("Sin datos de contexto reportados");
     const unavailable = render(<ConstantsBand summary={summary()} disks={null} temperature={null} powerWatts={null} consumers={buildConsumerView({ state: "unavailable", reason: "cgroup v2 unified hierarchy not mounted", interval_seconds: 30, top: [] }, null)} now={NOW} />, "en");
     expect(unavailable).toContain("Consumers unavailable: cgroup v2 unified hierarchy not mounted");
     const noData = render(<ConstantsBand summary={summary()} disks={null} temperature={null} powerWatts={null} consumers={buildConsumerView({ state: "no_data", interval_seconds: 30, top: [] }, null)} now={NOW} />);
@@ -298,6 +307,6 @@ describe("ConstantsBand top CPU consumer", () => {
 
   it("keeps the generic line on a hub that predates consumers", () => {
     const html = render(<ConstantsBand summary={summary()} disks={null} temperature={null} powerWatts={null} consumers={null} now={NOW} />);
-    expect(html).toContain("Sin datos de contexto reportados");
+    expect(html.split('class="band-cell"')[1]).toContain("Sin datos de contexto reportados");
   });
 });

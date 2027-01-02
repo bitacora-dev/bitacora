@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -71,6 +72,8 @@ func main() {
 		}
 		return
 	}
+
+	boundGOMAXPROCS(os.Getenv, runtime.GOMAXPROCS)
 
 	logger := log.New(os.Stderr, "bitacora-agent: ", log.LstdFlags)
 	cfg, err := parseConfig()
@@ -302,6 +305,7 @@ func runBlackbox(stop <-chan struct{}, path string, onSyncError func(error)) err
 		_ = recorder.Close()
 		return err
 	}
+	defer sampler.Close()
 
 	blackbox.Run(
 		blackbox.SystemClock{},

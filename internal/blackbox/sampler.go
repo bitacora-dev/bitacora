@@ -17,14 +17,23 @@ type Sampler struct {
 	ProcRoot string
 	SysRoot  string
 
-	fs procfs.FS
+	fs    procfs.FS
+	files *fileCache // descriptors re-read every sample, see fileCache
 
 	prevAt time.Time
 	cpuIDs []int64 // sorted logical CPU IDs from the current sample's /proc/stat
 
-	prevCPU       map[int64]procfs.CPUStat
+	// The per-CPU maps are swapped with their cur* twin after every sample
+	// and cleared before reuse, so a steady sample allocates no new map.
+	prevCPU       map[int64]cpuStat
+	curCPU        map[int64]cpuStat
 	prevThrottle  map[int64]uint64 // logical CPU -> cumulative core_throttle_count
+	curThrottle   map[int64]uint64
 	prevInterrupt map[int64]uint64 // logical CPU -> cumulative interrupt count
+	curInterrupt  map[int64]uint64
+	interrupts    []uint64 // per-column totals of the current /proc/interrupts
+	sensors       sensorLayout
+	cpuPaths      map[int64]cpuPaths
 	prevBlock     map[string]blockCounters
 	prevEDACCe    uint64
 	prevEDACUe    uint64
@@ -40,7 +49,13 @@ func NewSampler(procRoot, sysRoot string) (*Sampler, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Sampler{ProcRoot: procRoot, SysRoot: sysRoot, fs: fs}, nil
+	return &Sampler{ProcRoot: procRoot, SysRoot: sysRoot, fs: fs, files: newFileCache()}, nil
+}
+
+// Close releases the descriptors the sampler keeps open between samples.
+// The sampler must not be used afterwards.
+func (s *Sampler) Close() {
+	s.files.close()
 }
 
 // Sample gathers everything ADR-0011 lists, best-effort: a metric group

@@ -54,21 +54,20 @@ func ReadTemperatures(root string) ([]Temperature, error) {
 	return temperatures, nil
 }
 
-// ReadTemperatureValues returns the same values as ReadTemperatures, in the
-// same order, without the identity: no name, label or device link is read.
-// The black box samples temperatures every second and keeps only the values,
-// so reading the identity there tripled the sysfs reads per sensor for
-// nothing (ADR-0024 investigation).
-func ReadTemperatureValues(root string) ([]int64, error) {
-	readings, err := walkInputs(root, "temp", false)
-	if err != nil {
-		return nil, err
-	}
-	values := make([]int64, 0, len(readings))
-	for _, r := range readings {
-		values = append(values, r.value)
-	}
-	return values, nil
+// TemperatureInputPaths returns the path of every tempN_input beneath root,
+// in ReadTemperatures' directory-then-filename order, without reading any of
+// them. Reading each path in order and skipping those that fail yields
+// exactly ReadTemperatures' MilliC values. The black box keeps this list
+// between its 1 Hz samples instead of listing every device directory each
+// second (ADR-0024 investigation).
+func TemperatureInputPaths(root string) ([]string, error) {
+	var paths []string
+	err := eachInputDir(root, "temp", func(devicePath string, inputs []string) {
+		for _, input := range inputs {
+			paths = append(paths, filepath.Join(devicePath, input))
+		}
+	})
+	return paths, err
 }
 
 // ReadFans reads every readable hwmon fanN_input beneath root, in the same
@@ -89,15 +88,35 @@ func ReadFans(root string) ([]Fan, error) {
 // cannot be read is skipped instead of failing the whole walk: one broken
 // driver must not hide every other sensor.
 func readInputs(root, kind string) ([]reading, error) {
-	return walkInputs(root, kind, true)
+	var readings []reading
+	err := eachInputDir(root, kind, func(devicePath string, inputs []string) {
+		chip := readTrimmed(filepath.Join(devicePath, "name"))
+		device := deviceName(devicePath)
+		for _, input := range inputs {
+			value, err := readInt(filepath.Join(devicePath, input))
+			if err != nil {
+				continue
+			}
+			base := strings.TrimSuffix(input, "_input")
+			readings = append(readings, reading{
+				chip:   chip,
+				label:  readTrimmed(filepath.Join(devicePath, base+"_label")),
+				input:  base,
+				device: device,
+				value:  value,
+			})
+		}
+	})
+	return readings, err
 }
 
-// walkInputs is readInputs with the identity optional: withIdentity=false
-// reads only the input values, leaving chip, label, input and device empty.
-func walkInputs(root, kind string, withIdentity bool) ([]reading, error) {
+// eachInputDir calls fn, in sorted directory order, for every device
+// directory beneath root that holds <kind>N_input files, with those file
+// names sorted. A device directory that cannot be listed is skipped.
+func eachInputDir(root, kind string, fn func(devicePath string, inputs []string)) error {
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	dirs := make([]string, 0, len(entries))
@@ -106,7 +125,6 @@ func walkInputs(root, kind string, withIdentity bool) ([]reading, error) {
 	}
 	sort.Strings(dirs)
 
-	var readings []reading
 	for _, dir := range dirs {
 		devicePath := filepath.Join(root, dir)
 		files, err := os.ReadDir(devicePath)
@@ -124,32 +142,9 @@ func walkInputs(root, kind string, withIdentity bool) ([]reading, error) {
 			continue
 		}
 		sort.Strings(inputs)
-
-		var chip, device string
-		if withIdentity {
-			chip = readTrimmed(filepath.Join(devicePath, "name"))
-			device = deviceName(devicePath)
-		}
-		for _, input := range inputs {
-			value, err := readInt(filepath.Join(devicePath, input))
-			if err != nil {
-				continue
-			}
-			if !withIdentity {
-				readings = append(readings, reading{value: value})
-				continue
-			}
-			base := strings.TrimSuffix(input, "_input")
-			readings = append(readings, reading{
-				chip:   chip,
-				label:  readTrimmed(filepath.Join(devicePath, base+"_label")),
-				input:  base,
-				device: device,
-				value:  value,
-			})
-		}
+		fn(devicePath, inputs)
 	}
-	return readings, nil
+	return nil
 }
 
 // isInput reports whether name is <kind>N_input with N a decimal index, so

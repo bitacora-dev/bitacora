@@ -1,11 +1,9 @@
 package blackbox
 
 import (
-	"bufio"
-	"os"
+	"bytes"
 	"path/filepath"
 	"strconv"
-	"strings"
 )
 
 // sampleMemory fills the memory fields from /proc/meminfo, via procfs
@@ -50,18 +48,22 @@ func (s *Sampler) sampleLoad(out *Sample) {
 // "leer barato" budget. Reports the delta since the previous sample,
 // indexed to match s.cpuIDs.
 func (s *Sampler) sampleInterrupts(out *Sample) {
-	f, err := os.Open(filepath.Join(s.ProcRoot, "interrupts"))
+	raw, err := s.files.read(filepath.Join(s.ProcRoot, "interrupts"))
 	if err != nil {
 		return
 	}
-	defer f.Close()
 
-	totals, ok := parseInterruptTotals(f, len(s.cpuIDs))
+	totals, ok := parseInterruptTotals(raw, len(s.cpuIDs), s.interrupts)
 	if !ok {
 		return
 	}
+	s.interrupts = totals
 
-	cur := make(map[int64]uint64, len(s.cpuIDs))
+	cur := s.curInterrupt
+	if cur == nil {
+		cur = make(map[int64]uint64, len(s.cpuIDs))
+	}
+	clear(cur)
 	for i, id := range s.cpuIDs {
 		if i >= len(totals) {
 			break
@@ -71,7 +73,7 @@ func (s *Sampler) sampleInterrupts(out *Sample) {
 			out.InterruptsPerCPU[i] = deltaUint64(prev, totals[i])
 		}
 	}
-	s.prevInterrupt = cur
+	s.prevInterrupt, s.curInterrupt = cur, s.prevInterrupt
 }
 
 // parseInterruptTotals sums every numeric per-CPU column across all IRQ
@@ -79,30 +81,48 @@ func (s *Sampler) sampleInterrupts(out *Sample) {
 // then one line per IRQ of "label: count0 count1 ... description".
 // Non-numeric IRQ lines (a description-only trailer) and non-numeric
 // trailing columns are simply not counted — /proc/interrupts has no fixed
-// column count across kernel versions.
-func parseInterruptTotals(f *os.File, numCPUs int) ([]uint64, bool) {
-	scanner := bufio.NewScanner(f)
-	if !scanner.Scan() {
+// column count across kernel versions. The sums are written into buf,
+// reused when it is large enough, so a steady sample allocates nothing.
+func parseInterruptTotals(raw []byte, numCPUs int, buf []uint64) ([]uint64, bool) {
+	header, raw, found := bytes.Cut(raw, newline)
+	if !found && len(header) == 0 {
 		return nil, false
 	}
 	// Header line establishes how many CPU columns exist; cap at numCPUs
 	// so a mismatch with s.cpuIDs (a CPU came online between reads)
 	// degrades gracefully instead of panicking on an out-of-range index.
-	header := strings.Fields(scanner.Text())
-	n := len(header)
+	n := 0
+	for rest := header; ; n++ {
+		var field []byte
+		if field, rest = nextField(rest); len(field) == 0 {
+			break
+		}
+	}
 	if numCPUs > 0 && numCPUs < n {
 		n = numCPUs
 	}
-	totals := make([]uint64, n)
+	totals := buf[:0]
+	if cap(totals) < n {
+		totals = make([]uint64, 0, n)
+	}
+	totals = totals[:n]
+	clear(totals)
 
-	for scanner.Scan() {
-		fields := strings.Fields(scanner.Text())
-		if len(fields) < 2 {
+	for len(raw) > 0 {
+		var line []byte
+		line, raw, _ = bytes.Cut(raw, newline)
+		label, rest := nextField(line) // the IRQ label, "N:" or "NMI:"
+		if len(label) == 0 {
 			continue
 		}
-		for i := 0; i < n && i+1 < len(fields); i++ {
-			v, err := strconv.ParseUint(fields[i+1], 10, 64)
-			if err != nil {
+		for i := 0; i < n; i++ {
+			var field []byte
+			field, rest = nextField(rest)
+			if len(field) == 0 {
+				break
+			}
+			v, ok := parseDecimal(field)
+			if !ok {
 				continue // reached the description column, or a non-numeric IRQ line
 			}
 			totals[i] += v
@@ -117,36 +137,46 @@ func parseInterruptTotals(f *os.File, numCPUs int) ([]uint64, bool) {
 // missing line or file is left at zero rather than treated as an error,
 // since PSI support itself is a kernel config option.
 func (s *Sampler) samplePSI(out *Sample) {
-	if v, ok := readPSIAvg10(filepath.Join(s.ProcRoot, "pressure", "cpu"), "some"); ok {
-		out.PSICPUSome10 = v
+	if raw, err := s.files.read(filepath.Join(s.ProcRoot, "pressure", "cpu")); err == nil {
+		if v, ok := psiAvg10(raw, "some"); ok {
+			out.PSICPUSome10 = v
+		}
 	}
-	if v, ok := readPSIAvg10(filepath.Join(s.ProcRoot, "pressure", "memory"), "some"); ok {
-		out.PSIMemSome10 = v
+	if raw, err := s.files.read(filepath.Join(s.ProcRoot, "pressure", "memory")); err == nil {
+		if v, ok := psiAvg10(raw, "some"); ok {
+			out.PSIMemSome10 = v
+		}
+		if v, ok := psiAvg10(raw, "full"); ok {
+			out.PSIMemFull10 = v
+		}
 	}
-	if v, ok := readPSIAvg10(filepath.Join(s.ProcRoot, "pressure", "memory"), "full"); ok {
-		out.PSIMemFull10 = v
-	}
-	if v, ok := readPSIAvg10(filepath.Join(s.ProcRoot, "pressure", "io"), "some"); ok {
-		out.PSIIOSome10 = v
-	}
-	if v, ok := readPSIAvg10(filepath.Join(s.ProcRoot, "pressure", "io"), "full"); ok {
-		out.PSIIOFull10 = v
+	if raw, err := s.files.read(filepath.Join(s.ProcRoot, "pressure", "io")); err == nil {
+		if v, ok := psiAvg10(raw, "some"); ok {
+			out.PSIIOSome10 = v
+		}
+		if v, ok := psiAvg10(raw, "full"); ok {
+			out.PSIIOFull10 = v
+		}
 	}
 }
 
-func readPSIAvg10(path, line string) (float32, bool) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return 0, false
-	}
-	for _, l := range strings.Split(string(raw), "\n") {
-		fields := strings.Fields(l)
-		if len(fields) == 0 || fields[0] != line {
+// psiAvg10 returns the avg10 value of the "some" or "full" line of a PSI
+// file's content.
+func psiAvg10(raw []byte, line string) (float32, bool) {
+	for len(raw) > 0 {
+		var l []byte
+		l, raw, _ = bytes.Cut(raw, newline)
+		kind, rest := nextField(l)
+		if string(kind) != line {
 			continue
 		}
-		for _, f := range fields[1:] {
-			if v, ok := strings.CutPrefix(f, "avg10="); ok {
-				n, err := strconv.ParseFloat(v, 32)
+		for {
+			var field []byte
+			if field, rest = nextField(rest); len(field) == 0 {
+				break
+			}
+			if v, ok := bytes.CutPrefix(field, []byte("avg10=")); ok {
+				n, err := strconv.ParseFloat(string(v), 32)
 				if err != nil {
 					return 0, false
 				}

@@ -517,6 +517,39 @@ func TestCollect_FailureBeforeMainProcessUsesUnitTransitions(t *testing.T) {
 	}
 }
 
+// A successful invocation whose main process was not observed (systemd
+// reports no ExecMain* for this run, only the unit's own transitions) stays
+// a success and carries no exit code: before ADR-0034 it was reported as
+// exit 0, an observation nobody made.
+func TestCollect_SuccessWithoutObservedMainProcessHasNoExitCode(t *testing.T) {
+	bus := host()
+	start := t0.Add(24 * time.Hour)
+	bus.setRow("backup.service", "inactive", "dead")
+	bus.update(backupServicePath, ifaceUnit, map[string]any{
+		"InvocationID":           invID(8),
+		"InactiveExitTimestamp":  usec(start),
+		"InactiveEnterTimestamp": usec(start.Add(3 * time.Second)),
+	})
+	// Result is this invocation's verdict; ExecMain* still describe the
+	// previous day's failed run (exit 3), which must not be reused.
+	bus.update(backupServicePath, ifaceService, map[string]any{"Result": "success"})
+	sink := &recordingSink{}
+	collect(t, newCollector(t, bus, filepath.Join(t.TempDir(), "c.json"), &clock{now: start.Add(time.Minute)}), sink)
+	if len(sink.jobs) != 1 {
+		t.Fatalf("jobs = %+v", sink.jobs)
+	}
+	job := sink.jobs[0]
+	if job.Status != schema.JobSuccess {
+		t.Errorf("status = %s, want success from systemd's Result", job.Status)
+	}
+	if job.ExitCode != nil || job.Signal != "" {
+		t.Errorf("an unobserved main process has no exit code or signal, got exit=%v signal=%q", job.ExitCode, job.Signal)
+	}
+	if !job.StartedAt.Equal(start) || !job.FinishedAt.Equal(start.Add(3*time.Second)) {
+		t.Errorf("span = %s..%s, want the unit's own transition times", job.StartedAt, job.FinishedAt)
+	}
+}
+
 func TestCollect_SteadyStateReadsOnlyTimersAndChangedUnits(t *testing.T) {
 	bus := host()
 	clk := &clock{now: t0.Add(time.Hour)}

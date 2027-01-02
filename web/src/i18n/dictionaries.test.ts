@@ -16,3 +16,26 @@ describe("i18n dictionaries", () => {
     }
   });
 });
+
+describe("cpu consumer copy", () => {
+  it("translates every consumer kind ADR-0033 defines, in every locale", () => {
+    for (const locale of locales) {
+      const t = dictionaries[locale];
+      for (const kind of ["systemd_unit", "systemd_slice", "user_slice", "container", "vm"]) {
+        expect(t.cpuConsumerKind(kind), `${locale}:${kind}`).not.toBe(kind);
+        expect(t.cpuConsumerKind(kind).trim()).not.toBe("");
+      }
+      expect(t.cpuConsumerKind("something_new")).toBe("something_new");
+    }
+  });
+
+  it("names every coverage reason the collector sends, in every locale", () => {
+    for (const locale of locales) {
+      const t = dictionaries[locale];
+      for (const reason of ["inconsistent_window", "unreadable_cgroup", "cgroup_limit"]) {
+        expect(t.cpuConsumersCoverageReason(reason), `${locale}:${reason}`).not.toBe(reason);
+      }
+      expect(t.cpuConsumersCoverageReason("future_reason")).toBe("future_reason");
+    }
+  });
+});

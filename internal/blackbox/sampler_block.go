@@ -1,11 +1,10 @@
 package blackbox
 
 import (
-	"bufio"
-	"os"
+	"bytes"
+	"math"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 )
 
@@ -25,11 +24,10 @@ type blockCounters struct {
 // filtering internal/collector/docker and bitacora-smart already apply to
 // their own device enumeration.
 func (s *Sampler) sampleBlockDevices(out *Sample) {
-	f, err := os.Open(filepath.Join(s.ProcRoot, "diskstats"))
+	raw, err := s.files.read(filepath.Join(s.ProcRoot, "diskstats"))
 	if err != nil {
 		return
 	}
-	defer f.Close()
 
 	type row struct {
 		name            string
@@ -39,25 +37,39 @@ func (s *Sampler) sampleBlockDevices(out *Sample) {
 	}
 	var rows []row
 
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		fields := strings.Fields(scanner.Text())
-		if len(fields) < 14 {
+	for len(raw) > 0 {
+		var line []byte
+		line, raw, _ = bytes.Cut(raw, newline)
+		// major minor name, then the counters; fields 3, 7, 11 and 13
+		// (0-based) are reads completed, writes completed, I/Os in progress
+		// and weighted time doing I/O.
+		var fields [14][]byte
+		rest := line
+		n := 0
+		for n < len(fields) {
+			var field []byte
+			if field, rest = nextField(rest); len(field) == 0 {
+				break
+			}
+			fields[n] = field
+			n++
+		}
+		if n < 14 {
 			continue
 		}
 		name := fields[2]
-		if isVirtualBlockDevice(name) {
+		if isVirtualBlockDevice(string(name)) {
 			continue
 		}
-		rdIOs, err1 := strconv.ParseUint(fields[3], 10, 64)
-		wrIOs, err2 := strconv.ParseUint(fields[7], 10, 64)
-		inProgress, err3 := strconv.ParseUint(fields[11], 10, 32)
-		weightedTicks, err4 := strconv.ParseUint(fields[13], 10, 64)
-		if err1 != nil || err2 != nil || err3 != nil || err4 != nil {
+		rdIOs, ok1 := parseDecimal(fields[3])
+		wrIOs, ok2 := parseDecimal(fields[7])
+		inProgress, ok3 := parseDecimal(fields[11])
+		weightedTicks, ok4 := parseDecimal(fields[13])
+		if !ok1 || !ok2 || !ok3 || !ok4 || inProgress > math.MaxUint32 {
 			continue
 		}
 		rows = append(rows, row{
-			name:            name,
+			name:            string(name),
 			inProgress:      uint32(inProgress),
 			ios:             rdIOs + wrIOs,
 			weightedIOTicks: weightedTicks,

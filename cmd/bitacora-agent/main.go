@@ -302,6 +302,7 @@ func runBlackbox(stop <-chan struct{}, path string, onSyncError func(error)) err
 		_ = recorder.Close()
 		return err
 	}
+	defer sampler.Close()
 
 	blackbox.Run(
 		blackbox.SystemClock{},

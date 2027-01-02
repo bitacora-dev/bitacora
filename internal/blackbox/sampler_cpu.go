@@ -1,9 +1,9 @@
 package blackbox
 
 import (
-	"sort"
-
-	"github.com/prometheus/procfs"
+	"bytes"
+	"path/filepath"
+	"slices"
 )
 
 // sampleCPU fills NumCPUs/CPUBusyPct from /proc/stat, the same delta-based
@@ -18,18 +18,28 @@ import (
 // throttling, interrupts) indexes by, so index i always means the same
 // logical CPU across every array in the resulting Sample.
 func (s *Sampler) sampleCPU(out *Sample) {
-	stat, err := s.fs.Stat()
+	raw, err := s.files.read(filepath.Join(s.ProcRoot, "stat"))
 	if err != nil {
 		return
 	}
-	out.ProcsRunnable = uint32(stat.ProcessesRunning)
-	out.ProcsBlockedD = uint32(stat.ProcessesBlocked)
+	cur := s.curCPU
+	if cur == nil {
+		cur = make(map[int64]cpuStat)
+	}
+	clear(cur)
+	running, blocked, ok := parseProcStat(raw, cur)
+	if !ok {
+		s.curCPU = cur
+		return
+	}
+	out.ProcsRunnable = running
+	out.ProcsBlockedD = blocked
 
-	ids := make([]int64, 0, len(stat.CPU))
-	for id := range stat.CPU {
+	ids := s.cpuIDs[:0]
+	for id := range cur {
 		ids = append(ids, id)
 	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	slices.Sort(ids)
 	if len(ids) > MaxCPUs {
 		ids = ids[:MaxCPUs]
 	}
@@ -42,16 +52,68 @@ func (s *Sampler) sampleCPU(out *Sample) {
 			if !ok {
 				continue // a CPU that came online since the last sample
 			}
-			if ratio, ok := cpuBusyRatio(prev, stat.CPU[id]); ok {
+			if ratio, ok := cpuBusyRatio(prev, cur[id]); ok {
 				out.CPUBusyPct[i] = float32(ratio * 100)
 			}
 		}
 	}
 
-	s.prevCPU = stat.CPU
+	s.prevCPU, s.curCPU = cur, s.prevCPU
 }
 
-func cpuBusyRatio(prev, cur procfs.CPUStat) (float64, bool) {
+// cpuStat is one logical CPU's line of /proc/stat, in seconds: the fields
+// and the unit of procfs.CPUStat, which the sampler used to parse the file
+// with. Only the fields the busy ratio needs are kept.
+type cpuStat struct {
+	User, Nice, System, Idle, Iowait, IRQ, SoftIRQ, Steal float64
+}
+
+// userHZ is the USER_HZ tick /proc/stat counts in; procfs divides by the
+// same constant, so the ratios below are computed from identical values.
+const userHZ = 100
+
+// parseProcStat reads the per-CPU lines ("cpuN user nice system idle iowait
+// irq softirq steal ...") and the procs_running / procs_blocked counters of
+// /proc/stat into cpus, without allocating per line. The aggregate "cpu"
+// line is skipped, as procfs did. Missing trailing fields are zero, as with
+// procfs; a line whose CPU number does not parse is skipped. ok is false
+// when no CPU line is present at all.
+func parseProcStat(raw []byte, cpus map[int64]cpuStat) (running, blocked uint32, ok bool) {
+	for len(raw) > 0 {
+		var line []byte
+		line, raw, _ = bytes.Cut(raw, newline)
+		label, rest := nextField(line)
+		switch {
+		case len(label) > 3 && string(label[:3]) == "cpu":
+			id, ok := parseDecimal(label[3:])
+			if !ok {
+				continue
+			}
+			var v [8]float64
+			for i := range v {
+				var field []byte
+				field, rest = nextField(rest)
+				n, ok := parseDecimal(field)
+				if !ok {
+					break
+				}
+				v[i] = float64(n) / userHZ
+			}
+			cpus[int64(id)] = cpuStat{User: v[0], Nice: v[1], System: v[2], Idle: v[3], Iowait: v[4], IRQ: v[5], SoftIRQ: v[6], Steal: v[7]}
+		case string(label) == "procs_running":
+			field, _ := nextField(rest)
+			n, _ := parseDecimal(field)
+			running = uint32(n)
+		case string(label) == "procs_blocked":
+			field, _ := nextField(rest)
+			n, _ := parseDecimal(field)
+			blocked = uint32(n)
+		}
+	}
+	return running, blocked, len(cpus) > 0
+}
+
+func cpuBusyRatio(prev, cur cpuStat) (float64, bool) {
 	prevTotal := cpuStatTotal(prev)
 	curTotal := cpuStatTotal(cur)
 	deltaTotal := curTotal - prevTotal
@@ -66,6 +128,6 @@ func cpuBusyRatio(prev, cur procfs.CPUStat) (float64, bool) {
 	return busy / deltaTotal, true
 }
 
-func cpuStatTotal(c procfs.CPUStat) float64 {
+func cpuStatTotal(c cpuStat) float64 {
 	return c.User + c.Nice + c.System + c.Idle + c.Iowait + c.IRQ + c.SoftIRQ + c.Steal
 }

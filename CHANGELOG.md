@@ -92,6 +92,15 @@ it ships a first tagged release.
 
 ### Changed
 
+- The agent's steady CPU cost is lower, to keep it inside ADR-0024's budget
+  (2 % of one core). The 1 Hz black box (ADR-0011) keeps its `/proc` and
+  `/sys` files open and re-reads them in place instead of opening and closing
+  about two files per CPU every second, parses them without per-line
+  allocations, and lists the hwmon device directories only when the set of
+  devices changes, an input fails to read, or once a minute. It records the
+  same fields at the same rate; on a 30-core test host the idle agent went
+  from 2.41 % to 1.49 % of one core. The agent now holds one descriptor per
+  file it samples (two per CPU plus one per temperature input).
 - Jobs whose main process was not observed no longer show an invented exit
   status (ADR-0034). On existing hosts, a systemd timer run whose main
   process systemd did not report for that invocation (for example, one that

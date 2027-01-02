@@ -115,10 +115,11 @@ func TestIsInput_RequiresNumericIndex(t *testing.T) {
 	}
 }
 
-// The black box reads temperatures every second and keeps only the values;
-// ReadTemperatureValues must return exactly ReadTemperatures' MilliC, in the
+// The black box keeps the list of temperature inputs between samples and
+// reads the paths itself: reading TemperatureInputPaths in order and skipping
+// the inputs that fail must give exactly ReadTemperatures' MilliC, in the
 // same order, without reading names, labels or device links.
-func TestReadTemperatureValues_MatchesReadTemperaturesOrderAndValues(t *testing.T) {
+func TestTemperatureInputPaths_ReadInOrderMatchReadTemperatures(t *testing.T) {
 	root := t.TempDir()
 	board := filepath.Join(root, "hwmon3")
 	writeFile(t, filepath.Join(board, "name"), "nct6798\n")
@@ -141,22 +142,37 @@ func TestReadTemperatureValues_MatchesReadTemperaturesOrderAndValues(t *testing.
 	for _, temperature := range temperatures {
 		want = append(want, temperature.MilliC)
 	}
-	got, err := ReadTemperatureValues(root)
+	paths, err := TemperatureInputPaths(root)
 	if err != nil {
 		t.Fatal(err)
 	}
+	wantPaths := []string{
+		filepath.Join(nvme, "temp1_input"),
+		filepath.Join(board, "temp10_input"),
+		filepath.Join(board, "temp2_input"),
+		filepath.Join(board, "temp3_input"),
+	}
+	if !reflect.DeepEqual(paths, wantPaths) {
+		t.Fatalf("TemperatureInputPaths = %v, want %v", paths, wantPaths)
+	}
+	var got []int64
+	for _, path := range paths {
+		if value, err := readInt(path); err == nil {
+			got = append(got, value)
+		}
+	}
 	if !reflect.DeepEqual(got, want) || len(got) != 3 {
-		t.Fatalf("ReadTemperatureValues = %v, want %v (3 readable inputs)", got, want)
+		t.Fatalf("values read from TemperatureInputPaths = %v, want %v (3 readable inputs)", got, want)
 	}
 }
 
-func TestReadTemperatureValues_MissingRootIsAnError(t *testing.T) {
-	if _, err := ReadTemperatureValues(filepath.Join(t.TempDir(), "missing")); err == nil {
+func TestTemperatureInputPaths_MissingRootIsAnError(t *testing.T) {
+	if _, err := TemperatureInputPaths(filepath.Join(t.TempDir(), "missing")); err == nil {
 		t.Fatal("expected an error for a missing root")
 	}
 }
 
-// BenchmarkHostTemperatures compares both readers on the real /sys of the
+// BenchmarkHostTemperatures measures the readers on the real /sys of the
 // machine running the benchmark; it is skipped where there is no hwmon.
 func BenchmarkHostTemperatures(b *testing.B) {
 	const root = "/sys/class/hwmon"
@@ -169,10 +185,10 @@ func BenchmarkHostTemperatures(b *testing.B) {
 			_, _ = ReadTemperatures(root)
 		}
 	})
-	b.Run("ReadTemperatureValues", func(b *testing.B) {
+	b.Run("TemperatureInputPaths", func(b *testing.B) {
 		b.ReportAllocs()
 		for i := 0; i < b.N; i++ {
-			_, _ = ReadTemperatureValues(root)
+			_, _ = TemperatureInputPaths(root)
 		}
 	})
 }

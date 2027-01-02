@@ -92,6 +92,20 @@ it ships a first tagged release.
 
 ### Changed
 
+- Panel toolchain: TypeScript 5.9 -> 7.1 (development only; the panel's
+  behaviour and the embedded build are unchanged, byte for byte). The panel's
+  `tsconfig.json` now loads Vite's client types (`"types": ["vite/client"]`),
+  which declare the stylesheet imports that TypeScript 6 and later reject
+  without a declaration (TS2882).
+- Panel toolchain: Vite 6.4 -> 8.4 and @vitejs/plugin-react 4.7 -> 6.4
+  (development only). Vite 8 bundles with Rolldown, minifies JavaScript with
+  Oxc and CSS with Lightning CSS, and plugin-react 6 no longer uses Babel, so
+  the embedded JavaScript and CSS are rebuilt. The build target is pinned to
+  the one Vite 6 used by default (`es2020`, Chrome 87, Edge 88, Firefox 78,
+  Safari 14) instead of Vite 8's newer default, so the set of browsers that
+  get a working panel does not change; the CSS now carries more fallbacks for
+  those browsers (for example hex colours before the `oklch()`/`lab()` ones).
+  Building the panel needs Node.js 20.19+ or 22.12+ (CI uses Node 22).
 - Jobs whose main process was not observed no longer show an invented exit
   status (ADR-0034). On existing hosts, a systemd timer run whose main
   process systemd did not report for that invocation (for example, one that

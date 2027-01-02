@@ -113,12 +113,40 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (string, b
 	return hostID, true
 }
 
-// Handler returns the http.Handler serving /v1/ingest.
+// The agent-facing paths this Server serves. Agents and the hub binary both
+// refer to these constants, so a path cannot be served here yet left
+// unmounted by the hub (the manifest route once was, and every agent's
+// manifest got a 404 from the read API instead).
+const (
+	// IngestPath receives telemetry batches (ADR-0008).
+	IngestPath = "/v1/ingest"
+	// ManifestPath receives the agent's capability manifest (ADR-0004).
+	ManifestPath = "/v1/manifest"
+	// PackageClaimPath lets an agent claim a confirmed package order (ADR-0022).
+	PackageClaimPath = "/v1/package-claim"
+)
+
+// AgentRoutes returns every path Handler serves. The hub mounts exactly
+// these on its own mux; a route added to Handler and not listed here fails
+// TestHandlerServesExactlyAgentRoutes.
+func AgentRoutes() []string {
+	return []string{IngestPath, ManifestPath, PackageClaimPath}
+}
+
+func (s *Server) routes() map[string]http.HandlerFunc {
+	return map[string]http.HandlerFunc{
+		IngestPath:       s.handleIngest,
+		ManifestPath:     s.handleManifest,
+		PackageClaimPath: s.handlePackageClaim,
+	}
+}
+
+// Handler returns the http.Handler serving AgentRoutes.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/ingest", s.handleIngest)
-	mux.HandleFunc("/v1/manifest", s.handleManifest)
-	mux.HandleFunc("/v1/package-claim", s.handlePackageClaim)
+	for path, handler := range s.routes() {
+		mux.HandleFunc(path, handler)
+	}
 	return mux
 }
 

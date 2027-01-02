@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"time"
+
+	"github.com/bitacora-dev/bitacora/internal/schema"
 )
 
 // HostManifestRecorder persists the identity fields that the hub needs to
@@ -59,9 +61,24 @@ func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// The same checks, in the same order, as /v1/ingest: a token bound to an
+	// id the hub refuses elsewhere cannot record a host, and the per-token
+	// limiter covers every write an agent token can make.
+	if err := schema.ValidateHostID(hostID); err != nil {
+		http.Error(w, "token is bound to an invalid host_id; re-enroll the host", http.StatusForbidden)
+		return
+	}
+	if s.Limiter != nil && !s.Limiter.Allow(hostID) {
+		http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
+		return
+	}
 
+	maxBytes := s.MaxBodyBytes
+	if maxBytes == 0 {
+		maxBytes = DefaultMaxBodyBytes
+	}
 	var manifest manifestRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, DefaultMaxBodyBytes)).Decode(&manifest); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBytes)).Decode(&manifest); err != nil {
 		http.Error(w, "invalid manifest", http.StatusBadRequest)
 		return
 	}

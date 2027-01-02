@@ -154,6 +154,20 @@ it ships a first tagged release.
 
 ### Fixed
 
+- The agent's capability manifest (ADR-0004) now reaches the hub. The hub
+  binary mounted only `/v1/ingest` and `/v1/package-claim` of the agent
+  handler, so every `POST /v1/manifest` fell through to the read API and got
+  a 404 (the agent logs "hub rejected manifest: status 404 Not Found" at
+  start). The hub now mounts every agent route from one list,
+  `transport.AgentRoutes`, with a guard test that fails if a served or
+  agent-used path is left unmounted. The manifest route keeps the ingest
+  protections: the host's own token, the host_id match, the per-token rate
+  limit and the body limit. Effect: `GET /v1/hosts` and `GET /v1/fleet` now
+  carry the agent-reported `hostname` and `agent_version`, so the panel shows
+  the agent version in the host bar and names hosts without a display name
+  by hostname instead of host_id. Package actions, collector states and
+  every other panel message are unaffected: they come from ingest, not from
+  the manifest. The agent still sends the manifest only once, at start.
 - A collector disabled at runtime (third consecutive hard timeout,
   ADR-0007) now comes back on its own (ADR-0036): the agent retries it with
   a single `Collect` 5 minutes after the disable, doubling the wait after

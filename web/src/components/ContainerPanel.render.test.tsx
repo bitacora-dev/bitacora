@@ -202,3 +202,22 @@ describe("ContainerPanel without reported state", () => {
     expect(html).not.toContain(es.containersStateUnavailable);
   });
 });
+
+describe("ContainerPanel and the host's CPU consumers", () => {
+  const renderWithHost = (hostBusyCores: number | null) =>
+    renderToStaticMarkup(<LocaleProvider><ContainerPanel containers={[series("web")]} formatBytes={(n) => `${n} B`} hostBusyCores={hostBusyCores} /></LocaleProvider>);
+
+  it("says in words when containers are not where the host's CPU goes", () => {
+    const html = renderWithHost(31.6);
+    expect(html).toContain("La CPU ocupada del host no está en los contenedores");
+    expect(html).toContain("0,25 de 31,60 núcleos");
+  });
+
+  it("says nothing when containers are a real part of the load", () => {
+    expect(renderWithHost(0.4)).not.toContain("no está en los contenedores");
+  });
+
+  it("says nothing without a current host figure", () => {
+    expect(renderWithHost(null)).not.toContain("no está en los contenedores");
+  });
+});

@@ -1,8 +1,12 @@
 import type { ReactNode } from "react";
 import type { Inventory, SeriesPoint, Summary } from "../api";
 import { formatBytes } from "../bytes";
+import { topConsumer, consumerLabel, hasFigures, type ConsumerView } from "../cpuConsumers";
 import { useTranslation } from "../i18n";
+import type { Dictionary } from "../i18n/types";
 import { diskIOSnapshot, latestValue, memorySnapshot, storageSnapshot, sumSeries } from "../overview";
+import { formatAge, instantMillis } from "../relativeTime";
+import { ConsumerName } from "./CPUConsumersSection";
 import CollectorStopNote, { collectorStop } from "./CollectorStopNote";
 import type { CPUTemperatureReading } from "./CPUCorePanel";
 import Sparkline from "./Sparkline";
@@ -57,9 +61,67 @@ interface Props {
   // the value would let the band print a core reading as the package one.
   temperature: CPUTemperatureReading | null;
   powerWatts: number | null;
+  // Who is using the CPU (ADR-0033), already reduced by buildConsumerView.
+  // Null on a hub that predates it: the cell then reads as it always did.
+  consumers?: ConsumerView | null;
+  now?: number;
 }
 
-export default function ConstantsBand({ summary, disks, temperature, powerWatts }: Props) {
+// ConsumerLine is the Processor cell's answer to "who": the top consumer
+// and its figure in cores, on its own line above the temperature. The name
+// is cut to one line with the full id in its title; the processor panel
+// right below carries the full list with every id reachable on a phone.
+//
+// A stale snapshot leads with its age in gold, so the name never reads as
+// the current consumer. An idle host says it is idle instead of naming the
+// largest of a handful of hundredths.
+function ConsumerLine({ view, now }: { view: ConsumerView; now: number }) {
+  const { t, intlTag } = useTranslation();
+  const cores = new Intl.NumberFormat(intlTag, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const top = topConsumer(view);
+  if (view.state !== "current" && view.state !== "stale") return null;
+  const stale = view.state === "stale";
+  // A snapshot from a host whose clock runs ahead has a negative age, which
+  // a relative format would round to "now": say what is wrong instead.
+  const endMillis = instantMillis(view.windowEnd);
+  const age = !stale ? null : endMillis !== null && endMillis > now ? t.bandConsumersClockAhead : formatAge(view.windowEnd, intlTag, now);
+  const online = view.onlineCPUs === null ? null : String(view.onlineCPUs);
+  // No usable figure is no data, never "idle".
+  if (!hasFigures(view)) {
+    return <span className={`band-consumer${stale ? " band-consumer--stale" : ""}`}>
+      {age !== null && <span className="band-consumer-age">{age}</span>}
+      <span className="band-consumer-name">{t.bandConsumersNoData}</span>
+    </span>;
+  }
+  if (view.distribution === "idle" || top === null || top.consumer === null) {
+    return <span className={`band-consumer${stale ? " band-consumer--stale" : ""}`}>
+      {age !== null && <span className="band-consumer-age">{age}</span>}
+      <span className="band-consumer-name">{t.bandConsumersIdle}</span>
+    </span>;
+  }
+  const label = consumerLabel(top.consumer);
+  const name = top.consumer.residual ? t.cpuConsumerResidual(label.name) : label.unnamed ? `${t.cpuConsumerUnnamedContainer} ${label.name}` : label.name;
+  return <span className={`band-consumer${stale ? " band-consumer--stale" : ""}`}>
+    <span className="sr-only">{t.bandTopConsumerLead} </span>
+    {age !== null && <span className="band-consumer-age">{age}</span>}
+    <ConsumerName className="band-consumer-name" name={name} title={top.consumer.id} />
+    <span className="band-consumer-value">{t.bandTopConsumerCores(cores.format(top.cores), online)}</span>
+  </span>;
+}
+
+// Without a snapshot, the ADR-0033 states say why there is no consumer,
+// but only in place of the generic "no context" line (ADR-0033 section 5):
+// a temperature or a power reading is worth more than a standing apology.
+function consumerStateText(t: Dictionary, view: ConsumerView | null): string | null {
+  switch (view?.state) {
+    case "not_declared": return t.bandConsumersNotDeclared;
+    case "unavailable": return view.reason === null ? t.cpuConsumersUnavailableNoReason : t.bandConsumersUnavailable(view.reason);
+    case "no_data": return t.bandConsumersNoData;
+    default: return null;
+  }
+}
+
+export default function ConstantsBand({ summary, disks, temperature, powerWatts, consumers = null, now = Date.now() }: Props) {
   const { t, intlTag } = useTranslation();
   const percent = new Intl.NumberFormat(intlTag, { style: "percent", maximumFractionDigits: 1 });
   const decimal = new Intl.NumberFormat(intlTag, { maximumFractionDigits: 1 });
@@ -125,7 +187,14 @@ export default function ConstantsBand({ summary, disks, temperature, powerWatts 
         value={cpuStop !== null ? t.collectorStopped : cpu === null ? t.noSamples : percent.format(cpu)}
         context={cpuStop !== null
           ? <CollectorStopNote stop={cpuStop} />
-          : processorContext.length === 0 ? t.bandNoContext : processorContext.join(" · ")}
+          : <>
+            {consumers !== null && <ConsumerLine view={consumers} now={now} />}
+            {processorContext.length > 0
+              ? processorContext.join(" · ")
+              : consumers !== null && (consumers.state === "current" || consumers.state === "stale")
+                ? null
+                : consumerStateText(t, consumers) ?? t.bandNoContext}
+          </>}
         points={summary.cpu}
         ceiling={1}
         tone="cyan"

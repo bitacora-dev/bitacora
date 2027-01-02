@@ -4,6 +4,8 @@ import { useTranslation } from "../i18n";
 import { ageSeconds, formatAge } from "../relativeTime";
 import CPULoadSparkline from "./CPULoadSparkline";
 import CollectorStopNote from "./CollectorStopNote";
+import CPUConsumersSection from "./CPUConsumersSection";
+import type { ConsumerView } from "../cpuConsumers";
 
 const CPU_PANEL_PREFERENCES_KEY = "bitacora_cpu_panel_preferences";
 export const CPU_AVERAGING_WINDOWS = [30, 60, 300, 900] as const;
@@ -260,9 +262,15 @@ interface Props {
   // The panel then says so instead of "no samples yet", and draws no value
   // read before the stop as a live one.
   stop?: CollectorStop | null;
+  // Who is using the CPU (ADR-0033). Null on a hub that predates it, and
+  // then the panel draws no section at all.
+  consumers?: ConsumerView | null;
+  // The containers' current CPU in cores, so the consumer section can say
+  // whether containers explain the load.
+  containersCores?: number | null;
 }
 
-export default function CPUCorePanel({ cores, topology, identity, total, temperatures, stop = null }: Props) {
+export default function CPUCorePanel({ cores, topology, identity, total, temperatures, stop = null, consumers = null, containersCores = null }: Props) {
   const { t, intlTag } = useTranslation();
   const [preferences, setPreferences] = useState(readCPUPanelPreferences);
   const groups = groupCPUCores(cores, topology);
@@ -325,6 +333,11 @@ export default function CPUCorePanel({ cores, topology, identity, total, tempera
         {liveStats !== null && <i className="cpu-meter-peak" style={{ "--cpu-peak": meterWidth(liveStats.max) } as CSSProperties} aria-hidden="true" />}
       </div>
     </div>
+
+    {/* Who, right under how much: the total-load bar says the host is
+        busy, and this is the next question. It comes before the averaging
+        control, which governs only the per-core bars below it. */}
+    {consumers !== null && <CPUConsumersSection view={consumers} containersCores={containersCores} />}
 
     <div className="cpu-core-controls">
       <label>

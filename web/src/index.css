@@ -806,6 +806,311 @@ body {
   .cpu-core-pulse { animation: none; }
 }
 
+/* --- who is using the CPU (ADR-0033) ------------------------------ */
+
+/* Sits under the total-load bar and above the per-core rows: the bar says
+   the host is busy, this says who. Every bar shares one ceiling, the host's
+   online CPUs, so a row reads as a share of the machine and the rows
+   together match the total bar above them. Values are cores, the unit the
+   containers panel uses. */
+.cpu-consumers {
+  display: grid;
+  gap: 0.4rem;
+  min-width: 0;
+  border-top: 1px solid var(--line);
+  padding-top: 0.6rem;
+}
+
+.cpu-consumers-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.2rem 0.75rem;
+}
+
+.cpu-consumers-head h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.cpu-consumers-busy {
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.cpu-consumers-message,
+.cpu-consumers-idle,
+.cpu-consumers-note,
+.cpu-consumers-window,
+.cpu-consumers-stale {
+  max-width: 62ch;
+  margin: 0;
+  line-height: 1.4;
+}
+
+.cpu-consumers-message { color: var(--muted); font-size: 0.78rem; }
+.cpu-consumers-idle { color: var(--text); font-size: 0.8rem; font-variant-numeric: tabular-nums; }
+.cpu-consumers-note { color: var(--label); font-size: 0.72rem; }
+.cpu-consumers-containers { color: var(--muted); }
+.cpu-consumers-window { color: var(--label); font-size: 0.6875rem; font-variant-numeric: tabular-nums; }
+
+/* Old data says so first, in words and in the same gold every other stale
+   reading on the dashboard uses. */
+.cpu-consumers-stale {
+  color: var(--gold);
+  font-size: 0.75rem;
+  font-weight: 650;
+}
+
+.consumer-rows {
+  display: grid;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.consumer-row {
+  min-width: 0;
+  border-top: 1px solid var(--line-soft);
+}
+
+.consumer-row:first-child { border-top: none; }
+
+/* A remainder row has the same two lines as a consumer but nothing to
+   open, so it carries the padding its summary would have had. */
+.consumer-row--other,
+.consumer-row--unattributed {
+  padding: 0.38rem 1.1rem 0.38rem 0;
+}
+
+/* The whole row is the disclosure, as with events and jobs. The native
+   marker would sit before the two lines and break their alignment, so it is
+   replaced by the same drawn chevron the event rows use: on a phone there is
+   no hover to say the row opens. */
+.consumer-row > details > summary {
+  position: relative;
+  display: grid;
+  /* minmax(0, 1fr), not auto: an auto track grows to a nowrap name and
+     pushed a long one past the edge of a 360 px screen. */
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.22rem;
+  min-height: 44px;
+  padding: 0.38rem 1.1rem 0.38rem 0;
+  cursor: pointer;
+  list-style: none;
+}
+
+.consumer-row > details > summary::-webkit-details-marker { display: none; }
+
+.consumer-row > details > summary::after {
+  position: absolute;
+  top: 50%;
+  right: 0.2rem;
+  width: 0.38rem;
+  height: 0.38rem;
+  border-right: 1.5px solid var(--muted);
+  border-bottom: 1.5px solid var(--muted);
+  content: "";
+  transform: translateY(-75%) rotate(45deg);
+  transition: transform 0.18s ease-out;
+}
+
+.consumer-row > details[open] > summary::after { transform: translateY(-25%) rotate(225deg); }
+
+.consumer-row > details > summary:hover { background: var(--panel-strong); }
+
+.consumer-row > details > summary:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: -2px;
+  border-radius: 4px;
+}
+
+.consumer-row-line {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.consumer-row-line--meta {
+  align-items: center;
+}
+
+/* One line, cut in the middle (see ConsumerName): the head yields behind an
+   ellipsis and the distinguishing tail always shows. The full id is in the
+   title and, because a title does not exist on touch, in the disclosure. */
+.consumer-row-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.consumer-name { display: flex; min-width: 0; white-space: nowrap; }
+
+.consumer-name-head {
+  flex: 0 1 auto;
+  min-width: 1.5em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.consumer-name-tail { flex: 0 0 auto; }
+
+.consumer-row-name--unnamed { color: var(--muted); font-style: italic; }
+
+.consumer-row--other .consumer-row-name,
+.consumer-row--unattributed .consumer-row-name {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.consumer-row-value {
+  flex: 0 0 auto;
+  color: var(--text);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+
+.consumer-row-context {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--label);
+  font-size: 0.6875rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.consumer-meter {
+  flex: 0 0 44%;
+  height: 0.34rem;
+}
+
+/* A measured figure that rounds to a sliver still draws a sliver: an empty
+   track next to "0,02 núcleos" would contradict its own number. */
+.consumer-meter--nonzero .cpu-meter-fill { min-width: 2px; }
+
+/* The whole machine as one strip, segment per row in list order, on the
+   same ceiling as the rows' bars. A 1 px gap in the panel colour separates
+   segments, so eight equal runners read as eight, not as one block. */
+.consumer-stack {
+  display: flex;
+  height: 0.5rem;
+  overflow: hidden;
+  border-radius: 99px;
+  background: var(--line-soft);
+}
+
+.consumer-stack-segment {
+  display: block;
+  height: 100%;
+  background: var(--cyan);
+  box-shadow: inset -1px 0 0 var(--panel);
+  transition: width var(--meter-duration) var(--meter-ease);
+}
+
+.consumer-stack-segment--other,
+.consumer-stack-segment--unattributed { background: var(--label); }
+.consumer-stack-segment--unattributed { opacity: 0.6; }
+.cpu-consumers--stale .consumer-stack-segment { background: var(--label); }
+
+/* The remainders are not consumers: a neutral fill, named in words. */
+.consumer-meter--remainder .cpu-meter-fill { background: var(--label); }
+
+/* The consumer that holds most of the busy CPU gets the larger type and a
+   sentence with its share; the emphasis is never the colour alone. */
+.consumer-row--dominant .consumer-row-name,
+.consumer-row--dominant .consumer-row-value { font-size: 0.92rem; }
+
+.consumer-row--dominant .consumer-meter { height: 0.5rem; }
+
+.consumer-row-share {
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+
+/* An old snapshot keeps its shape but loses its live colours, so the bars
+   cannot be read as the current load at a glance. */
+.cpu-consumers--stale .consumer-meter .cpu-meter-fill { background: var(--label); }
+
+.consumer-row-detail {
+  display: grid;
+  gap: 0.2rem;
+  margin: 0.05rem 0 0.55rem;
+  font-size: 0.72rem;
+}
+
+.consumer-row-detail > div {
+  display: grid;
+  grid-template-columns: 7.5rem minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+.consumer-row-detail dt { color: var(--label); }
+
+.consumer-row-detail dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.consumer-row-detail code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.72rem;
+  word-break: break-all;
+}
+
+/* The band's answer to "who": the top consumer on its own line above the
+   temperature. The name yields first, and wraps the value under it when the
+   cell is two to a row on a phone. */
+.band-consumer {
+  display: flex;
+  flex-wrap: wrap;
+  width: 100%;
+  align-items: baseline;
+  gap: 0 0.4rem;
+  min-width: 0;
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* The name takes the whole line and the figure wraps under it: a cell two
+   to a row on a phone has no room for both, and the figure is the half the
+   reader must not lose. */
+.band-consumer-name {
+  flex: 1 1 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.band-consumer-value {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+
+.band-consumer-age { flex: 0 0 auto; color: var(--gold); }
+.band-consumer--stale { color: var(--muted); }
+
+@media (prefers-reduced-motion: reduce) {
+  .consumer-row > details > summary::after,
+  .consumer-stack-segment { transition: none; }
+}
+
 .container-panel {
   display: grid;
   min-width: 0;
@@ -2474,6 +2779,10 @@ body {
 }
 
 .band-cell-context {
+  /* A grid item: without min-width 0 it grows to its longest unbreakable
+     line (a consumer name) and the cell clips it instead of letting the
+     name's own ellipsis work. */
+  min-width: 0;
   color: var(--label);
   font-size: 0.72rem;
   line-height: 1.35;

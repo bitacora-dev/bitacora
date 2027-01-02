@@ -132,6 +132,21 @@ type Job struct {
 }
 
 // Validate enforces the ADR-0010 required fields and conventions.
+// ValidateForIngest is Validate plus what the hub enforces on an untrusted
+// agent's Job as of now on the hub's clock: a run of the Unraid User
+// Scripts source may not start more than UserScriptMaxStartAhead after now
+// (ADR-0034; a start years ahead would stop the script from ever being
+// judged late). Other sources keep Validate's rules.
+func (j Job) ValidateForIngest(now time.Time) error {
+	if err := j.Validate(); err != nil {
+		return err
+	}
+	if j.Trigger == TriggerUnraidUserScripts && j.StartedAt.After(now.Add(UserScriptMaxStartAhead)) {
+		return fmt.Errorf("job %q: started_at is more than %s after the hub clock", j.ID, UserScriptMaxStartAhead)
+	}
+	return nil
+}
+
 func (j Job) Validate() error {
 	if j.ID == "" {
 		return fmt.Errorf("job: id is required")

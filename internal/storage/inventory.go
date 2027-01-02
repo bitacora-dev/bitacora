@@ -77,8 +77,8 @@ func newInventoryRow(inv schema.Inventory) (inventoryRow, error) {
 		return inventoryRow{}, fmt.Errorf("marshaling items: %w", err)
 	}
 	row := inventoryRow{items: string(itemsJSON)}
-	if inv.Kind.KeepsHeader() && len(inv.Attrs) > 0 {
-		attrsJSON, err := json.Marshal(inv.Attrs)
+	if header := inv.StoredHeader(); len(header) > 0 {
+		attrsJSON, err := json.Marshal(header)
 		if err != nil {
 			return inventoryRow{}, fmt.Errorf("marshaling attrs: %w", err)
 		}
@@ -158,6 +158,11 @@ func scanInventory(row rowScanner) (schema.Inventory, bool, error) {
 	if inv.Kind.KeepsHeader() && attrsJSON.Valid && attrsJSON.String != "" {
 		if err := json.Unmarshal([]byte(attrsJSON.String), &inv.Attrs); err != nil {
 			return schema.Inventory{}, false, fmt.Errorf("unmarshaling inventory attrs: %w", err)
+		}
+		// A row stored before the header was filtered keeps only what is
+		// served today (ADR-0034: one "degraded" key).
+		if inv.Attrs = inv.StoredHeader(); len(inv.Attrs) == 0 {
+			inv.Attrs = nil
 		}
 	}
 	return inv, true, nil

@@ -50,16 +50,31 @@ var userScriptCadence = map[string]Declaration{
 // source's are scripts deleted or renamed in the plugin: they are returned
 // as undeclared, which counts for nothing.
 func EvaluateUnraidUserScripts(inv schema.Inventory, runs []schema.Job, now time.Time, stale bool) []Evaluation {
+	// Only this source's runs, and none that starts after now plus the skew
+	// (ADR-0034; a forged 2099 start would anchor the script forever). A
+	// declared job that shares a script's name keeps its own runs in its
+	// own evaluation, so one run never counts twice.
+	horizon := now.Add(schema.UserScriptMaxStartAhead)
 	latest := make(map[string]schema.Job, len(runs))
 	for _, r := range runs {
+		if r.Trigger != schema.TriggerUnraidUserScripts || r.StartedAt.After(horizon) {
+			continue
+		}
 		if cur, ok := latest[r.JobName]; !ok || r.StartedAt.After(cur.StartedAt) || (r.StartedAt.Equal(cur.StartedAt) && r.ID > cur.ID) {
 			latest[r.JobName] = r
 		}
 	}
-	out := make([]Evaluation, 0, len(inv.Items))
-	seen := make(map[string]bool, len(inv.Items))
-	for _, item := range inv.Items {
-		if seen[item.ID] {
+	items := inv.Items
+	if len(items) > schema.UserScriptsMaxItems {
+		items = items[:schema.UserScriptsMaxItems]
+	}
+	out := make([]Evaluation, 0, len(items))
+	seen := make(map[string]bool, len(items))
+	for _, item := range items {
+		// Ingest enforces ADR-0034 section 3; the clamp holds for snapshots
+		// stored before it did.
+		item.ID = schema.UserScriptClampText(item.ID, schema.UserScriptMaxIDRunes)
+		if item.ID == "" || seen[item.ID] {
 			continue
 		}
 		seen[item.ID] = true
@@ -67,7 +82,7 @@ func EvaluateUnraidUserScripts(inv schema.Inventory, runs []schema.Job, now time
 		out = append(out, evaluateUserScript(item, run, hasRun, now, stale))
 	}
 	for name, run := range latest {
-		if seen[name] || run.Trigger != schema.TriggerUnraidUserScripts {
+		if seen[name] {
 			continue
 		}
 		last := run.StartedAt.UTC()
@@ -81,11 +96,9 @@ func evaluateUserScript(item schema.InventoryItem, run schema.Job, hasRun bool, 
 	a := item.Attrs
 	ev := Evaluation{
 		Job:                  item.ID,
-		Name:                 item.Name,
+		Name:                 schema.UserScriptClampText(item.Name, schema.UserScriptMaxNameRunes),
 		Source:               SourceUnraidUserScripts,
-		Description:          a[schema.UserScriptAttrDescription],
-		ScheduleKind:         a[schema.UserScriptAttrScheduleKind],
-		Schedule:             a[schema.UserScriptAttrSchedule],
+		Description:          schema.UserScriptClampText(a[schema.UserScriptAttrDescription], schema.UserScriptMaxDescriptionRunes),
 		Unreadable:           a[schema.UserScriptAttrUnreadable] == "true",
 		ScheduleUnreadable:   a[schema.UserScriptAttrScheduleUnreadable] == "true",
 		RunningUnverified:    a[schema.UserScriptAttrRunningUnverified] == "true",
@@ -95,15 +108,26 @@ func evaluateUserScript(item schema.InventoryItem, run schema.Job, hasRun bool, 
 		Visible:              true,
 		Stale:                stale,
 	}
+	if k := a[schema.UserScriptAttrScheduleKind]; schema.ValidUserScriptScheduleKind(k) {
+		ev.ScheduleKind = k
+	}
+	if sched, ok := a[schema.UserScriptAttrSchedule]; ok {
+		if schema.ValidUserScriptSchedule(sched) {
+			ev.Schedule = sched
+		} else {
+			ev.ScheduleUnreadable = true
+		}
+	}
+	horizon := now.Add(schema.UserScriptMaxStartAhead)
 	// The most recent start known from either side: the agent's snapshot
 	// (what the log showed) or the hub's stored runs (what survives a
 	// reboot, which empties /tmp). On a tie the stored run wins: it carries
-	// its trigger.
-	if t := instant(a[schema.UserScriptAttrLastStartedAt]); t != nil {
+	// its trigger. A start past the horizon is ignored on either side.
+	if t := instant(a[schema.UserScriptAttrLastStartedAt]); t != nil && !t.After(horizon) {
 		ev.LastStartedAt = t
 		ev.LastFinishedAt = instant(a[schema.UserScriptAttrLastFinishedAt])
-		ev.LastStatus = schema.JobStatus(a[schema.UserScriptAttrLastStatus])
-		if ev.LastStatus != "" {
+		if st := a[schema.UserScriptAttrLastStatus]; schema.ValidUserScriptLastStatus(st) {
+			ev.LastStatus = schema.JobStatus(st)
 			ev.LastTrigger = schema.TriggerUnraidUserScripts
 		}
 	}

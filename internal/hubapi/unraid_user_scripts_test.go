@@ -2,9 +2,11 @@ package hubapi
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -218,6 +220,60 @@ func TestFleetAddsDeclaredJobsAndScripts(t *testing.T) {
 		}
 		if h.Jobs == nil || *h.Jobs != 2 {
 			t.Fatalf("attention = %v, want 2 (never-run declared job + overdue script)", h.Jobs)
+		}
+	}
+}
+
+// One killed run of a declared job that shares a script's name counts once
+// in the fleet, not once per source (review of PR #206, NIT).
+func TestFleetCountsASharedNameKilledRunOnce(t *testing.T) {
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	declared := schema.Inventory{Kind: schema.InventoryScheduledJob, Items: []schema.InventoryItem{{ID: "copia", Attrs: schema.Labels{"every_seconds": "86400", "grace_seconds": "3600"}}}}
+	scripts := usInventory(now, nil, usItem("copia", "daily", schema.Labels{"last_started_at": now.Add(-3 * time.Hour).Format(time.RFC3339), "last_status": "unknown"}))
+	jobs := []schema.Job{{ID: "run", JobName: "copia", StartedAt: now.Add(-time.Hour), FinishedAt: now.Add(-50 * time.Minute), Status: schema.JobKilled, Trigger: "bitacora-run"}}
+	h := fleetHost{}
+	fleetApplyInventory(&h, declared, jobs, true, now)
+	fleetApplyInventory(&h, scripts, jobs, true, now)
+	if h.Jobs == nil || *h.Jobs != 1 {
+		t.Fatalf("attention = %v, want 1 (the declared job's killed run, once)", h.Jobs)
+	}
+}
+
+// The snapshot the review of PR #206 reproduced, already in the store (it
+// predates the ingest validator, or reached it another way), is served
+// bounded: GET /v1/summary answers a small body with every text clamped and
+// no value outside the closed lists (M1).
+func TestSummaryServesAHostileStoredSnapshotBounded(t *testing.T) {
+	now := time.Now().UTC()
+	big := strings.Repeat("A", 100_000)
+	var items []schema.InventoryItem
+	for i := 0; i < 30; i++ {
+		it := usItem(fmt.Sprintf("script-%02d-%s", i, big), "cron", schema.Labels{
+			"description": big, "schedule": big, "last_status": big, "argumentDefault": big, "next_expected": big,
+		})
+		it.Name = big
+		items = append(items, it)
+	}
+	srv := usServer(capsWithPlugin, nil, usInventory(now.Add(-time.Minute), schema.Labels{"degraded": "id_collision," + big, "extra": big}, items...))
+	req := httptest.NewRequest(http.MethodGet, "/v1/summary?host_id="+usHost, nil)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("summary: %d", rec.Code)
+	}
+	if n := rec.Body.Len(); n > 256<<10 {
+		t.Fatalf("summary body is %d bytes for 30 scripts", n)
+	}
+	if strings.Contains(rec.Body.String(), strings.Repeat("A", 300)) || strings.Contains(rec.Body.String(), "extra") {
+		t.Fatal("a hostile value longer than any bound, or an unknown header key, was served")
+	}
+	block, scripts := summaryUserScripts(t, srv)
+	if len(scripts) != 30 || !reflect.DeepEqual(block.Degraded, []string{"id_collision"}) {
+		t.Fatalf("scripts %d, degraded %v", len(scripts), block.Degraded)
+	}
+	for _, ev := range scripts {
+		if ev.Schedule != "" || ev.LastStatus != "" || ev.State != schedule.StateNotEvaluated {
+			t.Fatalf("served %q/%q/%q", ev.Schedule[:min(8, len(ev.Schedule))], ev.LastStatus, ev.State)
 		}
 	}
 }

@@ -3,8 +3,11 @@
 package schedule
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bitacora-dev/bitacora/internal/schema"
 )
@@ -151,5 +154,102 @@ func TestNeedsAttention(t *testing.T) {
 		if got := tc.ev.NeedsAttention(); got != tc.want {
 			t.Errorf("case %d (%+v): NeedsAttention = %v, want %v", i, tc.ev, got, tc.want)
 		}
+	}
+}
+
+// A snapshot stored before the hub validated this kind (or through any path
+// that skipped ingest) is still served bounded: the evaluation clamps every
+// text field, drops a schedule outside its character set and any value
+// outside the closed enumerations (review of PR #206, M1).
+func TestEvaluateUnraidUserScripts_ClampsServedFields(t *testing.T) {
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	big := strings.Repeat("A", 100_000)
+	hostile := script(strings.Repeat("i", 300), "every_full_moon", schema.Labels{
+		"description": "x\x1b[31m\u202e" + big, "schedule": big, "last_status": big, "last_started_at": ts(now.Add(-time.Hour)),
+		"argumentDefault": big,
+	})
+	hostile.Name = "n\nn" + big
+	badCron := script("cron-raro", "cron", schema.Labels{"schedule": "0 1 * * 1; rm", "next_expected": ts(now.Add(-48 * time.Hour))})
+	var items []schema.InventoryItem
+	items = append(items, hostile, badCron)
+	for i := 0; i < 300; i++ {
+		items = append(items, script(fmt.Sprintf("s%03d", i), "daily", nil))
+	}
+	got := EvaluateUnraidUserScripts(schema.Inventory{Items: items}, nil, now, false)
+	if len(got) > schema.UserScriptsMaxItems {
+		t.Fatalf("%d evaluations served, more than %d", len(got), schema.UserScriptsMaxItems)
+	}
+	var ev, cron *Evaluation
+	for i := range got {
+		switch {
+		case strings.HasPrefix(got[i].Job, "iii"):
+			ev = &got[i]
+		case got[i].Job == "cron-raro":
+			cron = &got[i]
+		}
+	}
+	if ev == nil || cron == nil {
+		t.Fatalf("hostile entries missing from %d evaluations", len(got))
+	}
+	if utf8.RuneCountInString(ev.Job) > schema.UserScriptMaxIDRunes || utf8.RuneCountInString(ev.Name) > schema.UserScriptMaxNameRunes ||
+		utf8.RuneCountInString(ev.Description) > schema.UserScriptMaxDescriptionRunes {
+		t.Fatalf("served text not clamped: job %d, name %d, description %d runes", utf8.RuneCountInString(ev.Job), utf8.RuneCountInString(ev.Name), utf8.RuneCountInString(ev.Description))
+	}
+	if !schema.UserScriptTextSafe(ev.Name, schema.UserScriptMaxNameRunes) || !schema.UserScriptTextSafe(ev.Description, schema.UserScriptMaxDescriptionRunes) {
+		t.Fatalf("served text keeps control or bidi characters: %q / %q", ev.Name[:8], ev.Description[:8])
+	}
+	if ev.Schedule != "" || ev.ScheduleKind != "" || ev.LastStatus != "" || ev.State != StateNotEvaluated {
+		t.Fatalf("values outside the closed lists served: schedule %d bytes, kind %q, status %d bytes, state %q", len(ev.Schedule), ev.ScheduleKind, len(ev.LastStatus), ev.State)
+	}
+	if cron.Schedule != "" || !cron.ScheduleUnreadable || cron.State != StateNotEvaluated || cron.NextExpectedAt != nil {
+		t.Fatalf("a schedule outside the character set must be dropped and not evaluated: %+v", *cron)
+	}
+}
+
+// A start later than now plus the skew, from the snapshot or from a stored
+// run, is not the anchor of lateness: a forged "Script Starting Dec 31,
+// 2099" must not freeze a script as on time forever (review of PR #206, S2).
+func TestEvaluateUnraidUserScripts_IgnoresStartsFromTheFuture(t *testing.T) {
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	future := time.Date(2099, 12, 31, 23, 59, 1, 0, time.UTC)
+	real := schema.Job{ID: "real", JobName: "diario", StartedAt: now.Add(-30 * time.Hour), Status: schema.JobUnknown, Trigger: schema.TriggerUnraidUserScripts}
+	forged := schema.Job{ID: "forged", JobName: "diario", StartedAt: future, Status: schema.JobUnknown, Trigger: schema.TriggerUnraidUserScripts}
+
+	fromSnapshot := script("diario", "daily", schema.Labels{"last_started_at": ts(future), "last_status": "unknown"})
+	ev := EvaluateUnraidUserScripts(schema.Inventory{Items: []schema.InventoryItem{fromSnapshot}}, []schema.Job{real}, now, false)[0]
+	if ev.State != StateOverdue || ev.LastStartedAt == nil || !ev.LastStartedAt.Equal(real.StartedAt) {
+		t.Fatalf("a 2099 start in the snapshot anchored the script: %+v", ev)
+	}
+
+	plain := script("diario", "daily", nil)
+	ev = EvaluateUnraidUserScripts(schema.Inventory{Items: []schema.InventoryItem{plain}}, []schema.Job{real, forged}, now, false)[0]
+	if ev.State != StateOverdue || ev.LastStartedAt == nil || !ev.LastStartedAt.Equal(real.StartedAt) {
+		t.Fatalf("a stored 2099 run anchored the script: %+v", ev)
+	}
+
+	cron := script("diario", "cron", schema.Labels{"schedule": "0 2 * * *", "next_expected": ts(now.Add(-10 * time.Hour)), "last_started_at": ts(future)})
+	ev = EvaluateUnraidUserScripts(schema.Inventory{Items: []schema.InventoryItem{cron}}, nil, now, false)[0]
+	if ev.State != StateOverdue {
+		t.Fatalf("a 2099 start hid a missed cron run: %+v", ev)
+	}
+
+	within := script("diario", "daily", schema.Labels{"last_started_at": ts(now.Add(schema.UserScriptMaxStartAhead)), "last_status": "running"})
+	ev = EvaluateUnraidUserScripts(schema.Inventory{Items: []schema.InventoryItem{within}}, nil, now, false)[0]
+	if ev.LastStartedAt == nil || ev.State != StateOnTime {
+		t.Fatalf("a start within the skew must still count: %+v", ev)
+	}
+}
+
+// A run another source reported under the same name (a declared job called
+// like a script) is not the script's run: it neither anchors it nor makes it
+// count for attention, so one killed run is never counted twice (review of
+// PR #206, NIT).
+func TestEvaluateUnraidUserScripts_OnlyItsOwnRuns(t *testing.T) {
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	killed := schema.Job{ID: "declared-run", JobName: "copia", StartedAt: now.Add(-time.Hour), Status: schema.JobKilled, Trigger: "bitacora-run"}
+	item := script("copia", "daily", schema.Labels{"last_started_at": ts(now.Add(-3 * time.Hour)), "last_status": "unknown"})
+	ev := EvaluateUnraidUserScripts(schema.Inventory{Items: []schema.InventoryItem{item}}, []schema.Job{killed}, now, false)[0]
+	if ev.LastStatus != schema.JobUnknown || ev.NeedsAttention() {
+		t.Fatalf("another source's killed run was taken as the script's: %+v", ev)
 	}
 }

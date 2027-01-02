@@ -1016,7 +1016,7 @@ func runConformanceTests(t *testing.T, newStore func(t *testing.T) Relational) {
 		s := newStore(t)
 		inv := schema.Inventory{
 			HostID: "host-a", Kind: schema.InventoryUnraidUserScript, ReportedAt: time.Now().UTC().Truncate(time.Millisecond), Schema: 1,
-			Attrs: schema.Labels{schema.UserScriptsHeaderDegraded: schema.UserScriptsDegradedIDCollision},
+			Attrs: schema.Labels{schema.UserScriptsHeaderDegraded: schema.UserScriptsDegradedIDCollision, "hostname": "nas-ejemplo"},
 			Items: []schema.InventoryItem{{ID: "copia-fotos-nocturna", Name: "Copia nocturna de fotos", Attrs: schema.Labels{"source": "unraid_user_scripts", "schedule_kind": "daily"}}},
 		}
 		if err := s.UpsertInventory(context.Background(), inv); err != nil {
@@ -1025,6 +1025,10 @@ func runConformanceTests(t *testing.T, newStore func(t *testing.T) Relational) {
 		got, ok, err := s.GetInventory(context.Background(), "host-a", schema.InventoryUnraidUserScript)
 		if err != nil || !ok || got.Attrs[schema.UserScriptsHeaderDegraded] != schema.UserScriptsDegradedIDCollision || len(got.Items) != 1 {
 			t.Fatalf("read back %+v, %v, %v", got, ok, err)
+		}
+		// Only the one known header key is stored (review of PR #206, M1).
+		if len(got.Attrs) != 1 {
+			t.Fatalf("stored header %v, want only %q", got.Attrs, schema.UserScriptsHeaderDegraded)
 		}
 		fleet, ok := s.(interface {
 			FleetInventories(context.Context) ([]schema.Inventory, error)

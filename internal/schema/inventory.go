@@ -108,6 +108,23 @@ func (k InventoryKind) KeepsHeader() bool {
 	return measurementKinds[k] || k == InventoryUnraidUserScript
 }
 
+// StoredHeader is the part of the snapshot header the hub stores: the whole
+// header of a measurement inventory, only the "degraded" key of an
+// unraid_user_script one (its only header attribute, ADR-0034), and nothing
+// for every other kind.
+func (inv Inventory) StoredHeader() Labels {
+	switch {
+	case inv.Kind == InventoryUnraidUserScript:
+		if v, ok := inv.Attrs[UserScriptsHeaderDegraded]; ok {
+			return Labels{UserScriptsHeaderDegraded: v}
+		}
+		return Labels{}
+	case inv.Kind.KeepsHeader():
+		return inv.Attrs
+	}
+	return nil
+}
+
 // InventoryItem is one entry of an Inventory snapshot — one share, one VM,
 // one user, one outdated package. Attrs is free-form per Kind, same
 // philosophy as Job.Stats (ADR-0010): canonical keys when they exist,
@@ -214,7 +231,8 @@ const MeasurementMaxWindow = 90 * time.Second
 var ErrMeasurementFromFuture = errors.New("measurement window ends in the future")
 
 // ValidateForIngest is Validate plus the limits the hub enforces on an
-// untrusted agent's measurement inventory, as of now on the hub's clock:
+// untrusted agent's unraid_user_script inventory (ADR-0034 section 3, see
+// validateUnraidUserScripts) and measurement inventory, as of now on the hub's clock:
 // the window must not end after now+MeasurementClockSkew nor last longer
 // than MeasurementMaxWindow, and a cpu_consumers snapshot must respect the
 // bounds of ADR-0033 (see validateCPUConsumers). A declarative inventory
@@ -223,6 +241,12 @@ var ErrMeasurementFromFuture = errors.New("measurement window ends in the future
 func (inv Inventory) ValidateForIngest(now time.Time) error {
 	if err := inv.Validate(); err != nil {
 		return err
+	}
+	if inv.Kind == InventoryUnraidUserScript {
+		if err := inv.validateUnraidUserScripts(); err != nil {
+			return fmt.Errorf("inventory %q/%q: %w", inv.HostID, inv.Kind, err)
+		}
+		return nil
 	}
 	if !inv.Kind.IsMeasurement() {
 		return nil

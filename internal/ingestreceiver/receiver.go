@@ -219,7 +219,7 @@ func (r *Receiver) ReceiveBatch(ctx context.Context, hostID string, batch *bitac
 		}
 		job := protoToJob(j)
 		job.HostID = hostID // never trust the item: the token decides the host
-		if err := job.Validate(); err != nil {
+		if err := job.ValidateForIngest(r.now()); err != nil {
 			r.recordValidationRejection(ctx, hostID, "job", j.GetId(), err)
 			continue
 		}

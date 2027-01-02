@@ -101,7 +101,7 @@ export default function HostBar({
             onChange={(event) => onSelectHost(event.target.value)}
           >
             {hosts.map((entry) => (
-              <option key={entry.id} value={entry.id}>{entry.name || entry.hostname || entry.id}</option>
+              <option key={entry.id} value={entry.id}>{hostOptionLabel(entry)}</option>
             ))}
           </select>
         )}
@@ -201,4 +201,14 @@ export function HostFreshness({ sampleAt }: { sampleAt: string | null }) {
       {stale && <span className="host-bar-freshness-note">{t.hostStale}</span>}
     </p>
   );
+}
+
+// hostOptionLabel names a host in the selector. The operator's name wins.
+// A hostname comes from the agent's own manifest, so any agent can choose
+// it and two agents can send the same one: the last six characters of the
+// host id (the random part of the ULID) go beside it.
+export function hostOptionLabel(entry: Host): string {
+  if (entry.name) return entry.name;
+  if (entry.hostname) return `${entry.hostname} · ${entry.id.slice(-6)}`;
+  return entry.id;
 }

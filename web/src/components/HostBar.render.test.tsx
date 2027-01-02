@@ -204,3 +204,20 @@ describe("HostBar", () => {
     expect(render()).toContain(`<h1>${es.brand}</h1>`);
   });
 });
+
+describe("HostBar host selector labels", () => {
+  const named: Host = { ...host, id: "01J0000000000000000000AAAAAA", name: "garza", hostname: "garza.lan" };
+  const reported: Host = { ...host, id: "01J0000000000000000000BBBBBB", name: "", hostname: "web-01.example.net" };
+  const twin: Host = { ...host, id: "01J0000000000000000000CCCCCC", name: "", hostname: "web-01.example.net" };
+  const bare: Host = { ...host, id: "01J0000000000000000000DDDDDD", name: "", hostname: "" };
+
+  it("keeps the operator's name and tells apart hosts labelled by their agent", () => {
+    const html = render({ hostID: named.id, host: named, hosts: [named, reported, twin, bare] });
+    expect(html).toContain(`<option value="${named.id}" selected="">garza</option>`);
+    // The hostname comes from the agent's manifest: the short id beside it
+    // keeps two agents from showing the same label.
+    expect(html).toContain(`<option value="${reported.id}">web-01.example.net · BBBBBB</option>`);
+    expect(html).toContain(`<option value="${twin.id}">web-01.example.net · CCCCCC</option>`);
+    expect(html).toContain(`<option value="${bare.id}">${bare.id}</option>`);
+  });
+});

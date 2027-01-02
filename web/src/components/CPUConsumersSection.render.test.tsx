@@ -37,7 +37,7 @@ const text = (html: string) => html.replace(/<[^>]+>/g, "").replace(/\s+/g, " ")
 describe("CPUConsumersSection", () => {
   it("says an older agent does not report consumers, with no list and no zero", () => {
     const html = render({ state: "not_declared", interval_seconds: 30, top: [] });
-    expect(text(html)).toContain("El agente de este host no informa de quién usa la CPU");
+    expect(text(html)).toContain("El agente de este servidor es una versión anterior y todavía no informa de quién usa la CPU");
     expect(html).not.toContain("<li");
     expect(html).not.toMatch(/0,00/);
   });
@@ -110,7 +110,7 @@ describe("CPUConsumersSection", () => {
   it("shows a stale snapshot with its time, as old data and never as current", () => {
     const html = render(snapshot({ state: "stale", reported_at: "2026-12-30T09:55:30Z", window_start: "2026-12-30T09:55:00Z", window_end: "2026-12-30T09:55:30Z" }));
     expect(html).toContain("cpu-consumers--stale");
-    expect(text(html)).toMatch(/Dato antiguo: foto de las \d{1,2}:55:30 \(hace 5 min[^)]*\)\. No es el consumo actual/);
+    expect(text(html)).toMatch(/Dato antiguo: instantánea de las \d{1,2}:55:30 \(hace 5 min[^)]*\)\. No es el consumo actual/);
   });
 
   it("says the host clock is ahead when a stale snapshot ends in the future", () => {

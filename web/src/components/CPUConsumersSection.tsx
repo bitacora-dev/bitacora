@@ -1,5 +1,5 @@
 import { useId, useMemo, type CSSProperties, type ReactNode } from "react";
-import { containersShare, CONTAINERS_MINOR_SHARE, consumerLabel, middleEllipsis, type ConsumerRow, type ConsumerView } from "../cpuConsumers";
+import { containersShare, CONTAINERS_MINOR_SHARE, consumerLabel, hasFigures, middleEllipsis, type ConsumerRow, type ConsumerView } from "../cpuConsumers";
 import { useTranslation } from "../i18n";
 import type { Dictionary } from "../i18n/types";
 import { formatAge, instantMillis } from "../relativeTime";
@@ -101,6 +101,17 @@ export default function CPUConsumersSection({ view, containersCores, now = Date.
   if (view.state === "unavailable") return section(<p className="cpu-consumers-message">{view.reason === null ? t.cpuConsumersUnavailableNoReason : t.cpuConsumersUnavailable(view.reason)}</p>);
   if (view.state === "no_data" || view.state !== "current" && view.state !== "stale") return section(<p className="cpu-consumers-message">{t.cpuConsumersNoData(view.intervalSeconds)}</p>);
 
+  const staleNote = view.state === "stale" && endTime !== null && <p className="cpu-consumers-stale">
+    {clockAhead ? t.cpuConsumersClockAhead(endTime) : t.cpuConsumersStale(endTime, age ?? "")}
+  </p>;
+
+  // A snapshot with no usable figure is no data, not an idle host: nobody
+  // measured that zero.
+  if (!hasFigures(view)) return section(<>
+    {staleNote}
+    <p className="cpu-consumers-message">{t.cpuConsumersNoFigures}</p>
+  </>);
+
   const top = view.rows.find((row) => row.type === "consumer") ?? null;
   const topShare = top !== null && busy !== null && busy > 0 ? top.cores / busy : null;
   // Only against a current snapshot: an old one compared with the
@@ -110,9 +121,7 @@ export default function CPUConsumersSection({ view, containersCores, now = Date.
   return section(<>
     {/* Said first and in words, in gold: an old snapshot must never be read
         as the current load, and colour alone would not say it. */}
-    {view.state === "stale" && endTime !== null && <p className="cpu-consumers-stale">
-      {clockAhead ? t.cpuConsumersClockAhead(endTime) : t.cpuConsumersStale(endTime, age ?? "")}
-    </p>}
+    {staleNote}
 
     {/* The machine as one strip: each consumer a segment of its share of
         the online CPUs, in list order, the remainders in the neutral fill.

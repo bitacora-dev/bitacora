@@ -130,16 +130,41 @@ function fromSnapshot(inventory: Inventory): RowSource | null {
   };
 }
 
-function fromExtract(summary: CPUConsumersSummary): RowSource {
-  return {
-    consumers: summary.top.filter((consumer) => finiteCores(consumer.cores) !== null),
-    other: finiteCores(summary.other_cores),
-    unattributed: finiteCores(summary.unattributed_cores),
-    hostBusy: finiteCores(summary.host_busy_cores),
-  };
+// A remainder the hub did not send is absent; one it sent that is not a
+// measurement makes the extract malformed.
+function optionalCores(value: unknown): { ok: boolean; cores: number | null } {
+  if (value === undefined || value === null) return { ok: true, cores: null };
+  const cores = finiteCores(value);
+  return { ok: cores !== null, cores };
 }
 
+// The extract has no richer list to fall back to. A consumer whose figure
+// is not a measurement rejects the whole extract, as the inventory path
+// rejects the whole snapshot: dropping that row would keep a host total the
+// remaining rows no longer add up to. The user/system split is sanitised as
+// the inventory path does it, so it never prints NaN.
+function fromExtract(summary: CPUConsumersSummary): RowSource {
+  const other = optionalCores(summary.other_cores);
+  const unattributed = optionalCores(summary.unattributed_cores);
+  const hostBusy = optionalCores(summary.host_busy_cores);
+  const consumers: CPUConsumer[] = [];
+  let malformed = !other.ok || !unattributed.ok || !hostBusy.ok;
+  for (const consumer of summary.top ?? []) {
+    const cores = finiteCores(consumer.cores);
+    if (cores === null || typeof consumer.id !== "string") {
+      malformed = true;
+      break;
+    }
+    consumers.push({ ...consumer, cores, user_cores: finiteCores(consumer.user_cores) ?? 0, system_cores: finiteCores(consumer.system_cores) ?? 0 });
+  }
+  if (malformed) return { consumers: [], other: null, unattributed: null, hostBusy: null };
+  return { consumers, other: other.cores, unattributed: unattributed.cores, hostBusy: hostBusy.cores };
+}
+
+// Without the host total and without a single row nobody measured anything:
+// that is no distribution, never "idle".
 function distributionOf(rows: ConsumerRow[], busy: number | null): ConsumerDistribution | null {
+  if (busy === null && rows.length === 0) return null;
   const total = busy ?? rows.reduce((sum, row) => sum + row.cores, 0);
   if (total < CPU_CONSUMERS_IDLE_BUSY_CORES) return "idle";
   const top = rows.find((row) => row.type === "consumer");
@@ -149,6 +174,12 @@ function distributionOf(rows: ConsumerRow[], busy: number | null): ConsumerDistr
   const tail = rows.find((row) => row.type === "other")?.cores ?? 0;
   if (share < SPREAD_SHARE && tail / total >= SPREAD_TAIL_SHARE) return "spread";
   return "mixed";
+}
+
+// hasFigures tells a snapshot that carries figures from one that carries
+// none usable: the latter is drawn as "no data", never as an idle host.
+export function hasFigures(view: ConsumerView): boolean {
+  return view.hostBusyCores !== null || view.rows.length > 0;
 }
 
 export function buildConsumerView(summary: CPUConsumersSummary | undefined, inventory: Inventory | null): ConsumerView | null {
@@ -182,7 +213,10 @@ export function buildConsumerView(summary: CPUConsumersSummary | undefined, inve
   if (source.other !== null && source.other > 0) rows.push({ key: "other", type: "other", consumer: null, cores: source.other });
   if (source.unattributed !== null && source.unattributed > 0) rows.push({ key: "unattributed", type: "unattributed", consumer: null, cores: source.unattributed });
 
-  const hostBusy = source.hostBusy ?? finiteCores(summary.host_busy_cores);
+  // The snapshot path may lack host_busy_cores; the extract's figure of
+  // the same window is then the total, unless the extract itself is
+  // malformed (fromExtract already rejected it).
+  const hostBusy = source.hostBusy ?? (full ? fromExtract(summary).hostBusy : null);
   return { ...base, hostBusyCores: hostBusy, rows, source: full ? "snapshot" : "extract", distribution: distributionOf(rows, hostBusy) };
 }
 

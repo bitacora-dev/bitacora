@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type { Inventory, SeriesPoint, Summary } from "../api";
 import { formatBytes } from "../bytes";
-import { topConsumer, consumerLabel, type ConsumerView } from "../cpuConsumers";
+import { topConsumer, consumerLabel, hasFigures, type ConsumerView } from "../cpuConsumers";
 import { useTranslation } from "../i18n";
 import type { Dictionary } from "../i18n/types";
 import { diskIOSnapshot, latestValue, memorySnapshot, storageSnapshot, sumSeries } from "../overview";
@@ -86,6 +86,13 @@ function ConsumerLine({ view, now }: { view: ConsumerView; now: number }) {
   const endMillis = instantMillis(view.windowEnd);
   const age = !stale ? null : endMillis !== null && endMillis > now ? t.bandConsumersClockAhead : formatAge(view.windowEnd, intlTag, now);
   const online = view.onlineCPUs === null ? null : String(view.onlineCPUs);
+  // No usable figure is no data, never "idle".
+  if (!hasFigures(view)) {
+    return <span className={`band-consumer${stale ? " band-consumer--stale" : ""}`}>
+      {age !== null && <span className="band-consumer-age">{age}</span>}
+      <span className="band-consumer-name">{t.bandConsumersNoData}</span>
+    </span>;
+  }
   if (view.distribution === "idle" || top === null || top.consumer === null) {
     return <span className={`band-consumer${stale ? " band-consumer--stale" : ""}`}>
       {age !== null && <span className="band-consumer-age">{age}</span>}

@@ -203,6 +203,7 @@ export interface Dictionary {
   cpuConsumersTitle: string;
   cpuConsumersListLabel: string;
   cpuConsumersNotDeclared: string;
+  cpuConsumersNoFigures: string;
   cpuConsumersUnavailable: (reason: string) => string;
   cpuConsumersUnavailableNoReason: string;
   cpuConsumersNoData: (intervalSeconds: number) => string;

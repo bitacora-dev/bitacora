@@ -665,3 +665,47 @@ ADR-0031, ADR-0010 y ADR-0004. Respuestas a las preguntas abiertas:
    de estados: la ejecución abortada desde el plugin se sigue registrando
    como `killed`, pero los contadores de atención de la flota y del resumen
    de historial no la cuentan cuando su origen es este descubrimiento.
+
+## Adenda propuesta (pendiente de aceptación del propietario)
+
+Esta sección no cambia ninguna decisión aceptada arriba. Recoge lo que la
+implementación (parte 2) necesitó añadir fuera de la lista cerrada del punto 3
+y un hueco que dejó sin construir, para que el propietario lo acepte o lo
+rechace. Mientras no lo acepte, nada de esto se considera decidido.
+
+**Ninguno de estos portadores lleva contenido del usuario**: solo valores de un
+enumerado cerrado, que el hub valida a la entrada y descarta si no los conoce.
+Nunca un nombre de script, una descripción, una ruta, un PID ni texto del
+registro.
+
+1. **Atributo de cabecera `degraded`** del inventario `unraid_user_script`.
+   Es la única clave de cabecera; lista, separados por comas y ordenados, los
+   motivos por los que un inventario publicado omitió entradas (punto 3 y
+   punto 4, «capacidad degradada»). Valores cerrados:
+   - `id_collision`: dos carpetas producen el mismo `id` tras sanear y
+     truncar; se omite la segunda.
+   - `invalid_id`: el nombre de una carpeta queda vacío tras sanear.
+   - `too_many_scripts`: hay más de 200 carpetas de scripts; se omiten las
+     que pasan del límite.
+   El hub rechaza entero un inventario con cualquier otra clave de cabecera
+   o cualquier otro valor, y solo almacena la clave `degraded`.
+2. **Evento `unraid_user_scripts.read_failed`**, la «lectura fallida» del
+   punto 2: el agente no publica inventario y emite este evento, con un único
+   atributo `reason` de valores cerrados `scripts_dir_missing` |
+   `scripts_dir_unreadable`. Se envía en la transición y se reenvía cada
+   5 minutos mientras dure, para que el hub siga viendo la degradación.
+3. **Estado `not_evaluated`**, solo del hub (no viaja desde el agente): la
+   entrada no se juzga ni a tiempo ni atrasada porque aquello de lo que se
+   calcularía no es fiable (inventario antiguo o degradado, carpeta o
+   programación ilegible, expresión cron no entendida). Es el «sin cálculo de
+   atraso» y «sin aviso de atraso» del punto 4 con nombre propio; no cuenta
+   para la atención.
+4. **Hueco sin construir: «omitido por array parado» y «omitido por
+   paridad»** (punto 2, «Atraso y avisos»). No se implementan: el hub no
+   recibe hoy el estado del array (arrancado, parado, comprobación de paridad
+   en curso), así que no puede distinguir un atraso omitido de uno real. Frase
+   propuesta para el punto 2: «Hasta que el host informe del estado del array
+   (arrancado, parado, paridad en curso), un script con `arrayStarted` o
+   `noParity` que no corrió se muestra atrasado como cualquier otro, con la
+   nota de que el plugin lo salta en esos casos; el marcado "omitido por array
+   parado" y "omitido por paridad" queda pendiente de esa fuente de datos».

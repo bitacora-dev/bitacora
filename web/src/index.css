@@ -3047,6 +3047,9 @@ body {
 .job-status--failed,
 .job-status--timeout,
 .job-status--killed { color: var(--red); }
+/* ADR-0034: an unknown result is neither a success nor a failure, so it
+   takes neither colour. */
+.job-status--unknown { color: var(--muted); }
 
 /* --- upcoming backups (ADR-0030) ----------------------------------- */
 .schedule-summary {

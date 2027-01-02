@@ -75,7 +75,7 @@ func TestCollect_CompletedOutboxRecordMapsCanonicalJob(t *testing.T) {
 	finished := time.Date(2026, 9, 7, 1, 30, 0, 0, time.UTC)
 	started := finished.Add(-1250 * time.Millisecond)
 	next := time.Date(2026, 9, 7, 14, 0, 0, 0, time.UTC) // 16:00 Europe/Madrid
-	if got.JobName != "icloud-backup" || got.ExitCode != 0 || !got.FinishedAt.Equal(finished) || !got.StartedAt.Equal(started) || got.DurationSecond != 1.25 || got.Trigger != "systemd-timer" || !got.NextExpected.Equal(next) || got.Stats != nil {
+	if got.JobName != "icloud-backup" || got.ExitCode == nil || *got.ExitCode != 0 || !got.FinishedAt.Equal(finished) || !got.StartedAt.Equal(started) || got.DurationSecond != 1.25 || got.Trigger != "systemd-timer" || !got.NextExpected.Equal(next) || got.Stats != nil {
 		t.Fatalf("unexpected Job: %+v", got)
 	}
 }

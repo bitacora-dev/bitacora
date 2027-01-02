@@ -18,11 +18,33 @@ const (
 	JobFailed  JobStatus = "failed"
 	JobTimeout JobStatus = "timeout"
 	JobKilled  JobStatus = "killed"
+	// JobUnknown is a run that finished (no live process remains) but whose
+	// result cannot be shown: the source does not record it (ADR-0034,
+	// amending ADR-0010). It is terminal, it is never a success and never a
+	// failure, it has no exit code, and it is the only terminal status whose
+	// finished_at may be absent.
+	JobUnknown JobStatus = "unknown"
 )
+
+// TriggerUnraidUserScripts is the trigger of every Job the Unraid "User
+// Scripts" discovery source emits (ADR-0034, section 2).
+const TriggerUnraidUserScripts = "unraid-user-scripts"
+
+// KnownExitCode returns a pointer to code, for the Job.ExitCode of a run
+// whose exit code was observed.
+func KnownExitCode(code int) *int { return &code }
+
+// IsManualAbortFromDiscovery reports whether a run with this status and
+// trigger is a run aborted by hand from the Unraid plugin. Owner answer 8 of
+// ADR-0034: such a run is still recorded as killed, but neither the fleet
+// attention counter nor the history summary counts it as a problem.
+func IsManualAbortFromDiscovery(status JobStatus, trigger string) bool {
+	return status == JobKilled && trigger == TriggerUnraidUserScripts
+}
 
 func (s JobStatus) valid() bool {
 	switch s {
-	case JobRunning, JobSuccess, JobWarning, JobFailed, JobTimeout, JobKilled:
+	case JobRunning, JobSuccess, JobWarning, JobFailed, JobTimeout, JobKilled, JobUnknown:
 		return true
 	default:
 		return false
@@ -83,22 +105,30 @@ func (l JobOutputLine) Validate() error {
 
 // Job is the canonical model for anything periodic: backups, syncs, scrubs,
 // updates (ADR-0010). One model, one view, one alerting path for all of it.
+//
+// FinishedAt is the zero instant while the Job runs and, for JobUnknown
+// only, when the end was not observed; it is then absent from the JSON.
+// ExitCode is nil when no exit code was observed (always for JobUnknown); a
+// nil exit code is absent from the JSON and is never read as 0 (ADR-0034).
 type Job struct {
-	ID             string      `json:"id"`
-	JobName        string      `json:"job_name"`
-	HostID         string      `json:"host_id"`
-	StartedAt      time.Time   `json:"started_at"`
-	FinishedAt     time.Time   `json:"finished_at,omitempty"`
-	DurationSecond float64     `json:"duration_seconds,omitempty"`
-	Status         JobStatus   `json:"status"`
-	ExitCode       int         `json:"exit_code"`
-	Signal         string      `json:"signal,omitempty"`
-	Stats          JobStats    `json:"stats,omitempty"`
-	PeerHostID     string      `json:"peer_host_id,omitempty"`
-	Trigger        string      `json:"trigger,omitempty"`
-	NextExpected   time.Time   `json:"next_expected,omitempty"`
-	LogRefs        []JobLogRef `json:"log_refs,omitempty"`
-	Schema         int         `json:"schema"`
+	ID         string    `json:"id"`
+	JobName    string    `json:"job_name"`
+	HostID     string    `json:"host_id"`
+	StartedAt  time.Time `json:"started_at"`
+	FinishedAt time.Time `json:"finished_at,omitzero"`
+	// FinishedAtApproximate marks a FinishedAt that is an estimate (for
+	// example a log file's modification time), not an observed end.
+	FinishedAtApproximate bool        `json:"finished_at_approximate,omitempty"`
+	DurationSecond        float64     `json:"duration_seconds,omitempty"`
+	Status                JobStatus   `json:"status"`
+	ExitCode              *int        `json:"exit_code,omitempty"`
+	Signal                string      `json:"signal,omitempty"`
+	Stats                 JobStats    `json:"stats,omitempty"`
+	PeerHostID            string      `json:"peer_host_id,omitempty"`
+	Trigger               string      `json:"trigger,omitempty"`
+	NextExpected          time.Time   `json:"next_expected,omitempty"`
+	LogRefs               []JobLogRef `json:"log_refs,omitempty"`
+	Schema                int         `json:"schema"`
 }
 
 // Validate enforces the ADR-0010 required fields and conventions.
@@ -127,12 +157,21 @@ func (j Job) Validate() error {
 		return fmt.Errorf("job %q: running job cannot have finished_at", j.ID)
 	}
 	if j.Status.Terminal() {
-		if j.FinishedAt.IsZero() {
+		if j.FinishedAt.IsZero() && j.Status != JobUnknown {
 			return fmt.Errorf("job %q: terminal job requires finished_at", j.ID)
 		}
-		if j.FinishedAt.Before(j.StartedAt) {
+		if !j.FinishedAt.IsZero() && j.FinishedAt.Before(j.StartedAt) {
 			return fmt.Errorf("job %q: finished_at precedes started_at", j.ID)
 		}
+	}
+	if j.Status == JobUnknown && j.FinishedAt.IsZero() && j.DurationSecond != 0 {
+		return fmt.Errorf("job %q: a job without finished_at cannot have a duration", j.ID)
+	}
+	if j.Status == JobUnknown && j.ExitCode != nil {
+		return fmt.Errorf("job %q: a job with an unknown result cannot have an exit code", j.ID)
+	}
+	if j.FinishedAtApproximate && j.FinishedAt.IsZero() {
+		return fmt.Errorf("job %q: finished_at_approximate requires finished_at", j.ID)
 	}
 	if j.Schema < 1 {
 		return fmt.Errorf("job %q: schema must be >= 1", j.ID)

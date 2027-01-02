@@ -179,6 +179,10 @@ function JobRow({ job, onShowLogs }: { job: Job; onShowLogs?: (job: Job, target:
   const stats = jobStats(job);
   const logTarget = onShowLogs ? jobLogTarget(job) : null;
   const seconds = new Intl.NumberFormat(intlTag, { maximumFractionDigits: 1 });
+  // A run whose end was not observed (an unknown result, ADR-0034) has no
+  // duration either: it is stated as unknown, never as 0 s.
+  const ended = hasInstant(job.finished_at);
+  const duration = job.duration_seconds ?? 0;
 
   return (
     <li className="event-row job-row">
@@ -188,10 +192,15 @@ function JobRow({ job, onShowLogs }: { job: Job; onShowLogs?: (job: Job, target:
           <span className="job-row-name">{job.job_name}</span>
           <span className="job-row-trigger">{job.trigger ? t.jobTrigger(job.trigger) : t.jobTriggerUnreported}</span>
           <span className={`job-status job-status--${job.status}`}>{t.jobStatus[job.status]}</span>
-          <span className="job-row-duration">{t.jobDuration(seconds.format(job.duration_seconds))}</span>
+          <span className="job-row-duration">{ended ? t.jobDuration(seconds.format(duration)) : t.jobDurationUnknown}</span>
         </summary>
         <div className="event-row-body">
-          <p className="event-row-source">{t.jobExitStatus(job.exit_code, job.duration_seconds)}</p>
+          {/* ADR-0034: an exit status is printed only when one was observed.
+              A missing exit code is never shown as 0, and an unknown result
+              says why there is none. */}
+          {typeof job.exit_code === "number" && <p className="event-row-source">{t.jobExitStatus(job.exit_code, duration)}</p>}
+          {job.status === "unknown" && <p className="event-row-source">{t.jobResultUnknownDetail}</p>}
+          {ended && job.finished_at_approximate && <p className="event-row-source">{t.jobFinishedApproximate}</p>}
           {/* Repeated inside the disclosure because the summary's own trigger
               span is hidden below 760 px, and ADR-0014 makes the phone the
               primary client: "what launched this run" has to stay reachable

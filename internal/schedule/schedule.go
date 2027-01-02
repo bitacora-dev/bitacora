@@ -83,6 +83,9 @@ type Evaluation struct {
 	LastStartedAt *time.Time `json:"last_started_at,omitempty"`
 	// LastStatus is the status of that run (it may be "running").
 	LastStatus schema.JobStatus `json:"last_status,omitempty"`
+	// LastTrigger is the trigger of that run, when the hub has the run; it
+	// tells a run aborted from the Unraid plugin apart (ADR-0034).
+	LastTrigger string `json:"last_trigger,omitempty"`
 	// NextExpectedAt is last + every: an estimate from the declared cadence,
 	// not a datum from any scheduler. Nil without a declaration or a run.
 	NextExpectedAt *time.Time `json:"next_expected_at,omitempty"`
@@ -129,6 +132,7 @@ func Evaluate(declared []Declaration, runs []schema.Job, now time.Time) []Evalua
 		next := last.Add(d.Every)
 		ev.LastStartedAt = &last
 		ev.LastStatus = run.Status
+		ev.LastTrigger = run.Trigger
 		ev.NextExpectedAt = &next
 		if now.After(next.Add(d.Grace)) {
 			ev.State = StateOverdue
@@ -143,11 +147,26 @@ func Evaluate(declared []Declaration, runs []schema.Job, now time.Time) []Evalua
 			continue
 		}
 		last := run.StartedAt.UTC()
-		out = append(out, Evaluation{Job: name, Source: SourceDeclared, State: StateUndeclared, LastStartedAt: &last, LastStatus: run.Status})
+		out = append(out, Evaluation{Job: name, Source: SourceDeclared, State: StateUndeclared, LastStartedAt: &last, LastStatus: run.Status, LastTrigger: run.Trigger})
 	}
 
 	sortEvaluations(out)
 	return out
+}
+
+// LastRunNeedsAttention reports whether the last run's result is a problem:
+// failed, timed out or killed. A run whose result is unknown is not (it is
+// not a success either), and a run aborted by hand from the Unraid plugin is
+// killed but, by owner answer 8 of ADR-0034, not a problem. Whether the job
+// is late is a separate axis, State.
+func (e Evaluation) LastRunNeedsAttention() bool {
+	switch e.LastStatus {
+	case schema.JobFailed, schema.JobTimeout:
+		return true
+	case schema.JobKilled:
+		return !schema.IsManualAbortFromDiscovery(e.LastStatus, e.LastTrigger)
+	}
+	return false
 }
 
 // sortEvaluations orders evaluations by what needs attention first: overdue

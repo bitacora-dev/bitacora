@@ -473,7 +473,10 @@ export interface Dictionary {
   jobStat: (key: string) => string;
   jobLogsButton: string;
   jobLogsAria: (jobName: string) => string;
-  jobStatus: Record<"success" | "warning" | "failed" | "timeout" | "killed" | "running", string>;
+  jobStatus: Record<"success" | "warning" | "failed" | "timeout" | "killed" | "running" | "unknown", string>;
+  // ADR-0034: a run whose source does not record whether it succeeded.
+  jobResultUnknownDetail: string;
+  jobFinishedApproximate: string;
   // Upcoming backups (ADR-0030): the hub evaluates, these words render.
   scheduleHeading: string;
   // "3 scheduled · 1 overdue", with never-run jobs counted in words so a job
@@ -495,7 +498,7 @@ export interface Dictionary {
   scheduleTimerInactive: string;
   scheduleTimerInactiveDetail: string;
   scheduleLastRun: (relative: string) => string;
-  scheduleLastResult: Record<"success" | "warning" | "failed" | "timeout" | "killed" | "running", string>;
+  scheduleLastResult: Record<"success" | "warning" | "failed" | "timeout" | "killed" | "running" | "unknown", string>;
   scheduleNoRunKnown: string;
   // Dense overview: the band of constants, the host bar and the three
   // columns. Every label here names a host-wide fact, so the wording has to
@@ -572,6 +575,7 @@ export interface Dictionary {
   jobProgressAria: (jobName: string, percentage: string) => string;
   jobTriggerUnreported: string;
   jobDuration: (seconds: string) => string;
+  jobDurationUnknown: string;
   runnersHeading: string;
   runnersBusy: (busy: number, total: number) => string;
   runnerState: Record<"busy" | "idle" | "down" | "unknown", string>;

@@ -1,4 +1,4 @@
-import type { BitacoraEvent, Inventory, InventoryItem, Job, SeriesPoint, Summary } from "./api";
+import { isManualAbortFromDiscovery, type BitacoraEvent, type Inventory, type InventoryItem, type Job, type SeriesPoint, type Summary } from "./api";
 import { groupDisks, sumUsage, type DiskUsage, type SmartStatus } from "./disks";
 
 // Pure derivation of the dense overview's readouts. The constants band and
@@ -180,13 +180,15 @@ export function splitJobs(jobs: Job[]): { running: Job[]; finished: Job[] } {
 
 // How the finished runs behind a folded history ended. `problems` is every
 // status that is not a clean success and not still going (warning, failed,
-// timeout, killed); `successes` is success only. A status outside the known
-// set counts as neither, so it can never make a fold read better than it is.
+// timeout, killed), except a run aborted by hand from the Unraid plugin
+// (ADR-0034, owner answer 8); `successes` is success only. "unknown" and any
+// status outside the known set count as neither, so they can never make a
+// fold read better than it is.
 export function summariseFinishedJobs(jobs: Job[]): { count: number; problems: number; successes: number } {
   const problemStatuses: Job["status"][] = ["warning", "failed", "timeout", "killed"];
   return {
     count: jobs.length,
-    problems: jobs.filter((job) => problemStatuses.includes(job.status)).length,
+    problems: jobs.filter((job) => problemStatuses.includes(job.status) && !isManualAbortFromDiscovery(job)).length,
     successes: jobs.filter((job) => job.status === "success").length,
   };
 }

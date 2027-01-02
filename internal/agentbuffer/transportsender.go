@@ -9,6 +9,7 @@ import (
 	"github.com/bitacora-dev/bitacora/internal/schema"
 	"github.com/bitacora-dev/bitacora/internal/transport"
 	"github.com/bitacora-dev/bitacora/proto/bitacorapb"
+	"google.golang.org/protobuf/proto"
 )
 
 // TransportSender adapts a transport.Client into the Sender Backfill
@@ -80,12 +81,23 @@ func ItemsToBatch(hostID string, items []Item) *bitacorapb.Batch {
 	return batch
 }
 
+// jobToProto encodes a Job with explicit presence (ADR-0034): an end time or
+// exit code that was not observed is left unset, never sent as 0, and
+// ExplicitPresence tells the hub that an unset field means "not observed".
 func jobToProto(job *schema.Job) *bitacorapb.Job {
-	return &bitacorapb.Job{Id: job.ID, JobName: job.JobName, HostId: job.HostID,
-		StartedAtMs: job.StartedAt.UnixMilli(), FinishedAtMs: job.FinishedAt.UnixMilli(),
-		DurationMs: int64(job.DurationSecond * 1000), Status: string(job.Status),
-		ExitCode: int32(job.ExitCode), Signal: job.Signal, PeerHostId: job.PeerHostID,
-		Trigger: job.Trigger, NextExpectedMs: job.NextExpected.UnixMilli(), Schema: int32(job.Schema)}
+	pb := &bitacorapb.Job{Id: job.ID, JobName: job.JobName, HostId: job.HostID,
+		StartedAtMs: job.StartedAt.UnixMilli(),
+		DurationMs:  int64(job.DurationSecond * 1000), Status: string(job.Status),
+		Signal: job.Signal, PeerHostId: job.PeerHostID,
+		Trigger: job.Trigger, NextExpectedMs: job.NextExpected.UnixMilli(), Schema: int32(job.Schema),
+		FinishedAtApproximate: job.FinishedAtApproximate, ExplicitPresence: true}
+	if !job.FinishedAt.IsZero() {
+		pb.FinishedAtMs = proto.Int64(job.FinishedAt.UnixMilli())
+	}
+	if job.ExitCode != nil {
+		pb.ExitCode = proto.Int32(int32(*job.ExitCode))
+	}
+	return pb
 }
 
 func metricToProto(m *schema.Metric) *bitacorapb.Metric {

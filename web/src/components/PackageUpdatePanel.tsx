@@ -196,7 +196,7 @@ export default function PackageUpdatePanel({ hostID, inventory, secondFactorAvai
         }
         if (result.job.status === "success") {
           if (operation === "REFRESH_PACKAGE_CACHE") {
-            setRefreshFinishedAt(result.job.finished_at);
+            setRefreshFinishedAt(result.job.finished_at ?? null);
             setPhase("awaiting_inventory");
           } else if (!cancelled) {
             setPhase("complete");

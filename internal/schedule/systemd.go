@@ -140,6 +140,7 @@ func evaluateTimer(name string, timer, svc schema.InventoryItem, found bool, lat
 		t := run.StartedAt.UTC()
 		ev.LastStartedAt = &t
 		ev.LastStatus = run.Status
+		ev.LastTrigger = run.Trigger
 		if !run.FinishedAt.IsZero() {
 			f := run.FinishedAt.UTC()
 			ev.LastFinishedAt = &f

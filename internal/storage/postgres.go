@@ -125,6 +125,7 @@ func NewPostgresStore(dsn string) (*PostgresStore, error) {
 		`ALTER TABLE inventories ADD COLUMN IF NOT EXISTS attrs_json JSONB`,
 		`ALTER TABLE inventories ADD COLUMN IF NOT EXISTS window_end BIGINT`,
 		`ALTER TABLE hosts ADD COLUMN IF NOT EXISTS capabilities_json JSONB`,
+		`ALTER TABLE jobs ADD COLUMN IF NOT EXISTS finished_at_approximate BOOLEAN NOT NULL DEFAULT FALSE`,
 	} {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			db.Close()

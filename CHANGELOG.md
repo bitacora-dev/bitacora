@@ -37,6 +37,19 @@ it ships a first tagged release.
   such a snapshot current.
   The hub now also keeps each host's latest capability object from its
   manifest.
+- Job status `unknown` (ADR-0034, part 1 of 2): a run that finished without a
+  recorded result is terminal, may lack `finished_at`, never has an exit code,
+  and may mark an estimated end with `finished_at_approximate`. It is carried
+  agent → buffer → wire → hub → SQLite/PostgreSQL → API → panel without ever
+  becoming a success or exit code 0; the panel shows "finished, result
+  unknown" / "terminado, resultado desconocido". `Job.exit_code` is now absent
+  when no exit code was observed instead of 0 (the systemd collector no longer
+  reports 0 for a run whose main process it did not see). The ingest protocol
+  makes `finished_at_ms` and `exit_code` optional and adds `explicit_presence`
+  so the hub can tell an absent field from an older agent's zero; an older hub
+  drops an `unknown` job at validation. A run killed from the Unraid user
+  scripts plugin (trigger `unraid-user-scripts`) stays `killed` but no longer
+  counts as a problem in the fleet attention counter or the history summary.
 - Secrets no longer need to be process arguments: `bitacora-hub -add-token=-`
   (stdin) and `-add-token-file=PATH`, and the installer's `--code-file PATH`
   and `BITACORA_ENROLL_CODE`. `-add-token=<host_id>:<token>` and `--code` keep
@@ -79,6 +92,17 @@ it ships a first tagged release.
 
 ### Changed
 
+- Jobs whose main process was not observed no longer show an invented exit
+  status (ADR-0034). On existing hosts, a systemd timer run whose main
+  process systemd did not report for that invocation (for example, one that
+  failed in `ExecStartPre=`) used to be stored and shown with an "exit 0"
+  line; it now has no exit code and the panel shows no exit-status line. Its
+  status is unchanged: it still comes from systemd's `Result`. Upgrade the
+  hub before the agents: a hub older than this change reads a missing exit
+  code as 0, so a `killed` or `failed` job without an observed exit code
+  from a newer agent would be shown as "exit 0" there (its status stays
+  right), and a hub older than this change drops an `unknown` job at
+  validation.
 - **Breaking:** OIDC sign-in now requires an allowlist. With OIDC enabled the
   hub refuses to start unless `BITACORA_OIDC_ALLOWED_SUBJECTS` and/or
   `BITACORA_OIDC_ALLOWED_EMAILS` (comma-separated) name at least one identity;

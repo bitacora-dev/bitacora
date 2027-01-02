@@ -114,7 +114,7 @@ func TestCollectorEmitsTerminalJobAndOutput(t *testing.T) {
 	if err := c.Collect(context.Background(), sink); err != nil {
 		t.Fatal(err)
 	}
-	if len(sink.jobs) != 1 || sink.jobs[0].Status != schema.JobFailed || sink.jobs[0].HostID != "host-a" || sink.jobs[0].ExitCode != 100 {
+	if len(sink.jobs) != 1 || sink.jobs[0].Status != schema.JobFailed || sink.jobs[0].HostID != "host-a" || sink.jobs[0].ExitCode == nil || *sink.jobs[0].ExitCode != 100 {
 		t.Fatalf("jobs = %+v", sink.jobs)
 	}
 	if len(sink.logs) != 1 || sink.logs[0].Message != "failed" {

@@ -174,7 +174,7 @@ func checkPackageExecutor(sink packageOrderSink, request packageexecutor.Request
 
 func failPackageOrder(sink packageOrderSink, request packageexecutor.Request, now time.Time, reason string) error {
 	now = now.UTC()
-	if err := sink.AppendJob(schema.Job{ID: request.ID, JobName: string(request.Operation), HostID: request.HostID, StartedAt: now, FinishedAt: now, Status: schema.JobFailed, ExitCode: 1, Trigger: "package-action-rejected", Schema: schema.CurrentSchemaVersion}); err != nil {
+	if err := sink.AppendJob(schema.Job{ID: request.ID, JobName: string(request.Operation), HostID: request.HostID, StartedAt: now, FinishedAt: now, Status: schema.JobFailed, ExitCode: schema.KnownExitCode(1), Trigger: "package-action-rejected", Schema: schema.CurrentSchemaVersion}); err != nil {
 		return err
 	}
 	sink.LogLines("package-action", []collector.LogLine{{TS: now, HostID: request.HostID, Source: "package-action", UnitOrContainer: request.ID, Message: reason}})

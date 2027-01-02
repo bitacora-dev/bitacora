@@ -200,6 +200,50 @@ export interface Dictionary {
   containersMemoryReading: (container: string, memory: string) => string;
   containersPausedCount: (count: number) => string;
   containersStateAge: (age: string) => string;
+  cpuConsumersTitle: string;
+  cpuConsumersListLabel: string;
+  cpuConsumersNotDeclared: string;
+  cpuConsumersNoFigures: string;
+  cpuConsumersUnavailable: (reason: string) => string;
+  cpuConsumersUnavailableNoReason: string;
+  cpuConsumersNoData: (intervalSeconds: number) => string;
+  cpuConsumersWindow: (start: string, end: string) => string;
+  cpuConsumersBusyOf: (busy: string, online: string) => string;
+  cpuConsumersBusy: (busy: string) => string;
+  cpuConsumersStale: (time: string, age: string) => string;
+  cpuConsumersClockAhead: (time: string) => string;
+  cpuConsumersIdle: (busy: string, online: string | null) => string;
+  cpuConsumersDominant: (share: string) => string;
+  cpuConsumersSpread: (top: string) => string;
+  cpuConsumersOther: string;
+  cpuConsumersOtherHint: string;
+  cpuConsumersUnattributed: string;
+  cpuConsumersUnattributedHint: string;
+  cpuConsumerResidual: (parent: string) => string;
+  cpuConsumerResidualHint: string;
+  cpuConsumerUnnamedContainer: string;
+  cpuConsumerKind: (kind: string) => string;
+  cpuConsumerCores: (cores: string) => string;
+  cpuConsumerMeterLabel: (name: string, cores: string, online: string | null) => string;
+  cpuConsumerDetailID: string;
+  cpuConsumerDetailKind: string;
+  cpuConsumerDetailSplit: string;
+  cpuConsumerDetailSplitValue: (user: string, system: string) => string;
+  cpuConsumerDetailUser: string;
+  cpuConsumerDetailContainer: string;
+  cpuConsumersCoveragePartial: (reason: string) => string;
+  cpuConsumersTruncated: (reason: string) => string;
+  cpuConsumersCoverageReason: (reason: string) => string;
+  cpuConsumersContainersMinor: (containers: string, busy: string) => string;
+  cpuConsumersContainersShare: (containers: string, busy: string) => string;
+  bandTopConsumerLead: string;
+  bandTopConsumerCores: (cores: string, online: string | null) => string;
+  bandConsumersNotDeclared: string;
+  bandConsumersUnavailable: (reason: string) => string;
+  bandConsumersNoData: string;
+  bandConsumersIdle: string;
+  bandConsumersClockAhead: string;
+  containersNotTheCause: (containers: string, busy: string) => string;
   containersUnhealthyCount: (count: number) => string;
   containersRestartingCount: (count: number) => string;
   containersUnreportedCount: (count: number) => string;
@@ -473,7 +517,10 @@ export interface Dictionary {
   jobStat: (key: string) => string;
   jobLogsButton: string;
   jobLogsAria: (jobName: string) => string;
-  jobStatus: Record<"success" | "warning" | "failed" | "timeout" | "killed" | "running", string>;
+  jobStatus: Record<"success" | "warning" | "failed" | "timeout" | "killed" | "running" | "unknown", string>;
+  // ADR-0034: a run whose source does not record whether it succeeded.
+  jobResultUnknownDetail: string;
+  jobFinishedApproximate: string;
   // Upcoming backups (ADR-0030): the hub evaluates, these words render.
   scheduleHeading: string;
   // "3 scheduled · 1 overdue", with never-run jobs counted in words so a job
@@ -495,7 +542,7 @@ export interface Dictionary {
   scheduleTimerInactive: string;
   scheduleTimerInactiveDetail: string;
   scheduleLastRun: (relative: string) => string;
-  scheduleLastResult: Record<"success" | "warning" | "failed" | "timeout" | "killed" | "running", string>;
+  scheduleLastResult: Record<"success" | "warning" | "failed" | "timeout" | "killed" | "running" | "unknown", string>;
   scheduleNoRunKnown: string;
   // Dense overview: the band of constants, the host bar and the three
   // columns. Every label here names a host-wide fact, so the wording has to
@@ -572,6 +619,7 @@ export interface Dictionary {
   jobProgressAria: (jobName: string, percentage: string) => string;
   jobTriggerUnreported: string;
   jobDuration: (seconds: string) => string;
+  jobDurationUnknown: string;
   runnersHeading: string;
   runnersBusy: (busy: number, total: number) => string;
   runnerState: Record<"busy" | "idle" | "down" | "unknown", string>;

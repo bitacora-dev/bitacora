@@ -215,7 +215,7 @@ func testPackageOrderExclusion(t *testing.T, s exclusionBackend) {
 	if err := s.QueuePendingOrder(ctx, duplicate); !errors.Is(err, actionconfirm.ErrOrderInProgress) {
 		t.Fatalf("duplicate claimed order after expiry: %v, want ErrOrderInProgress", err)
 	}
-	job := schema.Job{ID: o.RequestID, JobName: "refresh-package-cache", HostID: o.HostID, StartedAt: now, FinishedAt: now.Add(time.Second), Status: schema.JobFailed, ExitCode: 1, Trigger: "package-action-rejected", Schema: schema.CurrentSchemaVersion}
+	job := schema.Job{ID: o.RequestID, JobName: "refresh-package-cache", HostID: o.HostID, StartedAt: now, FinishedAt: now.Add(time.Second), Status: schema.JobFailed, ExitCode: schema.KnownExitCode(1), Trigger: "package-action-rejected", Schema: schema.CurrentSchemaVersion}
 	if err := s.InsertJob(ctx, job); err != nil {
 		t.Fatal(err)
 	}

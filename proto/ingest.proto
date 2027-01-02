@@ -67,30 +67,53 @@ message InventoryItem {
 // (not a time series) or Event (not a discrete occurrence). Resent in
 // full each time, like the capability manifest (ADR-0004): the hub always
 // replaces its stored copy for (host_id, kind), never appends.
+//
+// attrs is the snapshot header. Declarative inventories leave it empty; a
+// measurement inventory such as cpu_consumers (ADR-0033) carries its
+// window_start and window_end there, and the hub keeps only the snapshot
+// whose window ends last.
 message Inventory {
   string host_id = 1;
   string kind = 2;
   int64 reported_at_ms = 3;
   int32 schema = 4;
   repeated InventoryItem items = 5;
+  map<string, string> attrs = 6;
 }
 
 // Job is a completed scheduled operation. Statistics are intentionally absent
 // when the producer cannot state them reliably.
+//
+// Compatibility (ADR-0034, amending ADR-0010). finished_at_ms and exit_code
+// became `optional` with the same field numbers, so a missing end time or
+// exit code can be told apart from 0. On the wire, an absent optional field
+// and a proto3 zero from an older agent look the same, so every sender that
+// encodes presence also sets explicit_presence:
+//   - explicit_presence true: an absent finished_at_ms or exit_code means
+//     "not observed" and the hub stores NULL.
+//   - explicit_presence false (an agent older than ADR-0034): the fields keep
+//     their old meaning, exactly as an older hub reads them.
+// An older hub ignores fields 14 and 15. It rejects a job whose status it
+// does not know (such as "unknown") at validation, so a newer status is
+// dropped and recorded as a rejection, never read as success.
 message Job {
   string id = 1;
   string job_name = 2;
   string host_id = 3;
   int64 started_at_ms = 4;
-  int64 finished_at_ms = 5;
+  optional int64 finished_at_ms = 5;
   int64 duration_ms = 6;
   string status = 7;
-  int32 exit_code = 8;
+  optional int32 exit_code = 8;
   string signal = 9;
   string peer_host_id = 10;
   string trigger = 11;
   int64 next_expected_ms = 12;
   int32 schema = 13;
+  // finished_at_approximate marks an estimated end time (ADR-0034).
+  bool finished_at_approximate = 14;
+  // explicit_presence: see the compatibility note above.
+  bool explicit_presence = 15;
 }
 
 // Batch is what an agent pushes to POST /v1/ingest: a mixed batch of

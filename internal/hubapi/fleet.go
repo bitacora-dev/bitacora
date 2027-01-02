@@ -255,7 +255,7 @@ func fleetApplyInventory(h *fleetHost, inv schema.Inventory, jobs []schema.Job, 
 			if ev.State == schedule.StateUndeclared {
 				continue
 			}
-			if ev.State == schedule.StateOverdue || ev.State == schedule.StateNeverRun || ev.LastStatus == schema.JobFailed || ev.LastStatus == schema.JobTimeout || ev.LastStatus == schema.JobKilled {
+			if ev.State == schedule.StateOverdue || ev.State == schedule.StateNeverRun || ev.LastRunNeedsAttention() {
 				n++
 			}
 		}

@@ -95,17 +95,40 @@ func protoToInventory(i *bitacorapb.Inventory) schema.Inventory {
 			Attrs: attrs,
 		})
 	}
+	var header schema.Labels
+	if len(i.GetAttrs()) > 0 {
+		header = make(schema.Labels, len(i.GetAttrs()))
+		for key, value := range i.GetAttrs() {
+			header[key] = value
+		}
+	}
 	return schema.Inventory{
 		HostID:     i.GetHostId(),
 		Kind:       schema.InventoryKind(i.GetKind()),
 		ReportedAt: time.UnixMilli(i.GetReportedAtMs()).UTC(),
 		Schema:     int(i.GetSchema()),
+		Attrs:      header,
 		Items:      items,
 	}
 }
 
+// protoToJob reads a Job off the wire. A sender that sets ExplicitPresence
+// (ADR-0034) leaves an unobserved end time or exit code unset, and the hub
+// keeps it absent. An older agent does not set it and encodes a zero exit
+// code as an absent field, so its fields keep their previous meaning.
 func protoToJob(j *bitacorapb.Job) schema.Job {
-	job := schema.Job{ID: j.GetId(), JobName: j.GetJobName(), HostID: j.GetHostId(), StartedAt: time.UnixMilli(j.GetStartedAtMs()).UTC(), FinishedAt: time.UnixMilli(j.GetFinishedAtMs()).UTC(), DurationSecond: float64(j.GetDurationMs()) / 1000, Status: schema.JobStatus(j.GetStatus()), ExitCode: int(j.GetExitCode()), Signal: j.GetSignal(), PeerHostID: j.GetPeerHostId(), Trigger: j.GetTrigger(), Schema: int(j.GetSchema())}
+	job := schema.Job{ID: j.GetId(), JobName: j.GetJobName(), HostID: j.GetHostId(), StartedAt: time.UnixMilli(j.GetStartedAtMs()).UTC(), DurationSecond: float64(j.GetDurationMs()) / 1000, Status: schema.JobStatus(j.GetStatus()), Signal: j.GetSignal(), PeerHostID: j.GetPeerHostId(), Trigger: j.GetTrigger(), Schema: int(j.GetSchema()), FinishedAtApproximate: j.GetFinishedAtApproximate()}
+	if j.GetExplicitPresence() {
+		if j.FinishedAtMs != nil {
+			job.FinishedAt = time.UnixMilli(j.GetFinishedAtMs()).UTC()
+		}
+		if j.ExitCode != nil {
+			job.ExitCode = schema.KnownExitCode(int(j.GetExitCode()))
+		}
+	} else {
+		job.FinishedAt = time.UnixMilli(j.GetFinishedAtMs()).UTC()
+		job.ExitCode = schema.KnownExitCode(int(j.GetExitCode()))
+	}
 	if j.GetNextExpectedMs() != 0 {
 		job.NextExpected = time.UnixMilli(j.GetNextExpectedMs()).UTC()
 	}

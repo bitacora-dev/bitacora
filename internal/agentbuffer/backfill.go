@@ -87,7 +87,9 @@ func (b *Buffer) oldestItems(n int) ([]Item, error) {
 			if len(result) >= n {
 				break
 			}
-			result = append(result, it)
+			if !b.isSupersededLocked(it.Seq) {
+				result = append(result, it)
+			}
 		}
 	}
 	if len(result) < n && b.active != nil {
@@ -95,7 +97,9 @@ func (b *Buffer) oldestItems(n int) ([]Item, error) {
 			if len(result) >= n {
 				break
 			}
-			result = append(result, it)
+			if !b.isSupersededLocked(it.Seq) {
+				result = append(result, it)
+			}
 		}
 	}
 	return result, nil
@@ -106,6 +110,19 @@ func (b *Buffer) oldestItems(n int) ([]Item, error) {
 func (b *Buffer) Ack(upToSeq uint64) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+
+	for kind, seq := range b.pendingMeasurement {
+		if seq <= upToSeq {
+			delete(b.pendingMeasurement, kind)
+		}
+	}
+	// Every item up to upToSeq leaves the buffer below, superseded ones
+	// included.
+	for seq := range b.superseded {
+		if seq <= upToSeq {
+			delete(b.superseded, seq)
+		}
+	}
 
 	var kept []sealedSegment
 	for _, seg := range b.sealed {

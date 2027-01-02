@@ -571,6 +571,11 @@ func (x *InventoryItem) GetAttrs() map[string]string {
 // (not a time series) or Event (not a discrete occurrence). Resent in
 // full each time, like the capability manifest (ADR-0004): the hub always
 // replaces its stored copy for (host_id, kind), never appends.
+//
+// attrs is the snapshot header. Declarative inventories leave it empty; a
+// measurement inventory such as cpu_consumers (ADR-0033) carries its
+// window_start and window_end there, and the hub keeps only the snapshot
+// whose window ends last.
 type Inventory struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	HostId        string                 `protobuf:"bytes,1,opt,name=host_id,json=hostId,proto3" json:"host_id,omitempty"`
@@ -578,6 +583,7 @@ type Inventory struct {
 	ReportedAtMs  int64                  `protobuf:"varint,3,opt,name=reported_at_ms,json=reportedAtMs,proto3" json:"reported_at_ms,omitempty"`
 	Schema        int32                  `protobuf:"varint,4,opt,name=schema,proto3" json:"schema,omitempty"`
 	Items         []*InventoryItem       `protobuf:"bytes,5,rep,name=items,proto3" json:"items,omitempty"`
+	Attrs         map[string]string      `protobuf:"bytes,6,rep,name=attrs,proto3" json:"attrs,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -647,25 +653,50 @@ func (x *Inventory) GetItems() []*InventoryItem {
 	return nil
 }
 
+func (x *Inventory) GetAttrs() map[string]string {
+	if x != nil {
+		return x.Attrs
+	}
+	return nil
+}
+
 // Job is a completed scheduled operation. Statistics are intentionally absent
 // when the producer cannot state them reliably.
+//
+// Compatibility (ADR-0034, amending ADR-0010). finished_at_ms and exit_code
+// became `optional` with the same field numbers, so a missing end time or
+// exit code can be told apart from 0. On the wire, an absent optional field
+// and a proto3 zero from an older agent look the same, so every sender that
+// encodes presence also sets explicit_presence:
+//   - explicit_presence true: an absent finished_at_ms or exit_code means
+//     "not observed" and the hub stores NULL.
+//   - explicit_presence false (an agent older than ADR-0034): the fields keep
+//     their old meaning, exactly as an older hub reads them.
+//
+// An older hub ignores fields 14 and 15. It rejects a job whose status it
+// does not know (such as "unknown") at validation, so a newer status is
+// dropped and recorded as a rejection, never read as success.
 type Job struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	Id             string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	JobName        string                 `protobuf:"bytes,2,opt,name=job_name,json=jobName,proto3" json:"job_name,omitempty"`
 	HostId         string                 `protobuf:"bytes,3,opt,name=host_id,json=hostId,proto3" json:"host_id,omitempty"`
 	StartedAtMs    int64                  `protobuf:"varint,4,opt,name=started_at_ms,json=startedAtMs,proto3" json:"started_at_ms,omitempty"`
-	FinishedAtMs   int64                  `protobuf:"varint,5,opt,name=finished_at_ms,json=finishedAtMs,proto3" json:"finished_at_ms,omitempty"`
+	FinishedAtMs   *int64                 `protobuf:"varint,5,opt,name=finished_at_ms,json=finishedAtMs,proto3,oneof" json:"finished_at_ms,omitempty"`
 	DurationMs     int64                  `protobuf:"varint,6,opt,name=duration_ms,json=durationMs,proto3" json:"duration_ms,omitempty"`
 	Status         string                 `protobuf:"bytes,7,opt,name=status,proto3" json:"status,omitempty"`
-	ExitCode       int32                  `protobuf:"varint,8,opt,name=exit_code,json=exitCode,proto3" json:"exit_code,omitempty"`
+	ExitCode       *int32                 `protobuf:"varint,8,opt,name=exit_code,json=exitCode,proto3,oneof" json:"exit_code,omitempty"`
 	Signal         string                 `protobuf:"bytes,9,opt,name=signal,proto3" json:"signal,omitempty"`
 	PeerHostId     string                 `protobuf:"bytes,10,opt,name=peer_host_id,json=peerHostId,proto3" json:"peer_host_id,omitempty"`
 	Trigger        string                 `protobuf:"bytes,11,opt,name=trigger,proto3" json:"trigger,omitempty"`
 	NextExpectedMs int64                  `protobuf:"varint,12,opt,name=next_expected_ms,json=nextExpectedMs,proto3" json:"next_expected_ms,omitempty"`
 	Schema         int32                  `protobuf:"varint,13,opt,name=schema,proto3" json:"schema,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// finished_at_approximate marks an estimated end time (ADR-0034).
+	FinishedAtApproximate bool `protobuf:"varint,14,opt,name=finished_at_approximate,json=finishedAtApproximate,proto3" json:"finished_at_approximate,omitempty"`
+	// explicit_presence: see the compatibility note above.
+	ExplicitPresence bool `protobuf:"varint,15,opt,name=explicit_presence,json=explicitPresence,proto3" json:"explicit_presence,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *Job) Reset() {
@@ -727,8 +758,8 @@ func (x *Job) GetStartedAtMs() int64 {
 }
 
 func (x *Job) GetFinishedAtMs() int64 {
-	if x != nil {
-		return x.FinishedAtMs
+	if x != nil && x.FinishedAtMs != nil {
+		return *x.FinishedAtMs
 	}
 	return 0
 }
@@ -748,8 +779,8 @@ func (x *Job) GetStatus() string {
 }
 
 func (x *Job) GetExitCode() int32 {
-	if x != nil {
-		return x.ExitCode
+	if x != nil && x.ExitCode != nil {
+		return *x.ExitCode
 	}
 	return 0
 }
@@ -787,6 +818,20 @@ func (x *Job) GetSchema() int32 {
 		return x.Schema
 	}
 	return 0
+}
+
+func (x *Job) GetFinishedAtApproximate() bool {
+	if x != nil {
+		return x.FinishedAtApproximate
+	}
+	return false
+}
+
+func (x *Job) GetExplicitPresence() bool {
+	if x != nil {
+		return x.ExplicitPresence
+	}
+	return false
 }
 
 // Batch is what an agent pushes to POST /v1/ingest: a mixed batch of
@@ -1065,30 +1110,40 @@ const file_proto_ingest_proto_rawDesc = "" +
 	"\n" +
 	"AttrsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xa8\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x9b\x02\n" +
 	"\tInventory\x12\x17\n" +
 	"\ahost_id\x18\x01 \x01(\tR\x06hostId\x12\x12\n" +
 	"\x04kind\x18\x02 \x01(\tR\x04kind\x12$\n" +
 	"\x0ereported_at_ms\x18\x03 \x01(\x03R\freportedAtMs\x12\x16\n" +
 	"\x06schema\x18\x04 \x01(\x05R\x06schema\x120\n" +
-	"\x05items\x18\x05 \x03(\v2\x1a.bitacora.v1.InventoryItemR\x05items\"\xff\x02\n" +
+	"\x05items\x18\x05 \x03(\v2\x1a.bitacora.v1.InventoryItemR\x05items\x127\n" +
+	"\x05attrs\x18\x06 \x03(\v2!.bitacora.v1.Inventory.AttrsEntryR\x05attrs\x1a8\n" +
+	"\n" +
+	"AttrsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x8f\x04\n" +
 	"\x03Job\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x19\n" +
 	"\bjob_name\x18\x02 \x01(\tR\ajobName\x12\x17\n" +
 	"\ahost_id\x18\x03 \x01(\tR\x06hostId\x12\"\n" +
-	"\rstarted_at_ms\x18\x04 \x01(\x03R\vstartedAtMs\x12$\n" +
-	"\x0efinished_at_ms\x18\x05 \x01(\x03R\ffinishedAtMs\x12\x1f\n" +
+	"\rstarted_at_ms\x18\x04 \x01(\x03R\vstartedAtMs\x12)\n" +
+	"\x0efinished_at_ms\x18\x05 \x01(\x03H\x00R\ffinishedAtMs\x88\x01\x01\x12\x1f\n" +
 	"\vduration_ms\x18\x06 \x01(\x03R\n" +
 	"durationMs\x12\x16\n" +
-	"\x06status\x18\a \x01(\tR\x06status\x12\x1b\n" +
-	"\texit_code\x18\b \x01(\x05R\bexitCode\x12\x16\n" +
+	"\x06status\x18\a \x01(\tR\x06status\x12 \n" +
+	"\texit_code\x18\b \x01(\x05H\x01R\bexitCode\x88\x01\x01\x12\x16\n" +
 	"\x06signal\x18\t \x01(\tR\x06signal\x12 \n" +
 	"\fpeer_host_id\x18\n" +
 	" \x01(\tR\n" +
 	"peerHostId\x12\x18\n" +
 	"\atrigger\x18\v \x01(\tR\atrigger\x12(\n" +
 	"\x10next_expected_ms\x18\f \x01(\x03R\x0enextExpectedMs\x12\x16\n" +
-	"\x06schema\x18\r \x01(\x05R\x06schema\"\xa9\x02\n" +
+	"\x06schema\x18\r \x01(\x05R\x06schema\x126\n" +
+	"\x17finished_at_approximate\x18\x0e \x01(\bR\x15finishedAtApproximate\x12+\n" +
+	"\x11explicit_presence\x18\x0f \x01(\bR\x10explicitPresenceB\x11\n" +
+	"\x0f_finished_at_msB\f\n" +
+	"\n" +
+	"_exit_code\"\xa9\x02\n" +
 	"\x05Batch\x12\x19\n" +
 	"\bbatch_id\x18\x01 \x01(\tR\abatchId\x12\x17\n" +
 	"\ahost_id\x18\x02 \x01(\tR\x06hostId\x12-\n" +
@@ -1125,7 +1180,7 @@ func file_proto_ingest_proto_rawDescGZIP() []byte {
 }
 
 var file_proto_ingest_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_proto_ingest_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_proto_ingest_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
 var file_proto_ingest_proto_goTypes = []any{
 	(PackageOperation)(0),           // 0: bitacora.v1.PackageOperation
 	(*Metric)(nil),                  // 1: bitacora.v1.Metric
@@ -1142,6 +1197,7 @@ var file_proto_ingest_proto_goTypes = []any{
 	nil,                             // 12: bitacora.v1.Metric.LabelsEntry
 	nil,                             // 13: bitacora.v1.Event.AttrsEntry
 	nil,                             // 14: bitacora.v1.InventoryItem.AttrsEntry
+	nil,                             // 15: bitacora.v1.Inventory.AttrsEntry
 }
 var file_proto_ingest_proto_depIdxs = []int32{
 	12, // 0: bitacora.v1.Metric.labels:type_name -> bitacora.v1.Metric.LabelsEntry
@@ -1150,18 +1206,19 @@ var file_proto_ingest_proto_depIdxs = []int32{
 	3,  // 3: bitacora.v1.Event.log_refs:type_name -> bitacora.v1.LogRef
 	14, // 4: bitacora.v1.InventoryItem.attrs:type_name -> bitacora.v1.InventoryItem.AttrsEntry
 	6,  // 5: bitacora.v1.Inventory.items:type_name -> bitacora.v1.InventoryItem
-	1,  // 6: bitacora.v1.Batch.metrics:type_name -> bitacora.v1.Metric
-	4,  // 7: bitacora.v1.Batch.events:type_name -> bitacora.v1.Event
-	5,  // 8: bitacora.v1.Batch.log_lines:type_name -> bitacora.v1.LogLine
-	7,  // 9: bitacora.v1.Batch.inventories:type_name -> bitacora.v1.Inventory
-	8,  // 10: bitacora.v1.Batch.jobs:type_name -> bitacora.v1.Job
-	0,  // 11: bitacora.v1.PendingPackageOperation.operation:type_name -> bitacora.v1.PackageOperation
-	10, // 12: bitacora.v1.IngestResponse.pending_package_operation:type_name -> bitacora.v1.PendingPackageOperation
-	13, // [13:13] is the sub-list for method output_type
-	13, // [13:13] is the sub-list for method input_type
-	13, // [13:13] is the sub-list for extension type_name
-	13, // [13:13] is the sub-list for extension extendee
-	0,  // [0:13] is the sub-list for field type_name
+	15, // 6: bitacora.v1.Inventory.attrs:type_name -> bitacora.v1.Inventory.AttrsEntry
+	1,  // 7: bitacora.v1.Batch.metrics:type_name -> bitacora.v1.Metric
+	4,  // 8: bitacora.v1.Batch.events:type_name -> bitacora.v1.Event
+	5,  // 9: bitacora.v1.Batch.log_lines:type_name -> bitacora.v1.LogLine
+	7,  // 10: bitacora.v1.Batch.inventories:type_name -> bitacora.v1.Inventory
+	8,  // 11: bitacora.v1.Batch.jobs:type_name -> bitacora.v1.Job
+	0,  // 12: bitacora.v1.PendingPackageOperation.operation:type_name -> bitacora.v1.PackageOperation
+	10, // 13: bitacora.v1.IngestResponse.pending_package_operation:type_name -> bitacora.v1.PendingPackageOperation
+	14, // [14:14] is the sub-list for method output_type
+	14, // [14:14] is the sub-list for method input_type
+	14, // [14:14] is the sub-list for extension type_name
+	14, // [14:14] is the sub-list for extension extendee
+	0,  // [0:14] is the sub-list for field type_name
 }
 
 func init() { file_proto_ingest_proto_init() }
@@ -1169,13 +1226,14 @@ func file_proto_ingest_proto_init() {
 	if File_proto_ingest_proto != nil {
 		return
 	}
+	file_proto_ingest_proto_msgTypes[7].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_ingest_proto_rawDesc), len(file_proto_ingest_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   14,
+			NumMessages:   15,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

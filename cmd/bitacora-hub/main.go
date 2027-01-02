@@ -341,8 +341,10 @@ func newHubWithOptions(dataDir string, localAuth *hubauth.LocalStore, opts hubOp
 		JobPoller:   relStore,
 		Logs:        logStore,
 		Inventories: relStore,
-		WebUI:       webui.FS(),
-		Devices:     devices,
+		// The capability object of each host's latest manifest (ADR-0033).
+		Capabilities: relStore,
+		WebUI:        webui.FS(),
+		Devices:      devices,
 		// Same store -add-token writes to: enrolling a host from the web
 		// UI (POST /v1/hosts) and from the CLI must produce exactly the
 		// same persisted Argon2id hash, not two parallel registries.
@@ -426,8 +428,13 @@ func newHubWithOptions(dataDir string, localAuth *hubauth.LocalStore, opts hubOp
 	// Registered as an exact path, so it wins over "/" in the ServeMux and
 	// the agent-facing ingest never passes through the human boundary:
 	// requiring a browser session here would silence every agent at once.
-	mux.Handle("/v1/ingest", ingestSrv.Handler())
-	mux.Handle("/v1/package-claim", ingestSrv.Handler())
+	// Every agent route comes from transport.AgentRoutes, the same list the
+	// ingest handler serves: mounting them one by one once left /v1/manifest
+	// out, and every agent's capability manifest got a 404.
+	agentHandler := ingestSrv.Handler()
+	for _, path := range transport.AgentRoutes() {
+		mux.Handle(path, agentHandler)
+	}
 	// These exact routes win over /auth/: they are the unguarded, embedded
 	// login and setup shells. API endpoints remain owned by the
 	// authenticator below.

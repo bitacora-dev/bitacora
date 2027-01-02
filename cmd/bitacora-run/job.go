@@ -30,7 +30,7 @@ func buildJob(jobName, hostID string, argv []string, trigger string, result exec
 		FinishedAt:     result.FinishedAt,
 		DurationSecond: result.FinishedAt.Sub(result.StartedAt).Seconds(),
 		Status:         statusFor(result, stats),
-		ExitCode:       result.ExitCode,
+		ExitCode:       schema.KnownExitCode(result.ExitCode),
 		Signal:         result.Signal,
 		Stats:          stats,
 		Trigger:        trigger,

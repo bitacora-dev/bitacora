@@ -199,6 +199,55 @@ export interface Summary {
   // the third consecutive timeout) that have not reported or recovered
   // since. Absent from an older hub, which reads as "no known stop".
   collector_stops?: CollectorStop[];
+  // Who consumed the CPU over the last window (ADR-0033): the hub's state
+  // plus, with a snapshot, at most three consumers and the other and
+  // unattributed remainders. Absent from a hub older than ADR-0033.
+  cpu_consumers?: CPUConsumersSummary;
+}
+
+// The states of CPUConsumersSummary, in the order the hub decides them
+// (internal/hubapi/cpu_consumers.go). The panel renders the hub's verdict
+// and never recomputes freshness itself.
+export type CPUConsumersState = "not_declared" | "unavailable" | "no_data" | "stale" | "current";
+
+// The kinds ADR-0033 section 2 closes the list to. A kind this build does
+// not know is still printed verbatim, so the type stays open.
+export type CPUConsumerKind = "systemd_unit" | "systemd_slice" | "user_slice" | "container" | "vm" | "cgroup" | (string & {});
+
+// One row of the extract. Figures are cores (fractions of one logical
+// CPU), never percentages. id is a cgroup path and customer data: render it
+// as text only, never as HTML, a link or a path.
+export interface CPUConsumer {
+  id: string;
+  kind: CPUConsumerKind;
+  residual?: boolean;
+  uid?: string;
+  user_name?: string;
+  container_id?: string;
+  container_name?: string;
+  cores: number;
+  user_cores: number;
+  system_cores: number;
+}
+
+// The fixed-size cpu_consumers extract of GET /v1/summary. The header fields
+// are present only in states stale and current; without a snapshot nothing
+// is sent instead of zeros. host_busy_cores = sum(top.cores) + other_cores +
+// unattributed_cores.
+export interface CPUConsumersSummary {
+  state: CPUConsumersState;
+  reason?: string;
+  interval_seconds: number;
+  reported_at?: string;
+  window_start?: string;
+  window_end?: string;
+  online_cpus?: number;
+  host_busy_cores?: number;
+  other_cores?: number;
+  unattributed_cores?: number;
+  coverage?: string;
+  coverage_reason?: string;
+  top: CPUConsumer[];
 }
 
 // CollectorStop names a collector whose reading the agent stopped, and
@@ -224,6 +273,9 @@ export interface ScheduledJobEvaluation {
   // when no run is known.
   last_started_at?: string;
   last_status?: Job["status"];
+  // The trigger of that run, when the hub has it (ADR-0034). Absent from an
+  // older hub.
+  last_trigger?: string;
   // last_started_at + every: an estimate from the declared cadence, not a
   // datum from any scheduler.
   next_expected_at?: string;
@@ -272,20 +324,40 @@ export interface Job {
   job_name: string;
   host_id: string;
   started_at: string;
-  finished_at: string;
-  duration_seconds: number;
-  status: "success" | "warning" | "failed" | "timeout" | "killed" | "running";
-  exit_code: number;
+  // Absent while the run is going and, for "unknown", when its end was not
+  // observed; an older hub sends the zero instant. Read it through hasInstant.
+  finished_at?: string;
+  // The end time is an estimate, not an observed end (ADR-0034).
+  finished_at_approximate?: boolean;
+  // Absent when zero or when the end is unknown; only meaningful with an end.
+  duration_seconds?: number;
+  // "unknown" (ADR-0034): the run finished but its source does not record
+  // whether it succeeded. It is neither a success nor a failure.
+  status: "success" | "warning" | "failed" | "timeout" | "killed" | "running" | "unknown";
+  // Absent when no exit code was observed (always for "unknown"); never read
+  // a missing exit code as 0.
+  exit_code?: number | null;
   signal?: string;
   stats?: Record<string, unknown>;
   peer_host_id?: string;
-  // What started this run — "systemd-timer" or "systemd-path" today.
+  // What started this run — "systemd-timer", "systemd-path" or
+  // "unraid-user-scripts" (ADR-0034).
   trigger?: string;
   // When the trigger is due again. Absent runs arrive as the zero instant, so
   // read it through hasInstant.
   next_expected?: string;
   log_refs?: JobLogRef[];
   schema?: number;
+}
+
+// The trigger of every run the Unraid "User Scripts" discovery source emits
+// (ADR-0034).
+export const UNRAID_USER_SCRIPTS_TRIGGER = "unraid-user-scripts";
+
+// A run aborted by hand from the Unraid plugin: recorded as killed but, by
+// owner answer 8 of ADR-0034, not a problem for any attention counter.
+export function isManualAbortFromDiscovery(job: Pick<Job, "status" | "trigger">): boolean {
+  return job.status === "killed" && job.trigger === UNRAID_USER_SCRIPTS_TRIGGER;
 }
 
 export interface EventHistory {
@@ -349,6 +421,9 @@ export interface Inventory {
   kind: string;
   reported_at: string;
   schema: number;
+  // Header attributes, sent only for measurement inventories such as
+  // cpu_consumers (ADR-0033). Values are strings, like item attrs.
+  attrs?: Record<string, string>;
   items: InventoryItem[];
 }
 

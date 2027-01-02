@@ -10,6 +10,46 @@ it ships a first tagged release.
 
 ### Added
 
+- Who is consuming the CPU (ADR-0033, agent and hub side). A new
+  `cpuconsumers` collector reads `/proc/stat` and cgroup v2 `cpu.stat` every
+  30 s and publishes the `cpu_consumers` measurement inventory: the top 10
+  cgroups (systemd units and slices, user slices, Docker containers, VMs) in
+  cores, with the parent residuals, `other_cores` and `unattributed_cores`
+  adding up exactly to the host's busy cores. Bounded to 512 cgroups and
+  4 KiB per read; it never reads `/proc/<pid>` and only a closed list of
+  fields leaves the host. New capability `cpu.consumers` (unavailable, with
+  the reason, on cgroup v1 and hybrid hosts). `/v1/summary` gains a fixed
+  `cpu_consumers` extract (at most three consumers) with a state that tells
+  apart "not declared", "unavailable", "no data yet", "stale" and "current";
+  the full list is `GET /v1/inventory?kind=cpu_consumers`, with container
+  names joined from the `docker_container` inventory. The panel is not part
+  of this change.
+- Measurement inventories (ADR-0033, amending ADR-0015 and ADR-0008): an
+  inventory may carry a header (`attrs`, protobuf field 6); a measurement
+  kind must declare `window_start` and `window_end`. The agent buffer keeps
+  at most one pending snapshot per measurement kind, and the hub ignores a
+  snapshot whose window ends before the stored one (SQLite and PostgreSQL).
+  The hub rejects at ingest a measurement window that ends more than 30 s
+  after its own clock or lasts more than 90 s, and a `cpu_consumers`
+  snapshot over 512 items, with an id over 255 bytes or with a core figure
+  that is not finite or exceeds twice `online_cpus`; a stored window in the
+  hub's future never blocks a newer snapshot, and `/v1/summary` never calls
+  such a snapshot current.
+  The hub now also keeps each host's latest capability object from its
+  manifest.
+- Job status `unknown` (ADR-0034, part 1 of 2): a run that finished without a
+  recorded result is terminal, may lack `finished_at`, never has an exit code,
+  and may mark an estimated end with `finished_at_approximate`. It is carried
+  agent → buffer → wire → hub → SQLite/PostgreSQL → API → panel without ever
+  becoming a success or exit code 0; the panel shows "finished, result
+  unknown" / "terminado, resultado desconocido". `Job.exit_code` is now absent
+  when no exit code was observed instead of 0 (the systemd collector no longer
+  reports 0 for a run whose main process it did not see). The ingest protocol
+  makes `finished_at_ms` and `exit_code` optional and adds `explicit_presence`
+  so the hub can tell an absent field from an older agent's zero; an older hub
+  drops an `unknown` job at validation. A run killed from the Unraid user
+  scripts plugin (trigger `unraid-user-scripts`) stays `killed` but no longer
+  counts as a problem in the fleet attention counter or the history summary.
 - Secrets no longer need to be process arguments: `bitacora-hub -add-token=-`
   (stdin) and `-add-token-file=PATH`, and the installer's `--code-file PATH`
   and `BITACORA_ENROLL_CODE`. `-add-token=<host_id>:<token>` and `--code` keep
@@ -52,6 +92,17 @@ it ships a first tagged release.
 
 ### Changed
 
+- Jobs whose main process was not observed no longer show an invented exit
+  status (ADR-0034). On existing hosts, a systemd timer run whose main
+  process systemd did not report for that invocation (for example, one that
+  failed in `ExecStartPre=`) used to be stored and shown with an "exit 0"
+  line; it now has no exit code and the panel shows no exit-status line. Its
+  status is unchanged: it still comes from systemd's `Result`. Upgrade the
+  hub before the agents: a hub older than this change reads a missing exit
+  code as 0, so a `killed` or `failed` job without an observed exit code
+  from a newer agent would be shown as "exit 0" there (its status stays
+  right), and a hub older than this change drops an `unknown` job at
+  validation.
 - **Breaking:** OIDC sign-in now requires an allowlist. With OIDC enabled the
   hub refuses to start unless `BITACORA_OIDC_ALLOWED_SUBJECTS` and/or
   `BITACORA_OIDC_ALLOWED_EMAILS` (comma-separated) name at least one identity;
@@ -103,6 +154,41 @@ it ships a first tagged release.
 
 ### Fixed
 
+- The agent's capability manifest (ADR-0004) now reaches the hub. The hub
+  binary mounted only `/v1/ingest` and `/v1/package-claim` of the agent
+  handler, so every `POST /v1/manifest` fell through to the read API and got
+  a 404 (the agent logs "hub rejected manifest: status 404 Not Found" at
+  start). The hub now mounts every agent route from one list,
+  `transport.AgentRoutes`, with a guard test that fails if a served or
+  agent-used path is left unmounted. The manifest route keeps the ingest
+  protections: the host's own token, the host_id match, the per-token rate
+  limit and the body limit (an oversized body gets 413, as on ingest).
+  The hub now refuses, with 400, a `hostname` over 253 bytes, an
+  `agent_version` over 64 bytes, invalid UTF-8, control characters, line
+  separators and invisible or bidirectional formatting characters, and a
+  capability object over 32 KiB or 64 entries.
+  Effect, display only: `GET /v1/hosts` and `GET /v1/fleet` carry the
+  agent-reported `hostname` and `agent_version`, so the host bar shows the
+  agent version and a host without an operator-set name is labelled by its
+  hostname instead of its host_id (the host selector adds the last six
+  characters of the host id to such a label). `GET /v1/summary`
+  `cpu_consumers.state` (ADR-0033) reads the stored capabilities: with no
+  manifest it was `not_declared` whenever the host had no CPU consumers
+  data; now it is `no_data` for a host that declared the capability
+  available, or `unavailable` with the agent's `reason` for one that
+  declared it unavailable. No action depends on the manifest: package
+  actions (ADR-0022) and collector states come from ingest and are
+  unchanged.
+  The hostname is chosen by the agent: an operator-set name still wins,
+  but until a host is named, any agent with a valid token picks the label
+  the panel shows for its own host, and two hosts can send the same one.
+- The agent no longer sends its manifest only once at start. It retries in
+  the background with a capped backoff (5 s doubling to 5 min) until the
+  hub accepts it, then re-sends it every hour, so a hub that was down
+  during a rollout, or whose data was reset, gets hostname, version and
+  capabilities without an agent restart. A 404 from a hub older than the
+  manifest route is asked again hourly; one log line per change of
+  delivery state.
 - A collector disabled at runtime (third consecutive hard timeout,
   ADR-0007) now comes back on its own (ADR-0036): the agent retries it with
   a single `Collect` 5 minutes after the disable, doubling the wait after
@@ -153,6 +239,20 @@ it ships a first tagged release.
   instead of "No events in this range", and errors no longer print the
   request URL or the host id.
 
+- A TOTP code can no longer be used twice (ADR-0035, step 1). The local
+  credential file remembers the time step of the last accepted code
+  (`last_totp_step`) and the hub accepts a code only for a later step, in
+  login and in the web setup/recovery confirmation; the state survives a
+  restart and concurrent submissions of one code succeed once. A reused code
+  fails exactly like a wrong one and counts toward the lockout and the global
+  delay. `rotate-totp` clears the remembered step; recovery codes are
+  unchanged; a credential file without the field loads as before.
+- Every human session (local password login, OIDC callback, setup/recovery
+  redemption) is now minted by one function that applies the lifetime of the
+  source, binds local sessions to the credential generation, records the
+  scope and writes the audit line; a test fails if a session is created
+  anywhere else. Cookies, lifetimes, revocation and audit lines are unchanged
+  (ADR-0035, step 1).
 - Bounded hub memory: per-client login/pairing limiters are an LRU keyed by
   IPv6 /64, the validation-rejection limiter has a per-host budget (one
   aggregated line when exceeded), and alert and event-rule state is pruned

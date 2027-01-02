@@ -12,6 +12,7 @@ import (
 	"github.com/bitacora-dev/bitacora/internal/storage"
 	"github.com/bitacora-dev/bitacora/internal/transport"
 	"github.com/bitacora-dev/bitacora/proto/bitacorapb"
+	"google.golang.org/protobuf/proto"
 )
 
 type metricAppenderFunc func(context.Context, schema.Metric) error
@@ -553,7 +554,7 @@ func TestReceiveBatch_AttributesEveryItemToTheAuthenticatedHost(t *testing.T) {
 			Inventories: []*bitacorapb.Inventory{validInventory(claimed, ts)},
 			Jobs: []*bitacorapb.Job{{
 				Id: "j1", JobName: "backup", HostId: claimed, StartedAtMs: ts.UnixMilli(),
-				FinishedAtMs: ts.Add(time.Second).UnixMilli(), Status: string(schema.JobSuccess), Schema: 1,
+				FinishedAtMs: proto.Int64(ts.Add(time.Second).UnixMilli()), Status: string(schema.JobSuccess), Schema: 1,
 			}},
 		}
 		if err := r.ReceiveBatch(context.Background(), "host-a", batch); err != nil {

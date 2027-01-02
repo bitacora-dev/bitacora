@@ -26,7 +26,8 @@ import PublicSurfacePanel from "./components/PublicSurfacePanel";
 import PowerPanel from "./components/PowerPanel";
 import AccessTunnelsPanel from "./components/AccessTunnelsPanel";
 import SharesPanel from "./components/SharesPanel";
-import ContainerPanel from "./components/ContainerPanel";
+import ContainerPanel, { readContainerStates, summariseContainers } from "./components/ContainerPanel";
+import { buildConsumerView } from "./cpuConsumers";
 import VirtualMachinePanel from "./components/VirtualMachinePanel";
 import { loadAverage, newestSampleAt, systemIdentity, uptimeParts } from "./overview";
 import { startPolling } from "./polling";
@@ -117,6 +118,7 @@ export default function App() {
   const [ups, setUPS] = useState<Inventory | null>(null);
   const [tunnels, setTunnels] = useState<Inventory | null>(null);
   const [vms, setVMs] = useState<Inventory | null>(null);
+  const [cpuConsumers, setCPUConsumers] = useState<Inventory | null>(null);
   const [shares, setShares] = useState<Inventory | null>(null);
   const [shareUsage, setShareUsage] = useState<Inventory | null>(null);
   const [shareUsers, setShareUsers] = useState<Inventory | null>(null);
@@ -198,6 +200,13 @@ export default function App() {
   const lastSeenAt = hasInstant(selectedHost?.last_seen_at) ? selectedHost.last_seen_at : null;
   const hostStale = lastSeenAt !== null && Date.now() - new Date(lastSeenAt).getTime() > HOST_STALE_AFTER_MS;
   const sampleAt = newestSampleAt(summary);
+  // Who is using the CPU, reduced once for both the band and the processor
+  // panel so the two can never name different consumers.
+  const consumerView = useMemo(() => buildConsumerView(summary?.cpu_consumers, cpuConsumers), [summary?.cpu_consumers, cpuConsumers]);
+  const containersCores = useMemo(
+    () => summariseContainers(summary?.containers ?? [], readContainerStates(containerState)).totalCPUCoresUsed,
+    [summary?.containers, containerState],
+  );
 
   const refreshInventories = useCallback(async (alive: () => boolean = () => true) => {
     // The UPS reports every minute and the VPN helper every thirty seconds:
@@ -206,7 +215,7 @@ export default function App() {
     // Container state belongs in this group, not the slow one: the docker
     // collector runs every 30s and the answer is "what is running right
     // now", which goes stale as fast as the rest of the live dashboard.
-    const [nextDisks, nextUpdates, nextHardwareIdentity, nextCPUTopology, nextUPS, nextTunnels, nextContainerState, nextVMs] = await Promise.all([
+    const [nextDisks, nextUpdates, nextHardwareIdentity, nextCPUTopology, nextUPS, nextTunnels, nextContainerState, nextVMs, nextCPUConsumers] = await Promise.all([
       fetchInventory(hostID, "disk"),
       fetchInventory(hostID, "package_update"),
       fetchInventory(hostID, "hardware_identity"),
@@ -219,6 +228,11 @@ export default function App() {
       // summary.vms, and a stale state next to a live percentage would
       // show a VM as shut off while it is visibly burning CPU.
       fetchInventory(hostID, "vm"),
+      // The full CPU consumer snapshot (ADR-0033): up to ten rows where the
+      // summary carries three. It polls live because it answers "who is
+      // using the CPU now"; the panel only uses it when its window is the
+      // summary's, so a lagging fetch can never mix two snapshots.
+      fetchInventory(hostID, "cpu_consumers"),
     ]);
     if (!alive() || hostIDRef.current !== hostID) return nextUpdates;
     setDisks(nextDisks);
@@ -229,6 +243,7 @@ export default function App() {
     setTunnels(nextTunnels);
     setContainerState(nextContainerState);
     setVMs(nextVMs);
+    setCPUConsumers(nextCPUConsumers);
     return nextUpdates;
   }, [hostID]);
 
@@ -287,6 +302,7 @@ export default function App() {
     setTunnels(null);
     setContainerState(null);
     setVMs(null);
+    setCPUConsumers(null);
     setShares(null);
     setShareUsage(null);
     setShareUsers(null);
@@ -675,6 +691,7 @@ export default function App() {
             disks={disks}
             temperature={cpuTemperature(summary.temperatures)}
             powerWatts={powerWatts(hardwareIdentity?.items.find((item) => item.id === "system")?.attrs.cpu_power_watts)}
+            consumers={consumerView}
           />
 
           {/* Three stacked columns rather than one column of full-width
@@ -684,7 +701,7 @@ export default function App() {
               is running, then what it stores and what has happened. */}
           <div className="overview-columns">
             <section className="overview-column" aria-label={t.columnSystemLabel}>
-              <CPUCorePanel cores={summary.cpu_cores} topology={cpuTopology} identity={hardwareIdentity} total={summary.cpu} temperatures={summary.temperatures} generatedAt={summary.generated_at} stop={collectorStop(summary, "cpu")} />
+              <CPUCorePanel cores={summary.cpu_cores} topology={cpuTopology} identity={hardwareIdentity} total={summary.cpu} temperatures={summary.temperatures} generatedAt={summary.generated_at} stop={collectorStop(summary, "cpu")} consumers={consumerView} containersCores={containersCores} />
               <MemoryPanel summary={summary} />
               {/* Receive up, transmit down, one shared scale. The hub only
                   reports host-wide totals, so there is no per-interface
@@ -709,7 +726,7 @@ export default function App() {
               <RunnersPanel runners={summary.runners} />
               <ServicesPanel services={summary.services} />
               <UnitVisibilityPanel key={hostID} hostID={hostID} />
-              <ContainerPanel containers={summary.containers ?? []} formatBytes={bytes} state={containerState} />
+              <ContainerPanel containers={summary.containers ?? []} formatBytes={bytes} state={containerState} hostBusyCores={consumerView?.state === "current" ? consumerView.hostBusyCores : null} />
               {/* "What is this host running" is the services column's
                   question, and a VM is the heavier half of the answer, so
                   the panel sits directly under the containers it is

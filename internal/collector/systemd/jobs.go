@@ -108,12 +108,12 @@ func buildJob(hostID string, row Unit, u unitProps, s serviceProps, t timerProps
 	if mainBelongsToInvocation(u, s) {
 		switch s.ExecMainCode {
 		case cldExited:
-			job.ExitCode = int(s.ExecMainState)
+			job.ExitCode = schema.KnownExitCode(int(s.ExecMainState))
 		case cldKilled, cldDumped:
 			// Same convention as bitacora-run: the signal's name and the
 			// shell's 128+N exit code.
 			job.Signal = syscall.Signal(s.ExecMainState).String()
-			job.ExitCode = 128 + int(s.ExecMainState)
+			job.ExitCode = schema.KnownExitCode(128 + int(s.ExecMainState))
 		}
 	}
 	// Status comes from Result even when it disagrees with the exit code

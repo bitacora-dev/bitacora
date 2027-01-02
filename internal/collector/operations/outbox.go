@@ -111,7 +111,7 @@ func (e outboxEvent) job(hostID string, nextExpected time.Time) schema.Job {
 	name := strings.TrimSuffix(e.Unit, ".service")
 	return schema.Job{ID: e.EventID, JobName: name, HostID: hostID, FinishedAt: e.RecordedAt,
 		StartedAt: e.RecordedAt.Add(-time.Duration(e.DurationMS) * time.Millisecond), DurationSecond: float64(e.DurationMS) / 1000,
-		Status: status(e.ExitStatus), ExitCode: e.ExitStatus, Trigger: "systemd-timer", NextExpected: nextExpected, Schema: schema.CurrentSchemaVersion}
+		Status: status(e.ExitStatus), ExitCode: schema.KnownExitCode(e.ExitStatus), Trigger: "systemd-timer", NextExpected: nextExpected, Schema: schema.CurrentSchemaVersion}
 }
 func status(exit int) schema.JobStatus {
 	if exit == 0 {

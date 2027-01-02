@@ -11,6 +11,27 @@ import (
 	"github.com/bitacora-dev/bitacora/proto/bitacorapb"
 )
 
+// hostColumns are added to a hosts table created before them.
+// capabilities_json is the capability object of the latest manifest
+// (ADR-0004), kept for ADR-0033 section 5.
+var hostColumns = []sqliteColumn{
+	{table: "hosts", name: "capabilities_json", decl: "TEXT"},
+}
+
+func scanHostCapabilities(row *sql.Row, hostID string) ([]byte, bool, error) {
+	var raw sql.NullString
+	if err := row.Scan(&raw); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("reading capabilities of host %s: %w", hostID, err)
+	}
+	if !raw.Valid || raw.String == "" {
+		return nil, false, nil
+	}
+	return []byte(raw.String), true, nil
+}
+
 var hostMigrations = []string{
 	`CREATE TABLE IF NOT EXISTS hosts (
 		id            TEXT PRIMARY KEY,

@@ -130,6 +130,10 @@ type Server struct {
 	// route always answers 404 — same "not wired everywhere yet" state
 	// as Metrics/Events had before real storage existed.
 	Inventories InventoryGetter
+	// Capabilities serves the capability object of each host's latest
+	// manifest, so /v1/summary can tell the cpu_consumers states apart
+	// (ADR-0033 section 5). Nil reports every host as not declaring it.
+	Capabilities HostCapabilitiesGetter
 	// WebUI is the built frontend (ADR-0001: React+Vite+Tailwind+uPlot,
 	// embedded via go:embed). Nil disables serving it — useful for
 	// testing the API in isolation.
@@ -572,6 +576,10 @@ type Summary struct {
 	// GitHub Actions runners (ADR-0031), with whether each is running a job.
 	// They follow the same visibility and staleness as Services.
 	Runners []RunnerSummary `json:"runners"`
+	// CPUConsumers is who consumed the CPU over the last window: a fixed
+	// extract of at most three consumers and the state the panel shows
+	// (ADR-0033). Never null.
+	CPUConsumers CPUConsumersSummary `json:"cpu_consumers"`
 }
 
 // EventHistory is a bounded page of historical events. Events are not pruned
@@ -1030,6 +1038,12 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	cpuConsumers, err := s.cpuConsumersSummary(r.Context(), hostID, now)
+	if err != nil {
+		http.Error(w, "querying cpu consumers", http.StatusInternalServerError)
+		return
+	}
+
 	summary := Summary{
 		HostID:                    hostID,
 		GeneratedAt:               now,
@@ -1075,6 +1089,7 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		ScheduledJobs: scheduled,
 		Services:      services,
 		Runners:       runners,
+		CPUConsumers:  cpuConsumers,
 	}
 	if summary.Events == nil {
 		summary.Events = []schema.Event{}
@@ -1149,6 +1164,9 @@ func (s *Server) handleInventory(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		http.Error(w, "no inventory reported for this host/kind", http.StatusNotFound)
 		return
+	}
+	if inv.Kind == schema.InventoryCPUConsumers {
+		inv = s.joinCPUConsumerContainers(r.Context(), inv)
 	}
 
 	w.Header().Set("Content-Type", "application/json")

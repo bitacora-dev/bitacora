@@ -34,15 +34,20 @@ const (
 	HwPstore           collector.Capability = "hw.pstore"
 	ContainerDocker    collector.Capability = "container.docker"
 	ContainerCgroupv2  collector.Capability = "container.cgroupv2"
-	NetTailscale       collector.Capability = "net.tailscale"
-	SecSelinux         collector.Capability = "sec.selinux"
-	SecApparmor        collector.Capability = "sec.apparmor"
-	PublicExposed      collector.Capability = "public.exposed"
-	ShareSMB           collector.Capability = "share.smb"
-	ShareNFS           collector.Capability = "share.nfs"
-	VMLibvirt          collector.Capability = "vm.libvirt"
-	NetWireguard       collector.Capability = "net.wireguard"
-	PowerUPS           collector.Capability = "power.ups"
+	// CPUConsumers is "this host can say who consumes the CPU" (ADR-0033):
+	// the cgroup v2 unified hierarchy with a readable root cpu.stat. It
+	// shares the detector with ContainerCgroupv2, never the name: that one
+	// promises containers, this one CPU attribution.
+	CPUConsumers  collector.Capability = "cpu.consumers"
+	NetTailscale  collector.Capability = "net.tailscale"
+	SecSelinux    collector.Capability = "sec.selinux"
+	SecApparmor   collector.Capability = "sec.apparmor"
+	PublicExposed collector.Capability = "public.exposed"
+	ShareSMB      collector.Capability = "share.smb"
+	ShareNFS      collector.Capability = "share.nfs"
+	VMLibvirt     collector.Capability = "vm.libvirt"
+	NetWireguard  collector.Capability = "net.wireguard"
+	PowerUPS      collector.Capability = "power.ups"
 )
 
 // All lists every capability the agent knows how to probe, in the order
@@ -65,6 +70,7 @@ var All = []collector.Capability{
 	HwPstore,
 	ContainerDocker,
 	ContainerCgroupv2,
+	CPUConsumers,
 	NetTailscale,
 	SecSelinux,
 	SecApparmor,

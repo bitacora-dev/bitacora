@@ -12,7 +12,15 @@ import (
 	"github.com/bitacora-dev/bitacora/internal/schema"
 )
 
-const jobSchemaVersion = 1
+// jobSchemaVersion 1 made finished_at, duration_seconds and exit_code
+// nullable; 2 adds finished_at_approximate (ADR-0034).
+const jobSchemaVersion = 2
+
+// sqliteJobSchemaV2 upgrades a version 1 jobs table in place.
+const sqliteJobSchemaV2 = `ALTER TABLE jobs ADD COLUMN finished_at_approximate INTEGER NOT NULL DEFAULT 0`
+
+// jobColumns is the column list every job read selects, in scanJob's order.
+const jobColumns = `id,job_name,host_id,started_at,finished_at,duration_seconds,status,exit_code,signal,stats_json,peer_host_id,trigger,next_expected,log_refs_json,schema,finished_at_approximate`
 
 var sqliteJobSchema = []string{
 	`CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, job_name TEXT NOT NULL, host_id TEXT NOT NULL, started_at INTEGER NOT NULL, finished_at INTEGER, duration_seconds REAL, status TEXT NOT NULL, exit_code INTEGER, signal TEXT, stats_json TEXT, peer_host_id TEXT, trigger TEXT, next_expected INTEGER, log_refs_json TEXT, schema INTEGER NOT NULL)`,
@@ -61,32 +69,46 @@ func migrateSQLiteJobs(db *sql.DB) error {
 		return err
 	}
 	fail := func(err error) error { _ = tx.Rollback(); return err }
-	var exists int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='jobs'`).Scan(&exists); err != nil {
+	if version < 1 {
+		if err := migrateSQLiteJobsToV1(tx); err != nil {
+			return fail(err)
+		}
+	}
+	if _, err := tx.Exec(sqliteJobSchemaV2); err != nil {
 		return fail(err)
-	}
-	if exists != 0 {
-		if _, err := tx.Exec(`ALTER TABLE jobs RENAME TO jobs_legacy_v0`); err != nil {
-			return fail(err)
-		}
-	}
-	for _, stmt := range sqliteJobSchema {
-		if _, err := tx.Exec(stmt); err != nil {
-			return fail(err)
-		}
-	}
-	if exists != 0 {
-		if _, err := tx.Exec(`INSERT INTO jobs (id,job_name,host_id,started_at,finished_at,duration_seconds,status,exit_code,signal,stats_json,schema) SELECT id,job_name,host_id,started_at,finished_at,duration_seconds,status,exit_code,signal,stats_json,schema FROM jobs_legacy_v0`); err != nil {
-			return fail(err)
-		}
-		if _, err := tx.Exec(`DROP TABLE jobs_legacy_v0`); err != nil {
-			return fail(err)
-		}
 	}
 	if _, err := tx.Exec(`INSERT INTO job_schema_migrations(version) VALUES (?)`, jobSchemaVersion); err != nil {
 		return fail(err)
 	}
 	return tx.Commit()
+}
+
+// migrateSQLiteJobsToV1 rebuilds a version 0 jobs table, whose end, duration
+// and exit code columns were NOT NULL, into the version 1 layout.
+func migrateSQLiteJobsToV1(tx *sql.Tx) error {
+	var exists int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='jobs'`).Scan(&exists); err != nil {
+		return err
+	}
+	if exists != 0 {
+		if _, err := tx.Exec(`ALTER TABLE jobs RENAME TO jobs_legacy_v0`); err != nil {
+			return err
+		}
+	}
+	for _, stmt := range sqliteJobSchema {
+		if _, err := tx.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	if exists != 0 {
+		if _, err := tx.Exec(`INSERT INTO jobs (id,job_name,host_id,started_at,finished_at,duration_seconds,status,exit_code,signal,stats_json,schema) SELECT id,job_name,host_id,started_at,finished_at,duration_seconds,status,exit_code,signal,stats_json,schema FROM jobs_legacy_v0`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DROP TABLE jobs_legacy_v0`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *SQLiteStore) InsertJob(ctx context.Context, job schema.Job) error {
@@ -109,7 +131,7 @@ func (s *SQLiteStore) InsertJob(ctx context.Context, job schema.Job) error {
 		// (jobs are reported running first, then terminal, through this same
 		// ingest path). Anything else that already exists is left as it is:
 		// terminal is final, and another host cannot rewrite this host's job.
-		_, err = db.ExecContext(ctx, `INSERT INTO jobs (id,job_name,host_id,started_at,finished_at,duration_seconds,status,exit_code,signal,stats_json,peer_host_id,trigger,next_expected,log_refs_json,schema) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET finished_at=excluded.finished_at,duration_seconds=excluded.duration_seconds,status=excluded.status,exit_code=excluded.exit_code,signal=excluded.signal,stats_json=CASE WHEN jobs.job_name IN ('refresh-package-cache','apply-pending-package-updates') THEN jobs.stats_json ELSE excluded.stats_json END,peer_host_id=excluded.peer_host_id,trigger=excluded.trigger,next_expected=excluded.next_expected,log_refs_json=excluded.log_refs_json,schema=excluded.schema WHERE jobs.status='running' AND jobs.host_id=excluded.host_id`, job.ID, job.JobName, job.HostID, job.StartedAt.UnixMilli(), job.FinishedAt.UnixMilli(), job.DurationSecond, string(job.Status), job.ExitCode, job.Signal, stats, job.PeerHostID, job.Trigger, nullableMillis(job.NextExpected), refs, job.Schema)
+		_, err = db.ExecContext(ctx, `INSERT INTO jobs (id,job_name,host_id,started_at,finished_at,duration_seconds,status,exit_code,signal,stats_json,peer_host_id,trigger,next_expected,log_refs_json,schema,finished_at_approximate) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET finished_at=excluded.finished_at,finished_at_approximate=excluded.finished_at_approximate,duration_seconds=excluded.duration_seconds,status=excluded.status,exit_code=excluded.exit_code,signal=excluded.signal,stats_json=CASE WHEN jobs.job_name IN ('refresh-package-cache','apply-pending-package-updates') THEN jobs.stats_json ELSE excluded.stats_json END,peer_host_id=excluded.peer_host_id,trigger=excluded.trigger,next_expected=excluded.next_expected,log_refs_json=excluded.log_refs_json,schema=excluded.schema WHERE jobs.status='running' AND jobs.host_id=excluded.host_id`, job.ID, job.JobName, job.HostID, job.StartedAt.UnixMilli(), nullableMillis(job.FinishedAt), nullableDuration(job), string(job.Status), nullableExitCode(job.ExitCode), job.Signal, stats, job.PeerHostID, job.Trigger, nullableMillis(job.NextExpected), refs, job.Schema, job.FinishedAtApproximate)
 		return err
 	})
 }
@@ -147,7 +169,7 @@ func (s *SQLiteStore) FinishJob(ctx context.Context, job schema.Job) error {
 		if err != nil {
 			return err
 		}
-		res, err := db.ExecContext(ctx, `UPDATE jobs SET finished_at=?,duration_seconds=?,status=?,exit_code=?,signal=?,stats_json=?,peer_host_id=?,trigger=?,next_expected=?,log_refs_json=?,schema=? WHERE id=? AND host_id=? AND status='running'`, job.FinishedAt.UnixMilli(), job.DurationSecond, string(job.Status), job.ExitCode, job.Signal, stats, job.PeerHostID, job.Trigger, nullableMillis(job.NextExpected), refs, job.Schema, job.ID, job.HostID)
+		res, err := db.ExecContext(ctx, `UPDATE jobs SET finished_at=?,duration_seconds=?,status=?,exit_code=?,signal=?,stats_json=?,peer_host_id=?,trigger=?,next_expected=?,log_refs_json=?,schema=?,finished_at_approximate=? WHERE id=? AND host_id=? AND status='running'`, nullableMillis(job.FinishedAt), nullableDuration(job), string(job.Status), nullableExitCode(job.ExitCode), job.Signal, stats, job.PeerHostID, job.Trigger, nullableMillis(job.NextExpected), refs, job.Schema, job.FinishedAtApproximate, job.ID, job.HostID)
 		if err != nil {
 			return err
 		}
@@ -182,7 +204,7 @@ func (s *SQLiteStore) ListJobs(ctx context.Context, from, to time.Time, hostID s
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.QueryContext(ctx, `SELECT id,job_name,host_id,started_at,finished_at,duration_seconds,status,exit_code,signal,stats_json,peer_host_id,trigger,next_expected,log_refs_json,schema FROM jobs WHERE host_id=? AND finished_at BETWEEN ? AND ? ORDER BY finished_at DESC`, hostID, from.UnixMilli(), to.UnixMilli())
+	rows, err := db.QueryContext(ctx, `SELECT `+jobColumns+` FROM jobs WHERE host_id=? AND (finished_at BETWEEN ? AND ? OR (finished_at IS NULL AND status='unknown' AND started_at BETWEEN ? AND ?)) ORDER BY COALESCE(finished_at, started_at) DESC`, hostID, from.UnixMilli(), to.UnixMilli(), from.UnixMilli(), to.UnixMilli())
 	if err != nil {
 		return nil, err
 	}
@@ -200,7 +222,7 @@ func (s *SQLiteStore) ListLatestJobs(ctx context.Context, hostID string, limit i
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.QueryContext(ctx, `SELECT id,job_name,host_id,started_at,finished_at,duration_seconds,status,exit_code,signal,stats_json,peer_host_id,trigger,next_expected,log_refs_json,schema FROM jobs WHERE (?='' OR host_id=?) ORDER BY COALESCE(finished_at, started_at) DESC, id DESC LIMIT ?`, hostID, hostID, limit)
+	rows, err := db.QueryContext(ctx, `SELECT `+jobColumns+` FROM jobs WHERE (?='' OR host_id=?) ORDER BY COALESCE(finished_at, started_at) DESC, id DESC LIMIT ?`, hostID, hostID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -218,7 +240,7 @@ func (s *SQLiteStore) LatestJobsByName(ctx context.Context, hostID string, names
 	}
 	jobs := []schema.Job{}
 	for _, name := range names {
-		row := db.QueryRowContext(ctx, `SELECT id,job_name,host_id,started_at,finished_at,duration_seconds,status,exit_code,signal,stats_json,peer_host_id,trigger,next_expected,log_refs_json,schema FROM jobs WHERE host_id=? AND job_name=? ORDER BY started_at DESC, id DESC LIMIT 1`, hostID, name)
+		row := db.QueryRowContext(ctx, `SELECT `+jobColumns+` FROM jobs WHERE host_id=? AND job_name=? ORDER BY started_at DESC, id DESC LIMIT 1`, hostID, name)
 		job, ok, err := scanJob(row)
 		if err != nil {
 			return nil, err
@@ -298,6 +320,23 @@ func marshalJobFields(job schema.Job) (string, string, error) {
 	return string(stats), string(refs), nil
 }
 
+// nullableExitCode stores a missing exit code as NULL, never as 0.
+func nullableExitCode(code *int) any {
+	if code == nil {
+		return nil
+	}
+	return *code
+}
+
+// nullableDuration stores no duration for a job whose end was not observed:
+// a duration that cannot be known is NULL, not 0 seconds.
+func nullableDuration(job schema.Job) any {
+	if job.FinishedAt.IsZero() {
+		return nil
+	}
+	return job.DurationSecond
+}
+
 func nullableMillis(t time.Time) any {
 	if t.IsZero() {
 		return nil
@@ -306,7 +345,7 @@ func nullableMillis(t time.Time) any {
 }
 
 func getSQLiteJob(ctx context.Context, db *sql.DB, hostID, jobID string) (schema.Job, bool, error) {
-	row := db.QueryRowContext(ctx, `SELECT id,job_name,host_id,started_at,finished_at,duration_seconds,status,exit_code,signal,stats_json,peer_host_id,trigger,next_expected,log_refs_json,schema FROM jobs WHERE id=? AND host_id=?`, jobID, hostID)
+	row := db.QueryRowContext(ctx, `SELECT `+jobColumns+` FROM jobs WHERE id=? AND host_id=?`, jobID, hostID)
 	return scanJob(row)
 }
 
@@ -333,7 +372,7 @@ func scanJob(row jobRow) (schema.Job, bool, error) {
 	var duration sql.NullFloat64
 	var exit sql.NullInt64
 	var signal, stats, peer, trigger, refs sql.NullString
-	err := row.Scan(&j.ID, &j.JobName, &j.HostID, &started, &finished, &duration, &j.Status, &exit, &signal, &stats, &peer, &trigger, &next, &refs, &j.Schema)
+	err := row.Scan(&j.ID, &j.JobName, &j.HostID, &started, &finished, &duration, &j.Status, &exit, &signal, &stats, &peer, &trigger, &next, &refs, &j.Schema, &j.FinishedAtApproximate)
 	if errors.Is(err, sql.ErrNoRows) {
 		return schema.Job{}, false, nil
 	}
@@ -348,7 +387,7 @@ func scanJob(row jobRow) (schema.Job, bool, error) {
 		j.DurationSecond = duration.Float64
 	}
 	if exit.Valid {
-		j.ExitCode = int(exit.Int64)
+		j.ExitCode = schema.KnownExitCode(int(exit.Int64))
 	}
 	if signal.Valid {
 		j.Signal = signal.String
@@ -375,6 +414,16 @@ func scanJob(row jobRow) (schema.Job, bool, error) {
 	return j, true, nil
 }
 
+// jobsEqual reports whether a replayed terminal job matches the stored one.
+// Exit codes compare by value, with a missing code equal only to another
+// missing code.
 func jobsEqual(a, b schema.Job) bool {
-	return a.ID == b.ID && a.HostID == b.HostID && a.Status == b.Status && a.FinishedAt.Equal(b.FinishedAt) && a.DurationSecond == b.DurationSecond && a.ExitCode == b.ExitCode && a.Signal == b.Signal
+	return a.ID == b.ID && a.HostID == b.HostID && a.Status == b.Status && a.FinishedAt.Equal(b.FinishedAt) && a.FinishedAtApproximate == b.FinishedAtApproximate && a.DurationSecond == b.DurationSecond && exitCodesEqual(a.ExitCode, b.ExitCode) && a.Signal == b.Signal
+}
+
+func exitCodesEqual(a, b *int) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
 }

@@ -126,7 +126,7 @@ func (c *Collector) Collect(_ context.Context, sink collector.Sink) error {
 				return err
 			}
 			now := time.Now().UTC()
-			job := schema.Job{ID: id, JobName: string(request.Operation), HostID: c.hostID, StartedAt: now, FinishedAt: now, Status: schema.JobFailed, ExitCode: 1, Trigger: "package-action-rejected", Schema: schema.CurrentSchemaVersion}
+			job := schema.Job{ID: id, JobName: string(request.Operation), HostID: c.hostID, StartedAt: now, FinishedAt: now, Status: schema.JobFailed, ExitCode: schema.KnownExitCode(1), Trigger: "package-action-rejected", Schema: schema.CurrentSchemaVersion}
 			if err := appendJob(sink, job); err != nil {
 				return err
 			}
@@ -143,7 +143,7 @@ func (c *Collector) Collect(_ context.Context, sink collector.Sink) error {
 		job := schema.Job{ID: result.ID, JobName: string(result.Operation), HostID: c.hostID,
 			StartedAt: result.StartedAt, FinishedAt: result.FinishedAt,
 			DurationSecond: result.FinishedAt.Sub(result.StartedAt).Seconds(),
-			Status:         terminalStatus(result.Status), ExitCode: result.ExitCode,
+			Status:         terminalStatus(result.Status), ExitCode: schema.KnownExitCode(result.ExitCode),
 			Trigger: "systemd-path", Schema: schema.CurrentSchemaVersion}
 		if !result.Executed {
 			job.Trigger = "package-action-rejected"

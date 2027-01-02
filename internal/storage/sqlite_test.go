@@ -187,3 +187,111 @@ func TestMonthsBetween_MonthEndStartsDoNotSkipMonths(t *testing.T) {
 		})
 	}
 }
+
+// An inventory.db and a hosts.db written before ADR-0033 lack the header,
+// window and capability columns; opening them must add the columns, keep
+// the stored rows and accept a measurement inventory.
+func TestSQLiteStore_MigratesPreADR0033Databases(t *testing.T) {
+	dir := t.TempDir()
+	legacy, err := sql.Open("sqlite", filepath.Join(dir, "inventory.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`CREATE TABLE inventories (host_id TEXT NOT NULL, kind TEXT NOT NULL, reported_at INTEGER NOT NULL, schema INTEGER NOT NULL, items_json TEXT NOT NULL, PRIMARY KEY (host_id, kind))`,
+		`INSERT INTO inventories VALUES ('host-a', 'share', 1, 1, '[{"id":"isos","name":"ISOs"}]')`,
+	} {
+		if _, err := legacy.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	legacy.Close()
+	legacyHosts, err := sql.Open("sqlite", filepath.Join(dir, "hosts.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacyHosts.Exec(`CREATE TABLE hosts (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', hostname TEXT NOT NULL DEFAULT '', agent_version TEXT NOT NULL DEFAULT '', last_seen_at INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	legacyHosts.Close()
+
+	s, err := NewSQLiteStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	got, ok, err := s.GetInventory(ctx, "host-a", "share")
+	if err != nil || !ok || got.Items[0].ID != "isos" {
+		t.Fatalf("legacy row: %+v ok=%t err=%v", got, ok, err)
+	}
+	if err := s.UpsertInventory(ctx, sampleCPUConsumers("host-a", time.Date(2026, 12, 30, 10, 0, 30, 0, time.UTC), "init.scope")); err != nil {
+		t.Fatalf("measurement inventory on a migrated db: %v", err)
+	}
+	if err := s.RecordHostCapabilities(ctx, "host-a", []byte(`{}`)); err != nil {
+		t.Fatalf("capabilities on a migrated hosts db: %v", err)
+	}
+}
+
+// jobNullColumns reports whether finished_at and exit_code are SQL NULL for
+// a stored job: the conformance suite checks the column, not only the Go
+// value, so a sentinel such as 0 or the zero instant cannot pass for NULL.
+func (s *SQLiteStore) jobNullColumns(ctx context.Context, hostID, jobID string) (bool, bool, error) {
+	db, err := s.jobsDatabase()
+	if err != nil {
+		return false, false, err
+	}
+	var finishedNull, exitNull bool
+	err = db.QueryRowContext(ctx, `SELECT finished_at IS NULL, exit_code IS NULL FROM jobs WHERE id=? AND host_id=?`, jobID, hostID).Scan(&finishedNull, &exitNull)
+	return finishedNull, exitNull, err
+}
+
+// A jobs.db created before ADR-0034 (schema version 1) gains the
+// finished_at_approximate column without losing or altering its rows.
+func TestSQLiteStore_MigratesVersionOneJobsToApproximateEnd(t *testing.T) {
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "jobs.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range append([]string{`CREATE TABLE job_schema_migrations (version INTEGER PRIMARY KEY)`, `INSERT INTO job_schema_migrations(version) VALUES (1)`}, sqliteJobSchema...) {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO jobs (id,job_name,host_id,started_at,finished_at,duration_seconds,status,exit_code,schema) VALUES ('v1','backup','host-a',1000,2000,1,'failed',3,1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := NewSQLiteStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, ok, err := s.GetJob(context.Background(), "host-a", "v1")
+	if err != nil || !ok || job.Status != schema.JobFailed || job.ExitCode == nil || *job.ExitCode != 3 || job.FinishedAtApproximate {
+		_ = s.Close()
+		t.Fatalf("version 1 job was not preserved: job=%+v ok=%t err=%v", job, ok, err)
+	}
+	approx := sampleRunningJob("v2", time.UnixMilli(5000).UTC(), "host-a")
+	approx.Status, approx.FinishedAt, approx.FinishedAtApproximate = schema.JobKilled, time.UnixMilli(6000).UTC(), true
+	if err := s.InsertJob(context.Background(), approx); err != nil {
+		_ = s.Close()
+		t.Fatalf("writing the new column after migrating: %v", err)
+	}
+	// Reopening an already-migrated database is a no-op.
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := NewSQLiteStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s2.Close() })
+	got, ok, err := s2.GetJob(context.Background(), "host-a", "v2")
+	if err != nil || !ok || !got.FinishedAtApproximate {
+		t.Fatalf("approximate end lost after reopening: job=%+v ok=%t err=%v", got, ok, err)
+	}
+}

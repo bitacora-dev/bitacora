@@ -25,7 +25,7 @@ func (s *PostgresStore) FleetInventories(ctx context.Context) ([]schema.Inventor
 }
 
 func fleetInventories(ctx context.Context, db *sql.DB) ([]schema.Inventory, error) {
-	rows, err := db.QueryContext(ctx, `SELECT host_id, kind, reported_at, schema, items_json FROM inventories WHERE kind IN ('hardware_identity','package_update','disk','scheduled_job','systemd_service')`)
+	rows, err := db.QueryContext(ctx, inventorySelect+` WHERE kind IN ('hardware_identity','package_update','disk','scheduled_job','systemd_service')`)
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +56,7 @@ func (s *PostgresStore) FleetLatestJobs(ctx context.Context) ([]schema.Job, erro
 }
 
 func fleetLatestJobs(ctx context.Context, db *sql.DB) ([]schema.Job, error) {
-	rows, err := db.QueryContext(ctx, `SELECT id,job_name,host_id,started_at,finished_at,duration_seconds,status,exit_code,signal,stats_json,peer_host_id,trigger,next_expected,log_refs_json,schema FROM (SELECT *, row_number() OVER (PARTITION BY host_id, job_name ORDER BY started_at DESC, id DESC) AS rn FROM jobs) ranked WHERE rn = 1`)
+	rows, err := db.QueryContext(ctx, `SELECT `+jobColumns+` FROM (SELECT *, row_number() OVER (PARTITION BY host_id, job_name ORDER BY started_at DESC, id DESC) AS rn FROM jobs) ranked WHERE rn = 1`)
 	if err != nil {
 		return nil, err
 	}

@@ -66,6 +66,18 @@ type Buffer struct {
 	active   *segmentWriter
 	sealed   []sealedSegment // oldest first
 	totalLen int             // count of unacked items across all segments, for quick empty checks
+
+	// pendingMeasurement is the sequence of the one buffered snapshot of
+	// each measurement inventory kind (ADR-0033, amendment 6 to ADR-0008).
+	// A new snapshot of the same kind replaces it.
+	pendingMeasurement map[schema.InventoryKind]uint64
+	// superseded holds the sequences of measurement snapshots a newer one
+	// of the same kind replaced while they were still buffered. They stay
+	// on disk, are skipped by every read, and are dropped for good when
+	// their segment is sealed or acknowledged; Open coalesces them after a
+	// crash. Marking instead of rewriting keeps a snapshot Append at one
+	// write and one fsync, however full the active segment is.
+	superseded map[uint64]struct{}
 }
 
 type sealedSegment struct {
@@ -114,6 +126,10 @@ func Open(dir string, opts ...Option) (*Buffer, error) {
 		_ = b.closeLock()
 		return nil, fmt.Errorf("recovering buffer at %s: %w", dir, err)
 	}
+	if err := b.coalesceMeasurementsLocked(); err != nil {
+		_ = b.closeLock()
+		return nil, fmt.Errorf("coalescing measurement snapshots at %s: %w", dir, err)
+	}
 	return b, nil
 }
 
@@ -129,7 +145,7 @@ func (b *Buffer) Close() error {
 	if b.active == nil {
 		return b.closeLock()
 	}
-	seg, err := b.active.seal()
+	seg, err := b.sealActiveLocked()
 	if err != nil {
 		closeErr = err
 	} else {
@@ -175,6 +191,13 @@ func (b *Buffer) closeLock() error {
 // Append durably writes item to the WAL, assigning it the next sequence
 // number, and returns that sequence. It fsyncs before returning: a crash
 // immediately after Append returns must not lose the item.
+//
+// A measurement inventory (schema.InventoryKind.IsMeasurement) replaces the
+// pending snapshot of its kind instead of queuing behind it: after a long
+// outage only the newest one is worth sending (ADR-0033, amendment 6 to
+// ADR-0008). The new snapshot is written and fsynced like any item; the
+// old one is only marked superseded in memory, so a crash leaves both on
+// disk and Open coalesces them.
 func (b *Buffer) Append(item Item) (uint64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -194,24 +217,128 @@ func (b *Buffer) Append(item Item) (uint64, error) {
 		return 0, err
 	}
 	b.totalLen++
+	b.replaceMeasurementLocked(item)
 
 	if b.active.rawBytes >= b.segmentBytes {
-		seg, err := b.active.seal()
+		seg, err := b.sealActiveLocked()
 		if err != nil {
 			return 0, err
 		}
 		b.sealed = append(b.sealed, seg)
 		b.active = nil
 	}
-
 	return item.Seq, nil
+}
+
+// sealActiveLocked seals the active segment without the snapshots marked
+// superseded: sealing rewrites the whole segment anyway, so dropping them
+// costs nothing there.
+func (b *Buffer) sealActiveLocked() (sealedSegment, error) {
+	if len(b.superseded) > 0 {
+		kept := b.active.items[:0]
+		for _, it := range b.active.items {
+			if _, ok := b.superseded[it.Seq]; ok {
+				delete(b.superseded, it.Seq)
+				b.totalLen--
+				continue
+			}
+			kept = append(kept, it)
+		}
+		b.active.items = kept
+	}
+	return b.active.seal()
+}
+
+// isSupersededLocked reports whether seq is a snapshot a newer one of the
+// same measurement kind replaced: reads skip it.
+func (b *Buffer) isSupersededLocked(seq uint64) bool {
+	_, ok := b.superseded[seq]
+	return ok
+}
+
+// replaceMeasurementLocked records item as the pending snapshot of its
+// measurement kind and marks the one it supersedes, if still buffered.
+func (b *Buffer) replaceMeasurementLocked(item Item) {
+	if item.Inventory == nil || !item.Inventory.Kind.IsMeasurement() {
+		return
+	}
+	if b.pendingMeasurement == nil {
+		b.pendingMeasurement = make(map[schema.InventoryKind]uint64)
+	}
+	kind := item.Inventory.Kind
+	prev, ok := b.pendingMeasurement[kind]
+	b.pendingMeasurement[kind] = item.Seq
+	if !ok || prev == item.Seq || !b.holdsSeqLocked(prev) {
+		return
+	}
+	if b.superseded == nil {
+		b.superseded = make(map[uint64]struct{})
+	}
+	b.superseded[prev] = struct{}{}
+}
+
+// holdsSeqLocked reports whether seq can still be in the buffer: within
+// the range of some segment. A false positive only costs removeItemLocked
+// a segment scan.
+func (b *Buffer) holdsSeqLocked(seq uint64) bool {
+	if b.active != nil {
+		for _, it := range b.active.items {
+			if it.Seq == seq {
+				return true
+			}
+		}
+	}
+	for _, seg := range b.sealed {
+		if seq >= seg.minSeq && seq <= seg.maxSeq {
+			return true
+		}
+	}
+	return false
+}
+
+// coalesceMeasurementsLocked runs once at Open: it keeps the newest
+// buffered snapshot of each measurement kind and removes the rest, so a
+// crash between Append's write and its removal, or a buffer written by an
+// agent that predates the rule, still leaves one pending snapshot per kind.
+func (b *Buffer) coalesceMeasurementsLocked() error {
+	seen := make(map[schema.InventoryKind][]uint64)
+	visit := func(items []Item) {
+		for _, it := range items {
+			if it.Inventory != nil && it.Inventory.Kind.IsMeasurement() {
+				seen[it.Inventory.Kind] = append(seen[it.Inventory.Kind], it.Seq)
+			}
+		}
+	}
+	for _, seg := range b.sealed {
+		items, err := readSealedSegment(seg.path)
+		if err != nil {
+			return err
+		}
+		visit(items)
+	}
+	if b.active != nil {
+		visit(b.active.items)
+	}
+	for kind, seqs := range seen {
+		newest := seqs[len(seqs)-1]
+		for _, seq := range seqs[:len(seqs)-1] {
+			if err := b.removeItemLocked(seq); err != nil {
+				return err
+			}
+		}
+		if b.pendingMeasurement == nil {
+			b.pendingMeasurement = make(map[schema.InventoryKind]uint64)
+		}
+		b.pendingMeasurement[kind] = newest
+	}
+	return nil
 }
 
 // Len returns how many unacknowledged items are currently buffered.
 func (b *Buffer) Len() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.totalLen
+	return b.totalLen - len(b.superseded)
 }
 
 // segmentPaths returns every segment file (sealed, in order, then the

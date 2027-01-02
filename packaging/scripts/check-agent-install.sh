@@ -125,12 +125,13 @@ totp() { # the current TOTP code for $totp_secret (RFC 6238, SHA-1, 30 s, 6 digi
 import base64, hashlib, hmac, struct, sys, time
 secret = sys.argv[1]
 key = base64.b32decode(secret + "=" * (-len(secret) % 8), casefold=True)
-digest = hmac.new(key, struct.pack(">Q", int(time.time()) // 30), hashlib.sha1).digest()
+digest = hmac.new(key, struct.pack(">Q", int(sys.argv[2])), hashlib.sha1).digest()
 offset = digest[-1] & 15
-print("%06d" % ((struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF) % 1000000))' "$totp_secret"
+print("%06d" % ((struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF) % 1000000))' "$totp_secret" "$1"
 }
+setup_step=$(( $(date +%s) / 30 ))
 curl -fsS -o /dev/null -H 'Content-Type: application/json' \
-  -d "{\"token\":\"$install_token\",\"enrollment_id\":\"$enrollment_id\",\"totp\":\"$(totp)\"}" "$HUB/auth/setup/complete" ||
+  -d "{\"token\":\"$install_token\",\"enrollment_id\":\"$enrollment_id\",\"totp\":\"$(totp "$setup_step")\"}" "$HUB/auth/setup/complete" ||
   fail "setup could not be completed"
 pass "first-run setup completed"
 
@@ -143,8 +144,16 @@ assert_eq "anonymous POST /v1/devices/pair is refused" \
 # Sign in as an operator does: local login with password and TOTP. The session
 # is a cookie, kept in a jar for every request below.
 JAR=$work/session.jar
+step "wait for a later TOTP step before signing in"
+for ((waited=0; waited<40; waited++)); do
+  login_step=$(( $(date +%s) / 30 ))
+  (( login_step > setup_step )) && break
+  sleep 1
+done
+(( login_step > setup_step )) || fail "TOTP step did not advance within 40 seconds"
+pass "TOTP step advanced after ${waited}s"
 curl -fsS -o /dev/null -c "$JAR" -H 'Content-Type: application/json' \
-  -d "{\"username\":\"ci\",\"password\":\"$password\",\"totp\":\"$(totp)\"}" "$HUB/auth/local/login" ||
+  -d "{\"username\":\"ci\",\"password\":\"$password\",\"totp\":\"$(totp "$login_step")\"}" "$HUB/auth/local/login" ||
   fail "local login with password and TOTP failed"
 assert_eq "GET /v1/auth/session reports the signed-in session" \
   "$(curl -fsS -b "$JAR" "$HUB/v1/auth/session" | json 'd["authenticated"]')" True
@@ -384,6 +393,40 @@ for h in json.load(sys.stdin):
 done
 [ -n "$reported" ] || fail "host $host_id never reported to the hub (GET /v1/hosts)"
 pass "host $host_id appears in GET /v1/hosts and has reported (last_seen_at $reported)"
+
+# ADR-0004: the agent posts its capability manifest at start, retrying until
+# the hub accepts it, and the hub records the hostname and agent version from
+# it. Both stay empty when the hub does not mount /v1/manifest: the agent then
+# logs "hub does not accept manifests (404 ...)" and keeps collecting.
+# The journal is read into a variable before grep sees it: piping it into an
+# early-exiting "grep -q" under pipefail can fail through SIGPIPE and turn a
+# delivery error into a pass.
+agent_journal() {
+  journalctl --no-pager -o cat _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value bitacora-agent.service)"
+}
+manifest=""
+for _ in $(seq 1 30); do
+  manifest=$(curl -fsS -H "Authorization: Bearer $device_token" "$HUB/v1/hosts" | python3 -c '
+import json, sys
+for h in json.load(sys.stdin):
+    if h.get("id") == sys.argv[1] and h.get("hostname") and h.get("agent_version"):
+        print(h["hostname"] + " " + h["agent_version"])
+' "$host_id")
+  [ -n "$manifest" ] && break
+  sleep 2
+done
+journal=$(agent_journal)
+manifest_log=$(printf '%s\n' "$journal" | grep -i manifest || true)
+[ -n "$manifest" ] || { printf '%s\n' "$manifest_log"; fail "the hub recorded no manifest (hostname, agent_version) for $host_id"; }
+pass "the hub recorded the agent's manifest ($manifest)"
+# A transient failure before the hub was ready is allowed; the last manifest
+# line the agent logged must be the delivery.
+last_manifest_line=$(printf '%s\n' "$manifest_log" | tail -n 1)
+case "$last_manifest_line" in
+  *"manifest delivered to hub"*) ;;
+  *) printf '%s\n' "$manifest_log"; fail "the agent did not log its manifest delivery" ;;
+esac
+pass "the agent delivered its manifest without an error"
 assert_eq "installed bitacora-agent is the kit's build" \
   "$(sha256sum /usr/bin/bitacora-agent | awk '{print $1}')" \
   "$(tar -xzOf "$work/kit.tar.gz" SHA256SUMS | awk '$2 == "bin/bitacora-agent" {print $1}')"

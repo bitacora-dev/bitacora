@@ -39,6 +39,7 @@ import LoginPanel from "./components/LoginPanel";
 import SetupPanel from "./components/SetupPanel";
 import EventHistoryPanel, { HISTORY_PAGE_SIZE, historyFailureFrom, historyRangeProblem, type HistoryFailure } from "./components/EventHistoryPanel";
 import { collectorStop } from "./components/CollectorStopNote";
+import { hostLabel } from "./hostLabel";
 
 const POLL_INTERVAL_MS = 10_000;
 // Shares, accounts, and share sizes are collected every five minutes, five
@@ -558,7 +559,7 @@ export default function App() {
                   {hosts.map((host) => (
                     <li key={host.id}>
                       <button type="button" className="server-list-item" onClick={() => goToHost(host.id)}>
-                        <strong>{host.name || host.hostname || host.id}</strong>
+                        <strong>{hostLabel(host)}</strong>
                         <span>{hostReporting(host.last_seen_at) === "reporting" ? t.serverReporting : hostReporting(host.last_seen_at) === "stale" ? t.serverStale : t.serverUnknown}</span>
                       </button>
                     </li>

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Host, Inventory } from "../api";
+import { hostLabel } from "../hostLabel";
 import { useTranslation } from "../i18n";
 import { ageSeconds, formatAge } from "../relativeTime";
 import { pendingUpdateItems, type LoadAverage, type SystemIdentity, type UptimeParts } from "../overview";
@@ -79,7 +80,7 @@ export default function HostBar({
   onSelectHost,
 }: Props) {
   const { t, intlTag } = useTranslation();
-  const name = host?.name || host?.hostname || hostID;
+  const name = host ? hostLabel(host) : hostID;
   const lastSeenAge = formatAge(lastSeenAt, intlTag);
   // Absent inventory is "the collector has not reported", which is not
   // "nothing is pending": the count only appears once a list exists.
@@ -101,7 +102,7 @@ export default function HostBar({
             onChange={(event) => onSelectHost(event.target.value)}
           >
             {hosts.map((entry) => (
-              <option key={entry.id} value={entry.id}>{hostOptionLabel(entry)}</option>
+              <option key={entry.id} value={entry.id}>{hostLabel(entry)}</option>
             ))}
           </select>
         )}
@@ -201,14 +202,4 @@ export function HostFreshness({ sampleAt }: { sampleAt: string | null }) {
       {stale && <span className="host-bar-freshness-note">{t.hostStale}</span>}
     </p>
   );
-}
-
-// hostOptionLabel names a host in the selector. The operator's name wins.
-// A hostname comes from the agent's own manifest, so any agent can choose
-// it and two agents can send the same one: the last six characters of the
-// host id (the random part of the ULID) go beside it.
-export function hostOptionLabel(entry: Host): string {
-  if (entry.name) return entry.name;
-  if (entry.hostname) return `${entry.hostname} · ${entry.id.slice(-6)}`;
-  return entry.id;
 }

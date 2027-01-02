@@ -189,6 +189,33 @@ it ships a first tagged release.
   capabilities without an agent restart. A 404 from a hub older than the
   manifest route is asked again hourly; one log line per change of
   delivery state.
+- The hub also refuses, with the same fixed 400 texts, a manifest
+  `hostname` or `agent_version` that would show as a blank or invisible
+  label: empty after trimming white space, a space separator other than the
+  plain ASCII space (no-break, em, ideographic...), private-use or
+  unassigned code points (including noncharacters such as U+FFFE), and the
+  blank-looking letters U+115F, U+1160, U+2800, U+3164 and U+FFA0. One
+  ASCII space between visible characters stays allowed in both fields.
+  Bounds are unchanged (253 / 64 bytes). The capability entry cap now counts
+  keys as sent, so a key repeated 200 times is refused instead of counting
+  once. A blank hostname stored before this change stays stored until the
+  agent sends an accepted one; the panel labels such a host by its id.
+- Every place the panel names a host (server list, fleet overview cards,
+  host bar, host selector, add-server and replace-server panel) uses one
+  rule: the operator-set name alone; otherwise the agent-reported hostname
+  with the last six characters of the host id beside it, so two agents
+  sending the same hostname no longer look identical; otherwise the host
+  id. A hostname blank after trimming counts as absent. Replacing a server
+  no longer sends its agent-reported hostname as the new enrollment's
+  name. The six-character suffix is random only for the ULID-style ids the
+  hub mints today; an older id can end in a predictable suffix.
+- The agent's manifest client no longer follows redirects: a 3xx is a
+  refusal, so a redirect to another host neither receives the manifest nor
+  turns that host's 2xx into a delivery. The hourly re-send is spread over
+  30–60 minutes like the retries, so agents started together do not reach
+  the hub in the same instant. The `cpu_consumers` capability reason served
+  by `/v1/summary` drops format characters, line and paragraph separators
+  and private-use characters, as well as control characters.
 - A collector disabled at runtime (third consecutive hard timeout,
   ADR-0007) now comes back on its own (ADR-0036): the agent retries it with
   a single `Collect` 5 minutes after the disable, doubling the wait after

@@ -1,5 +1,6 @@
 import type { FleetHost } from "../api";
 import { formatBytes } from "../bytes";
+import { hostLabel } from "../hostLabel";
 import { useTranslation } from "../i18n";
 import type { Dictionary } from "../i18n/types";
 import { formatAge, formatSpan } from "../relativeTime";
@@ -41,7 +42,7 @@ export default function FleetOverview({ hosts, onSelect, staleSince }: Props) {
       const current = host.reporting === "reporting" && !host.revoked;
       const tone = host.revoked ? "revoked" : host.reporting !== "reporting" ? host.reporting : fault ? "fault" : pending ? "pending" : "ok";
       const state = { revoked: t.serverRevoked, stale: t.serverStale, unknown: t.serverUnknown, fault: t.fleetAttention, pending: t.fleetPending, ok: t.serverReporting }[tone];
-      const name = host.name || host.hostname || host.id;
+      const name = hostLabel(host);
       const age = formatAge(host.sample_at, intlTag);
       const readings = [host.cpu_percent, host.memory_percent, host.storage_percent, host.network_in, host.network_out, host.uptime_seconds];
       // A host that never reported has nothing to show; a stale or revoked

@@ -9,10 +9,10 @@ import {
   newServerState,
   remainingMinutes,
   servedOverHTTPS,
-  serverLabel,
   type FlowTiming,
   type ReportState,
 } from "../agentInstall";
+import { hostLabel } from "../hostLabel";
 import { useTranslation } from "../i18n";
 import { startPolling } from "../polling";
 
@@ -58,6 +58,15 @@ interface Issued {
   name: string;
 }
 
+// enrollmentName is the name sent with a new enrollment code. A new server
+// gets the name typed in the form. A replaced server keeps its operator's
+// name and nothing else: its agent-reported hostname is not turned into an
+// operator name, which would hide the short id the panel shows beside a
+// hostname (see hostLabel). The hub keeps an existing host's name anyway.
+export function enrollmentName(replaceHost: Host | null, typed: string): string {
+  return replaceHost ? (replaceHost.name?.trim() ?? "") : typed.trim();
+}
+
 // ADR-0032's "Add server": asks the hub for a single-use enrollment code and
 // shows one command that installs and enrolls the agent, then watches
 // GET /v1/hosts until the new server reports. The permanent ingest token is
@@ -100,7 +109,7 @@ export default function AddServerPanel({ onClose, onViewHost, pollIntervalMs, re
     setError(null);
     setCopyStatus("idle");
     try {
-      const trimmed = replaceHost ? (replaceHost.name || replaceHost.hostname || "") : name.trim();
+      const trimmed = enrollmentName(replaceHost, name);
       const enrollment = await createEnrollment(trimmed || undefined, replaceHost?.id);
       // The kit is only known from this response, so a hub without it
       // spends a code that is never shown; it expires unused.
@@ -152,7 +161,7 @@ export default function AddServerPanel({ onClose, onViewHost, pollIntervalMs, re
       pending={pending}
       error={error}
       copyStatus={copyStatus}
-      replaceName={replaceHost ? (replaceHost.name || replaceHost.hostname || replaceHost.id) : null}
+      replaceName={replaceHost ? hostLabel(replaceHost) : null}
       onNameChange={setName}
       onGenerate={() => { void generate(); }}
       onCopy={() => { void copy(); }}
@@ -285,9 +294,9 @@ export function AddServerView({
           <h3 id="add-server-status" className="text-xs font-medium uppercase tracking-wide text-neutral-400">{t.reportStatusHeading}</h3>
           <p role="status" className={`text-sm ${command.report.kind === "reporting" ? "text-emerald-300" : "text-neutral-300"}`} data-report={command.report.kind}>
             {command.report.kind === "reporting"
-              ? t.reportReporting(serverLabel(command.report.host))
+              ? t.reportReporting(hostLabel(command.report.host))
               : command.report.kind === "enrolled"
-                ? t.reportEnrolled(serverLabel(command.report.host))
+                ? t.reportEnrolled(hostLabel(command.report.host))
                 : command.timing.expired
                   ? t.reportNoServer
                   : t.reportWaiting}

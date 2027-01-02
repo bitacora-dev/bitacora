@@ -220,6 +220,23 @@ func TestManifestRouteRejectsHostileIdentityValues(t *testing.T) {
 		{"line separator in hostname", manifestJSON(t, "host-a", marker+"\u2028web-01", "1.2.3", nil)},
 		{"invalid UTF-8 in hostname", []byte(`{"host_id":"host-a","hostname":"web-` + "\xff\xfe" + `01","agent_version":"1.2.3"}`)},
 		{"lone surrogate escape in hostname", []byte(`{"host_id":"host-a","hostname":"web-\ud800-01","agent_version":"1.2.3"}`)},
+		// Values that render as a blank or invisible label in the panel.
+		{"spaces-only hostname", manifestJSON(t, "host-a", "   ", "1.2.3", nil)},
+		{"spaces-only agent_version", manifestJSON(t, "host-a", "web-01", "  ", nil)},
+		{"no-break space hostname", manifestJSON(t, "host-a", "\u00a0", "1.2.3", nil)},
+		{"no-break space inside hostname", manifestJSON(t, "host-a", marker+"web\u00a0-01", "1.2.3", nil)},
+		{"em space inside agent_version", manifestJSON(t, "host-a", "web-01", marker+"1.2\u20033", nil)},
+		{"ideographic space hostname", manifestJSON(t, "host-a", "\u3000", "1.2.3", nil)},
+		{"Hangul filler hostname", manifestJSON(t, "host-a", "\u3164", "1.2.3", nil)},
+		{"halfwidth Hangul filler hostname", manifestJSON(t, "host-a", "\uffa0", "1.2.3", nil)},
+		{"Hangul choseong filler hostname", manifestJSON(t, "host-a", "\u115f", "1.2.3", nil)},
+		{"Hangul jungseong filler hostname", manifestJSON(t, "host-a", "\u1160", "1.2.3", nil)},
+		{"braille blank hostname", manifestJSON(t, "host-a", "\u2800", "1.2.3", nil)},
+		{"braille blank inside agent_version", manifestJSON(t, "host-a", "web-01", marker+"1.2.3\u2800", nil)},
+		{"private use hostname", manifestJSON(t, "host-a", "\ue000", "1.2.3", nil)},
+		{"supplementary private use in hostname", manifestJSON(t, "host-a", marker+"web-01\U000f0000", "1.2.3", nil)},
+		{"unassigned code point in hostname", manifestJSON(t, "host-a", marker+"web-01\u0378", "1.2.3", nil)},
+		{"noncharacter in agent_version", manifestJSON(t, "host-a", "web-01", marker+"1.2.3\ufffe", nil)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			status, text := postRawManifest(t, baseURL, "agent-token-a", tc.body)
@@ -255,7 +272,10 @@ func TestManifestRouteAcceptsRealisticIdentityValues(t *testing.T) {
 	for _, tc := range []struct{ hostname, version string }{
 		{strings.Repeat("a", 253), strings.Repeat("9", 64)},
 		{"estación-01.example.net", "0.9.0-rc.1+build.7"},
+		// One plain ASCII space inside the value is a visible gap between
+		// visible characters, so it stays allowed in both fields.
 		{"web 01", "1.2.3"},
+		{"web-02", "1.2.3 beta"},
 	} {
 		status, text := postRawManifest(t, baseURL, "agent-token-a", manifestJSON(t, "host-a", tc.hostname, tc.version, nil))
 		if status != http.StatusNoContent {
@@ -335,5 +355,30 @@ func TestManifestRouteAnswers413ForAnOversizedBody(t *testing.T) {
 	status, text := postRawManifest(t, baseURL, "agent-token-a", body)
 	if status != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status = %d (%q), want 413", status, text)
+	}
+}
+
+// TestManifestRouteCountsDuplicateCapabilityKeys: the entry cap counts the
+// keys as sent, not the map they decode into, so repeating one key 200
+// times cannot slip past MaxManifestCapabilities.
+func TestManifestRouteCountsDuplicateCapabilityKeys(t *testing.T) {
+	h, err := newHub(t.TempDir())
+	if err != nil {
+		t.Fatalf("newHub: %v", err)
+	}
+	defer h.Close()
+	if err := h.tokens.AddToken("host-a", "agent-token-a"); err != nil {
+		t.Fatalf("adding token: %v", err)
+	}
+	baseURL := serveHubListener(t, h)
+
+	entries := make([]string, 200)
+	for i := range entries {
+		entries[i] = `"cpu.consumers":{"available":false}`
+	}
+	body := []byte(`{"host_id":"host-a","hostname":"web-01","agent_version":"1.2.3","capabilities":{` + strings.Join(entries, ",") + `}}`)
+	status, text := postRawManifest(t, baseURL, "agent-token-a", body)
+	if status != http.StatusBadRequest {
+		t.Fatalf("status = %d (%q), want 400 for 200 duplicate capability keys", status, text)
 	}
 }

@@ -221,3 +221,14 @@ describe("HostBar host selector labels", () => {
     expect(html).toContain(`<option value="${bare.id}">${bare.id}</option>`);
   });
 });
+
+describe("HostBar host name", () => {
+  it("shows the short id beside an agent-reported hostname and the id for a blank one", () => {
+    const reported: Host = { ...host, id: "01J0000000000000000000BBBBBB", name: "", hostname: "web-01.example.net" };
+    expect(render({ hostID: reported.id, host: reported })).toContain(`<strong class="host-bar-name">web-01.example.net · BBBBBB</strong>`);
+    const blank: Host = { ...host, id: "01J0000000000000000000DDDDDD", name: "", hostname: "   " };
+    const html = render({ hostID: blank.id, host: blank, hosts: [blank, reported] });
+    expect(html).toContain(`<strong class="host-bar-name">${blank.id}</strong>`);
+    expect(html).toContain(`<option value="${blank.id}" selected="">${blank.id}</option>`);
+  });
+});

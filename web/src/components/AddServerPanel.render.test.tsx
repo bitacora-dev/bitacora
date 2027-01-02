@@ -4,7 +4,7 @@ import type { Host } from "../api";
 import { ENROLLMENT_CODE_TTL_MS, flowTiming, installCommand, MIN_GLIBC, REPORT_WAIT_MS, type ReportState } from "../agentInstall";
 import { LocaleProvider } from "../i18n";
 import { es } from "../i18n/locales/es";
-import { AddServerView, type AddServerViewProps, type InstallStep } from "./AddServerPanel";
+import { AddServerView, enrollmentName, type AddServerViewProps, type InstallStep } from "./AddServerPanel";
 
 const HUB = "https://bitacora.example";
 const CODE = "c2luZ2xlLXVzZS1jb2RlLW9ubHk";
@@ -177,3 +177,15 @@ describe("AddServerView never shows the permanent token", () => {
     expect(html.split(CODE).length - 1).toBeLessThanOrEqual(1);
   });
 });
+
+describe("enrollmentName", () => {
+  it("sends the name typed for a new server, trimmed", () => {
+    expect(enrollmentName(null, "  vps-nuevo ")).toBe("vps-nuevo");
+  });
+  it("keeps the operator's name of a replaced server and never turns its agent-reported hostname into one", () => {
+    expect(enrollmentName({ id: "01JOLDHOST00000000000000AA", name: "garza", hostname: "web-01.example.net" }, "")).toBe("garza");
+    expect(enrollmentName({ id: "01JOLDHOST00000000000000AA", name: "", hostname: "web-01.example.net" }, "")).toBe("");
+    expect(enrollmentName({ id: "01JOLDHOST00000000000000AA", hostname: "web-01.example.net" }, "typed")).toBe("");
+  });
+});
+

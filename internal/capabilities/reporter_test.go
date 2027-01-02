@@ -167,6 +167,32 @@ func TestReporter_ResendsPeriodicallyAfterDelivery(t *testing.T) {
 	}
 }
 
+// The slow re-send is spread like the retries, so agents started together
+// (a fleet-wide reboot, a rollout) do not hit the hub in the same minute
+// every hour.
+func TestReporter_SlowIntervalIsJittered(t *testing.T) {
+	notFound := &StatusError{Code: http.StatusNotFound, Status: "404 Not Found"}
+	refused := &StatusError{Code: http.StatusBadRequest, Status: "400 Bad Request"}
+	r := &Reporter{Sender: &scriptedSender{script: []error{nil, notFound, refused}}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var waits []time.Duration
+	r.Jitter = func(d time.Duration) time.Duration { return d / 2 }
+	r.Wait = func(ctx context.Context, d time.Duration) bool {
+		waits = append(waits, d)
+		if len(waits) >= 3 {
+			cancel()
+			return false
+		}
+		return true
+	}
+	r.Run(ctx)
+	want := []time.Duration{30 * time.Minute, 30 * time.Minute, 30 * time.Minute}
+	if !reflect.DeepEqual(waits, want) {
+		t.Fatalf("waits = %v, want every slow wait through the jitter: %v", waits, want)
+	}
+}
+
 // A failure after a delivery starts the fast backoff again from the start.
 func TestReporter_FailureAfterDeliveryRestartsTheBackoff(t *testing.T) {
 	sender := &scriptedSender{script: []error{nil, errUnreachable, errUnreachable}}

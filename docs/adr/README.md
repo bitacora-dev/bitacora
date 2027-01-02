@@ -57,6 +57,7 @@ consecuencias, incluidas las malas.
 | [0034](0034-scripts-de-usuario-de-unraid-como-trabajos-programados.md) | Scripts de usuario de Unraid como trabajos programados, en solo lectura | Aceptado |
 | [0035](0035-inicio-de-sesion-con-passkeys.md) | Inicio de sesión con passkeys (WebAuthn) para el operador local | Aceptado |
 | [0036](0036-reintento-de-collectors-desactivados-en-ejecucion.md) | Reintento de los collectors desactivados en ejecución | Aceptado |
+| [0038](0038-ejecucion-confirmada-de-scripts-locales.md) | Ejecución confirmada desde el panel de scripts definidos en cada servidor (pospuesto) | Propuesto |
 
 ## Estado del proyecto
 

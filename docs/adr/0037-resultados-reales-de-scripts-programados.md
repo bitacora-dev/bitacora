@@ -21,7 +21,7 @@ como estado provisional y pidió que los scripts informen a través de `bitacora
 (docs/adr/0034-scripts-de-usuario-de-unraid-como-trabajos-programados.md:628-631). La ejecución desde el panel se trata aparte, en ADR-0038 (pospuesto);
 este documento **no** la necesita ni la prepara, y **no** enmienda ADR-0012.
 
-Hechos comprobados en `development` (dcefe2b):
+Hechos comprobados en `development` (9e209ca67a24f6746c8511515e1fa21d5c1f4cb6):
 
 | Hecho | Dónde |
 |---|---|
@@ -55,14 +55,13 @@ Hechos comprobados en `development` (dcefe2b):
 
 - **Registro de inicio antes de lanzar.** Escribe un `Job` `running` con su `id` definitivo y, al terminar, el terminal con el **mismo** `id`. Ambos
   usan el mismo nombre de fichero en el spool: si el agente aún no leyó el de inicio, el final lo sustituye. El hub ya cierra `running` → terminal.
-- **Metadatos locales del inicio:** PID del wrapper y del hijo, sus instantes de arranque en `/proc/<pid>/stat` e identificador de arranque
-  (`/proc/sys/kernel/random/boot_id`). Van en el sobre del spool, fuera del `Job`; el agente los guarda en su estado y **nunca los reenvía**.
+- **Metadatos locales:** el inicio previo contiene PID e instante de arranque del wrapper y `boot_id`. Tras crear el hijo se escribe un segundo registro solo de metadatos, correlacionado por `id`, con PID e instante de arranque del hijo; su escritura tiene límite de 1 s y nunca espera al agente. Si solo llega el primero, no se presupone que el hijo existe ni que sigue vivo. Los metadatos no salen del host. `spool.Entry` no tiene ese campo (internal/spool/spool.go:23-29): se amplía el formato con un campo opcional; agentes antiguos lo ignoran y siguen leyendo el `Job`, sin vigilancia de identidad del hijo. Los registros tienen nombres distintos para no sustituir el inicio o final.
 - **Nada de informar puede retrasar el script:** el registro de inicio corre con un límite total de 1 s; si no termina, se lanza el script igualmente y
   el intento se abandona. El registro final tiene 2 s; pasado ese tiempo, `bitacora-run` sale con el código del script aunque no haya escrito nada.
 - **Modo User Scripts** (`--unraid-user-script NOMBRE`): el script hereda directamente la salida estándar y de errores del wrapper (mismo descriptor, sin
   tubería ni copia en memoria), así que su salida llega a `log.txt` byte a byte como hoy; no hay extracción de estadísticas. Se pone en el entorno del
-  script una única variable, `BITACORA_RUN=1`, que evita que la guarda se vuelva a envolver. Hereda también stdin, entorno, directorio de trabajo y umask; conserva el código de salida. Hoy stdin no se asigna (internal/execwrap/execwrap.go:75-79) y el hijo recibe `/dev/null`: esto debe cambiar.
-- En este modo reenvía SIGINT, SIGTERM, SIGHUP y SIGQUIT al hijo, sin convertirlas a otra señal ni enviar SIGKILL por iniciativa propia, aunque tarde en limpiar. Espera al hijo y propaga su terminación. Hoy SIGINT/SIGTERM cancelan el contexto (cmd/bitacora-run/main.go:58-64) y `execwrap` envía SIGTERM y después SIGKILL tras la gracia (internal/execwrap/execwrap.go:118-134); el modo nuevo debe evitar esa escalada.
+  script una única variable, `BITACORA_RUN=1`, que evita que la guarda se vuelva a envolver; la guarda la elimina después de comprobarla, antes de ejecutar el cuerpo, para que los scripts anidados puedan informar. Hereda también stdin, entorno, directorio de trabajo y umask; conserva el código de salida. Hoy stdin no se asigna (internal/execwrap/execwrap.go:75-79) y el hijo recibe `/dev/null`: esto debe cambiar.
+- En este modo reenvía al hijo todas las señales capturables recibidas en el PID original, incluidas SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGUSR1, SIGUSR2, SIGTSTP y SIGCONT, sin convertirlas ni enviar SIGKILL por iniciativa propia; `--timeout` queda desactivado aunque tarde en limpiar. SIGKILL y SIGSTOP no son capturables. Espera al hijo y propaga su terminación. Hoy SIGINT/SIGTERM cancelan el contexto (cmd/bitacora-run/main.go:58-64) y `execwrap` envía SIGTERM y después SIGKILL tras la gracia (internal/execwrap/execwrap.go:118-134); el modo nuevo debe evitar esa escalada.
 - **Duración con reloj monotónico**; `started_at` y `finished_at` siguen siendo hora de pared. Un cambio de hora no produce duraciones negativas.
 - Sin escucha de red ni de socket, sin lectura de nada que venga del agente o del hub: solo lanza su propia línea de comandos y escribe en el spool.
 
@@ -77,11 +76,11 @@ importado se pierde al reiniciar; también se pierden `log.txt` y los marcadores
 
 ```bash
 #!/bin/bash
-if [ -z "${BITACORA_RUN:-}" ] && [ -x /usr/local/bin/bitacora-run ] && [ -f "$0" ]; then _bitacora_dir=${0%/*}; _bitacora_name=${_bitacora_dir##*/}; shopt -s execfail; exec /usr/local/bin/bitacora-run --unraid-user-script "$_bitacora_name" -- /bin/bash "$0" "$@"; shopt -u execfail; unset _bitacora_dir _bitacora_name; fi
+if [ -z "${BITACORA_RUN:-}" ] && [ -x /usr/local/bin/bitacora-run ] && [ -f "$0" ] && command -v timeout >/dev/null 2>&1 && timeout -k 1 2 /usr/local/bin/bitacora-run --self-check >/dev/null 2>&1; then _bitacora_dir=${0%/*}; _bitacora_name=${_bitacora_dir##*/}; shopt -s execfail; exec /usr/local/bin/bitacora-run --unraid-user-script "$_bitacora_name" -- /bin/bash "$0" "$@"; shopt -u execfail; unset _bitacora_dir _bitacora_name; fi; unset BITACORA_RUN
 # ... el resto del script, sin cambios ...
 ```
 
-La guarda obtiene el nombre de la carpeta de `$0`; si el plugin usa una copia con otro nombre, no se puede emparejar con la carpeta original y pueden aparecer dos entradas. Esa ruta es un supuesto que debe verificarse abajo; no se adivina una identidad. Si falta el binario, no es ejecutable o no hay fichero, sigue el script. Si `exec` devuelve un error por formato ELF, daño, truncamiento o desaparición tras la comprobación, `execfail` mantiene vivo bash, se restaura la opción y sigue el script original. Bash puede interpretar como guion un archivo sin formato ejecutable reconocible: un binario sustituido por texto ejecutable puede llegar a arrancar y no garantiza la vuelta al original; no se debe prometer continuidad ante corrupción arbitraria. El autochequeo de instalación no cubre daños posteriores. Un binario que arranca pero falla antes de lanzar el hijo es distinto: no hay vuelta al bash reemplazado. Para deshacerlo basta borrar la línea de guarda. `/bin/bash "$0"` evita depender del permiso de ejecución de la copia. El plugin conserva sus marcadores y su registro; un error del wrapper puede aparecer en `log.txt`.
+La vía soportada exige scripts Bash con `#!/bin/bash`; los demás no se modifican y el panel mantiene el resultado desconocido de ADR-0034. La guarda obtiene el nombre de la carpeta de `$0`; si el plugin usa una copia con otro nombre, puede haber dos entradas: esa ruta es un supuesto que debe verificarse. En cada ejecución comprueba el binario con `--self-check` con 2 s de plazo y 1 s adicional antes de SIGKILL, antes de `exec`: cuesta un proceso adicional por ejecución. Se asume que `timeout` está disponible; si falta, falla el autochequeo o agota el plazo, se omite el wrapper y corre el script original. El autochequeo de instalación no cubre daños posteriores ni detecta toda sustitución maliciosa. `execfail` permite seguir si `exec` devuelve error; daño entre chequeo y `exec`, o un fallo del wrapper tras `exec`, aún pueden impedir el arranque. Nadie lo reintenta. Para deshacerlo se borra la línea. `/bin/bash "$0"` no depende del permiso de ejecución de la copia; el plugin conserva sus marcadores y registro.
 
 **Un solo trabajo en el panel.** El agente empareja cada ejecución envuelta con la que ADR-0034 deduce del `log.txt`: misma carpeta, y el inicio envuelto
 cae entre 2 s antes y 30 s después de `Script Starting` (mismo reloj del host). El emparejamiento es uno a uno y en orden, para ejecuciones solapadas. Un salto de reloj o una ejecución manual dentro de la ventana puede provocar un emparejamiento incorrecto o una entrada duplicada; no se presenta esa asociación como certeza.
@@ -89,9 +88,9 @@ Si hay pareja, solo sale el `Job` envuelto; el deducido no se emite. Una ejecuci
 `Script Finished` antes de emitirse como «resultado desconocido», por si el registro envuelto llega tarde por el spool. El agente guarda las últimas
 4 ejecuciones envueltas por script (máximo 200 scripts) en su estado local, para no duplicar tras reiniciarse. Se hace en el agente y no en el hub
 para que una ejecución nunca viaje dos veces. Ejecuciones envueltas sin línea en el registro (lanzadas a mano en primer plano o desde una terminal)
-aparecen igualmente con su resultado: se propone ampliar la decisión 7 de ADR-0034, que las dejaba fuera; esa modificación solo entra en vigor al aceptarse este ADR.
+aparecen igualmente con su resultado: se propone modificar la respuesta 7 del propietario en ADR-0034 (docs/adr/0034-scripts-de-usuario-de-unraid-como-trabajos-programados.md:642), que las dejaba fuera; esa modificación solo entra en vigor al aceptarse este ADR.
 
-**Scripts sin la línea:** siguen como decide ADR-0034, «terminó, resultado desconocido», y no cuentan como problema.
+**Scripts sin la línea:** siguen como decide ADR-0034, «terminó, resultado desconocido», y, por decisión de este ADR, no cuentan como problema.
 
 ### 4. Privilegios
 
@@ -123,17 +122,17 @@ ni el hub. Si el wrapper muere cerca del inicio, no se reintenta nada. Ejecutar 
 | Wrapper muerto antes de lanzar el hijo (`SIGKILL`, falta de memoria o corte de luz) | El script no se lanza; nadie lo reintenta | Sin resultado envuelto; el registro del plugin puede indicar el intento |
 | Wrapper muerto a mitad (`kill -9`, falta de memoria) | El script sigue hasta terminar; nadie lo relanza | En curso mientras el script viva; después, «no se pudo saber» |
 | El servidor se reinicia o se apaga | Lo que decida el sistema | «No se pudo saber» |
-| Binario ausente, truncado o de formato inválido y `exec` falla | La guarda continúa en bash y ejecuta el script | El deducido del registro |
-| Binario sustituido por texto interpretado por bash, o binario arranca pero falla antes de lanzar el hijo | El script no corre; nadie lo reintenta | Nada del envoltorio; el deducido del registro |
+| Binario ausente, no ejecutable, truncado o inválido; autochequeo falla o agota el plazo; falta `timeout` | La guarda ejecuta el script original | El deducido del registro |
+| Daño después del chequeo o wrapper falla tras `exec` antes de lanzar el hijo | Puede no correr; nadie lo reintenta | Nada del envoltorio; el deducido del registro |
 
 **Lo que se garantiza:** ningún paso de informe retrasa el lanzamiento más de 1 s ni la salida más de 2 s; ningún fallo al informar cambia el código de
-salida (cmd/bitacora-run/main.go:80-107); sin binario, el script corre igual. **Lo que no:** continuidad ante la muerte o fallo arbitrario del propio proceso
-`bitacora-run` antes de lanzar el hijo, ni ante un corte eléctrico. Para reducirlo, la instalación ejecuta `bitacora-run --self-check` tras copiar el binario y, si falla, no lo
+salida (cmd/bitacora-run/main.go:80-107); sin binario o sin `timeout`, la guarda ejecuta el script original. **Lo que no:** continuidad ante la muerte o fallo arbitrario del propio proceso
+`bitacora-run` antes de lanzar el hijo, ni ante un corte eléctrico. El chequeo limitado antes de cada `exec` reduce daños posteriores, pero no evita cambios entre chequeo y ejecución ni fallos del wrapper. Además, la instalación ejecuta `bitacora-run --self-check` tras copiar el binario y, si falla, no lo
 deja en `/usr/local/bin`, de modo que la guarda no lo usa.
 
 **«Desconocido» es el último recurso.** El agente vigila cada inicio sin final: si el `boot_id` cambió, el servidor se reinició; si el PID del wrapper ya no existe o su instante de arranque no coincide, el wrapper murió. El PID del hijo, su instante de arranque y el mismo `boot_id` permiten comprobar por separado si el script sigue vivo sin confundir un PID reutilizado; mientras viva se muestra en curso. Si no se pudo registrar la identidad del hijo, no se afirma que siga vivo y, tras la espera, se indica que no se pudo saber el resultado. Antes de rendirse espera 2 minutos por si el final llega por el spool. En Unraid usa el
 `log.txt` como segunda fuente: un `Script Finished` emparejado da al menos la hora real de fin. Si el estado local del agente se pierde (en Unraid,
-al reiniciar), el hub cierra como desconocido un `running` envuelto que el agente conectado deja de confirmar durante 10 minutos. Nunca se muestra ni
+al reiniciar), el hub cierra como desconocido un `running` envuelto que un agente conectado deja de confirmar durante 10 minutos. Conectado significa que el hub recibe confirmaciones autenticadas periódicas del mismo host; el tiempo desconectado no cuenta. Por tanto, si el agente está desconectado, el estado permanece en curso hasta recuperar conexión y evidencia. Si después llega un final real válido del mismo host y `id`, sustituye únicamente el `unknown` producido por este plazo del hub; ningún otro estado terminal se reabre. Esto exige cambiar SQLite y PostgreSQL: hoy el estado terminal es definitivo (internal/storage/jobs.go:108-112; internal/storage/postgres_jobs.go:27). Nunca se muestra ni
 se cuenta como éxito. Los únicos casos en que el panel dice que no pudo saberlo:
 
 | `unknown_reason` | ES | EN |
@@ -142,7 +141,7 @@ se cuenta como éxito. Los únicos casos en que el panel dice que no pudo saberl
 | `host_restarted` | «No se pudo saber el resultado: el servidor se reinició o se apagó durante la ejecución.» | "The result could not be determined: the server restarted or shut down during the run." |
 | `result_not_saved` | «No se pudo saber el resultado: el servidor no pudo guardar cómo terminó.» | "The result could not be determined: the server could not save how it ended." |
 
-Un «no se pudo saber» de un script envuelto cuenta como «necesita atención», porque algo se rompió; uno sin envolver no (ADR-0034, decisión 8).
+Un «no se pudo saber» de un script envuelto cuenta como «necesita atención», porque algo se rompió; uno sin envolver no, por decisión de este ADR; la respuesta 8 de ADR-0034 trata los abortos manuales (docs/adr/0034-scripts-de-usuario-de-unraid-como-trabajos-programados.md:643-646).
 
 ### 7. Presupuesto (ADR-0024)
 
@@ -187,9 +186,9 @@ inicios abiertos y lo aporta como exige ADR-0024.
 
 ## Notas de implementación
 
-**Pruebas antes del código:** inicio escrito antes de lanzar; inicio o final colgados sin retrasar más de 1 s / 2 s; código y señales propagados; stdin, stdout, stderr, entorno, directorio y umask heredados; captura de SIGTERM con limpieza superior a 5 s sin SIGKILL, y reenvío de SIGHUP/SIGQUIT; guarda sin binario, con variable puesta, sin fichero, con binario truncado, formato inválido y desaparición entre comprobación y exec; caída antes del hijo sin relanzamiento; identidad y vida del hijo tras caída del wrapper; duración con reloj falso que salta;
+**Pruebas antes del código:** inicio escrito antes de lanzar; inicio o final colgados sin retrasar más de 1 s / 2 s; código y señales propagados; stdin, stdout, stderr, entorno, directorio y umask heredados; captura de SIGTERM con limpieza superior a 5 s sin SIGKILL, reenvío de señales capturables y `--timeout` desactivado; guarda sin binario, no ejecutable, vacío, ELF inválido o truncado con cabecera válida, texto, autochequeo colgado, sin `timeout`, con variable puesta y sin fichero; daño entre comprobación y exec; scripts anidados; registro de identidad del hijo ausente y lectura por agentes antiguos; caída antes del hijo sin relanzamiento; identidad y vida del hijo tras caída del wrapper; duración con reloj falso que salta;
 wrapper matado con `SIGKILL` → `watcher_stopped`; `boot_id` distinto → `host_restarted`; final no escrito → `result_not_saved`; emparejamiento con
-registro, sin registro, solo registro y solapadas; reinicio del agente sin duplicar; cierre del hub por falta de confirmación en SQLite y PostgreSQL;
+registro, sin registro, solo registro y solapadas; reinicio del agente sin duplicar; cierre del hub por falta de confirmación y sustitución exclusiva del `unknown` por plazo ante resultado real tardío en SQLite y PostgreSQL;
 textos EN/ES; ningún campo fuera de la lista cerrada; medición de presupuesto.
 No se puede probar automáticamente: el comportamiento real del plugin, del pendrive y de abortar en un Unraid de verdad.
 
@@ -203,7 +202,7 @@ página y confirmar que el proceso desaparece; (7) reiniciar con uno en curso: e
 
 1. ¿Te parece aceptable añadir una vez una línea al principio de cada script de Unraid cuyo resultado quieras saber?
 2. Si el programa que vigila el guion se cae a mitad, Bitácora no vuelve a lanzarlo y dice que no pudo saber el resultado: ¿de acuerdo?
-3. Si el vigilante se cae justo antes de iniciar la tarea, esta puede no arrancar y no se repite: ¿estás de acuerdo?
+3. Aunque se comprueba el vigilante antes de usarlo, si se rompe después de la comprobación o se cae justo antes de iniciar la tarea, esta puede no arrancar y no se repite: ¿estás de acuerdo?
 4. ¿Quieres que «no se pudo saber» en un script con la línea cuente como «necesita atención»?
 5. Si lanzas a mano un script con la línea, también aparecerá con su resultado: ¿te parece bien?
 6. ¿En qué servidor quieres hacer primero la prueba manual?

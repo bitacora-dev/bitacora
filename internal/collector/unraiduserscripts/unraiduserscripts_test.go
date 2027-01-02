@@ -37,15 +37,23 @@ type fakeSink struct {
 	jobs        []schema.Job
 	events      []schema.Event
 	other       int
+	// invalid holds what the hub's ingest validator rejected: every
+	// snapshot the collector publishes must pass it (review of PR #206, M1).
+	invalid []error
 }
 
 func (s *fakeSink) Gauge(string, float64, collector.Labels)   { s.other++ }
 func (s *fakeSink) Counter(string, float64, collector.Labels) { s.other++ }
 func (s *fakeSink) Event(e collector.Event)                   { s.events = append(s.events, e) }
 func (s *fakeSink) LogLines(string, []collector.LogLine)      { s.other++ }
-func (s *fakeSink) Inventory(inv collector.Inventory)         { s.inventories = append(s.inventories, inv) }
+func (s *fakeSink) Inventory(inv collector.Inventory) {
+	if err := inv.ValidateForIngest(time.Now()); err != nil {
+		s.invalid = append(s.invalid, err)
+	}
+	s.inventories = append(s.inventories, inv)
+}
 func (s *fakeSink) AppendJob(j schema.Job) error {
-	if err := j.Validate(); err != nil {
+	if err := j.ValidateForIngest(time.Now()); err != nil {
 		return err
 	}
 	s.jobs = append(s.jobs, j)
@@ -56,6 +64,9 @@ func (s *fakeSink) lastInventory(t *testing.T) schema.Inventory {
 	t.Helper()
 	if len(s.inventories) == 0 {
 		t.Fatal("no inventory published")
+	}
+	if len(s.invalid) > 0 {
+		t.Fatalf("the hub would reject a published snapshot: %v", s.invalid)
 	}
 	return s.inventories[len(s.inventories)-1]
 }
@@ -951,5 +962,122 @@ func TestParseMarker(t *testing.T) {
 		if kind != tc.kind || !when.Equal(tc.when) {
 			t.Errorf("parseMarker(%q) = %v %s, want %v %s", tc.line, kind, when, tc.kind, tc.when)
 		}
+	}
+}
+
+// A start marker later than the host clock plus the skew is dropped: it
+// would become a Job started years ahead and the hub would anchor the
+// script's next_expected on it (review of PR #206, S2). The real runs
+// before it stay.
+func TestCollect_StartMarkersFromTheFutureAreDropped(t *testing.T) {
+	e := newEnv(t)
+	log := e.tmp("tmpScripts", "copia-fotos-nocturna", "log.txt")
+	appendFile(t, log, "Script Starting Dec 31, 2099  15:00.01\nScript Finished Dec 31, 2099  15:00.02\n")
+	// Within the skew: a host a little ahead of itself is still believed.
+	appendFile(t, log, "Script Starting Dec 31, 2026  21:33.00\nScript Finished Dec 31, 2026  21:34.00\n")
+	sink := e.collect(t)
+	for _, j := range sink.jobs {
+		if j.StartedAt.Year() > 2026 {
+			t.Fatalf("a run from the future was emitted: %+v", j)
+		}
+	}
+	copia := jobsByName(sink.jobs)["copia-fotos-nocturna"]
+	if len(copia) != 3 || !copia[2].StartedAt.Equal(at(2026, 12, 31, 21, 33, 0)) {
+		t.Fatalf("copia-fotos-nocturna jobs = %+v, want the two fixture runs and the one within the skew", copia)
+	}
+	it := itemsByID(sink.lastInventory(t))["copia-fotos-nocturna"]
+	if it.Attrs["last_started_at"] != utc(at(2026, 12, 31, 21, 33, 0)) {
+		t.Fatalf("last_started_at = %q", it.Attrs["last_started_at"])
+	}
+	if next := it.Attrs["next_expected"]; next != "" && next > "2027-12-31" {
+		t.Fatalf("next_expected anchored on the future marker: %q", next)
+	}
+}
+
+func zoneData(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("/usr/share/zoneinfo", name))
+	if err != nil {
+		t.Skipf("no zoneinfo for %s on this machine: %v", name, err)
+	}
+	return data
+}
+
+// The host zone is read from /etc/localtime again whenever that file
+// changes, and the markers already parsed are read again in the new zone;
+// with the file missing the collector falls back to UTC, as Go does, and
+// says so once (review of PR #206, S7).
+func TestCollect_HostZoneIsReReadWhenItChanges(t *testing.T) {
+	t.Setenv("TZ", "")
+	os.Unsetenv("TZ")
+	e := newEnv(t)
+	localtime := filepath.Join(t.TempDir(), "localtime")
+	if err := os.WriteFile(localtime, zoneData(t, "Europe/Madrid"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.c.loc = nil
+	e.c.zone = &zoneSource{path: localtime}
+
+	start := func(sink *fakeSink) string {
+		return itemsByID(sink.lastInventory(t))["copia-fotos-nocturna"].Attrs["last_started_at"]
+	}
+	// 02:00:01 on 31 December in Madrid (UTC+1) is 01:00:01 UTC.
+	if got := start(e.collect(t)); got != "2026-12-31T01:00:01Z" {
+		t.Fatalf("Madrid: last_started_at = %q", got)
+	}
+
+	if err := os.WriteFile(localtime, zoneData(t, "America/New_York"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	touch(t, localtime, time.Now().Add(time.Hour))
+	e.clock = e.clock.Add(time.Minute)
+	// 02:00:01 in New York (UTC-5) is 07:00:01 UTC.
+	if got := start(e.collect(t)); got != "2026-12-31T07:00:01Z" {
+		t.Fatalf("after the zone changed: last_started_at = %q", got)
+	}
+
+	if err := os.Remove(localtime); err != nil {
+		t.Fatal(err)
+	}
+	e.clock = e.clock.Add(time.Minute)
+	if got := start(e.collect(t)); got != "2026-12-31T02:00:01Z" {
+		t.Fatalf("without /etc/localtime: last_started_at = %q, want UTC", got)
+	}
+	if e.c.zone.warnings != 1 {
+		t.Fatalf("missing zone file warned %d times, want once", e.c.zone.warnings)
+	}
+	e.clock = e.clock.Add(time.Minute)
+	e.collect(t)
+	if e.c.zone.warnings != 1 {
+		t.Fatalf("missing zone file warned %d times after another cycle, want once", e.c.zone.warnings)
+	}
+}
+
+// With TZ set, Go's local zone already follows it and the file is not read.
+func TestZoneSource_TZWins(t *testing.T) {
+	t.Setenv("TZ", "UTC")
+	z := &zoneSource{path: filepath.Join(t.TempDir(), "absent")}
+	loc, _ := z.current()
+	if loc != time.Local || z.warnings != 0 {
+		t.Fatalf("with TZ set: loc %v, warnings %d", loc, z.warnings)
+	}
+}
+
+// An end read from a future marker is not believed: an abort followed by a
+// 2099 start does not end in 2099, and a 2099 Finished leaves the end
+// unknown.
+func TestDropFutureRuns_EndsFromTheFuture(t *testing.T) {
+	horizon := at(2026, 12, 31, 21, 35, 0)
+	far := time.Date(2099, 12, 31, 15, 0, 1, 0, cet)
+	runs := dropFutureRuns([]run{
+		{start: at(2026, 12, 31, 20, 0, 0), aborted: true, closed: true, abortEnd: far},
+		{start: at(2026, 12, 31, 21, 0, 0), closed: true, finish: far},
+		{start: far, closed: true},
+	}, horizon)
+	if len(runs) != 2 {
+		t.Fatalf("runs = %+v, want the future start dropped", runs)
+	}
+	if !runs[0].abortEnd.Equal(runs[0].start) || !runs[1].finish.IsZero() {
+		t.Fatalf("future ends kept: %+v", runs)
 	}
 }

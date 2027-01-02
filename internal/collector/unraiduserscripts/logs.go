@@ -129,3 +129,29 @@ func parseRuns(tail []byte, partial bool, mtime time.Time, loc *time.Location) [
 	}
 	return runs
 }
+
+// dropFutureRuns removes the runs that start after horizon, the host clock
+// plus schema.UserScriptMaxStartAhead. A marker that far ahead is forged or
+// wrong ("Script Starting Dec 31, 2099 ..."); published, it would anchor the
+// script's next_expected years ahead and the script would never be judged
+// late again (ADR-0034; the hub applies the same rule). The log is parsed
+// again only when it changes, so a run dropped for being a little ahead of
+// a clock that later catches up is not recovered: the skew is wide enough
+// that a correct host never hits it.
+func dropFutureRuns(runs []run, horizon time.Time) []run {
+	kept := runs[:0]
+	for _, r := range runs {
+		if r.start.After(horizon) {
+			continue
+		}
+		// An end taken from a later, future marker is not believed either.
+		if r.finish.After(horizon) {
+			r.finish = time.Time{}
+		}
+		if r.aborted && r.abortEnd.After(horizon) {
+			r.abortEnd = r.start
+		}
+		kept = append(kept, r)
+	}
+	return kept
+}

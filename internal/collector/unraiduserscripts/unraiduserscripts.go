@@ -106,8 +106,12 @@ type Collector struct {
 	// tmpOwner is the owner every directory under /tmp/user.scripts must
 	// have: root in production.
 	tmpOwner uint32
-	loc      *time.Location
-	now      func() time.Time
+	// loc is the host zone the markers are read and the schedules are
+	// evaluated in; zone refreshes it every cycle (nil in tests that fix
+	// loc).
+	loc  *time.Location
+	zone *zoneSource
+	now  func() time.Time
 
 	mu        sync.Mutex
 	entries   map[string]*entry // by folder name
@@ -172,7 +176,7 @@ func New() *Collector {
 		bootAnchor: defaultBootAnchor,
 		tmpAnchor:  defaultTmpAnchor,
 		procRoot:   defaultProcRoot,
-		loc:        time.Local,
+		zone:       &zoneSource{path: defaultZoneFile},
 		now:        time.Now,
 	}
 }
@@ -194,7 +198,7 @@ func (c *Collector) Init(_ context.Context, cfg collector.Config, host *collecto
 	if v, ok := cfg[CursorConfigKey].(string); ok && v != "" {
 		c.cursorPath = v
 	}
-	if c.loc == nil {
+	if c.loc == nil && c.zone == nil {
 		c.loc = time.Local
 	}
 	if c.now == nil {
@@ -203,6 +207,24 @@ func (c *Collector) Init(_ context.Context, cfg collector.Config, host *collecto
 	c.entries = map[string]*entry{}
 	c.firstSeen = map[string]time.Time{}
 	return nil
+}
+
+// refreshZone picks up a change of the host zone. The logs already parsed
+// are read again at once in the new zone: their markers carry no zone.
+func (c *Collector) refreshZone() {
+	if c.zone == nil {
+		return
+	}
+	loc, changed := c.zone.current()
+	if !changed && c.loc != nil {
+		return
+	}
+	if c.loc != nil {
+		for _, e := range c.entries {
+			e.haveLog, e.logSig = false, fileSig{}
+		}
+	}
+	c.loc = loc
 }
 
 // Close implements collector.Collector.
@@ -232,6 +254,7 @@ func (c *Collector) Collect(ctx context.Context, sink collector.Sink) error {
 		c.cursor = loadCursor(c.cursorPath)
 	}
 	now := c.now()
+	c.refreshZone()
 
 	boot := walker{anchor: c.bootAnchor}
 	scriptsDir, err := boot.openDir(append(bootParts, "scripts")...)
@@ -726,7 +749,7 @@ func (c *Collector) refreshLog(tmp tmpTree, folder string, e *entry) (unsafe boo
 		e.haveLog, e.runs, e.logSig = false, nil, fileSig{}
 		return false
 	}
-	e.runs = parseRuns(c.logBuf[:n], off > 0, sig.mtime, c.loc)
+	e.runs = dropFutureRuns(parseRuns(c.logBuf[:n], off > 0, sig.mtime, c.loc), c.now().Add(schema.UserScriptMaxStartAhead))
 	// Nothing but the parsed markers is kept: clear the buffer so no log
 	// text outlives the cycle.
 	clear(c.logBuf[:n])

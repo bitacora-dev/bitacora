@@ -31,6 +31,16 @@ describe("cpu consumer copy", () => {
     }
   });
 
+  it("speaks to the reader, not in ADR numbers, and calls a snapshot an instantánea", () => {
+    for (const locale of locales) {
+      expect(dictionaries[locale].cpuConsumersNotDeclared).not.toMatch(/ADR/);
+    }
+    const es = dictionaries.es;
+    const copy = [es.cpuConsumersNoData(30), es.cpuConsumersStale("10:00", "hace 5 min"), es.cpuConsumersClockAhead("12:00"), es.cpuConsumersNoFigures].join(" ");
+    expect(copy).not.toMatch(/\bfoto\b/i);
+    expect(copy).toContain("instantánea");
+  });
+
   it("names every coverage reason the collector sends, in every locale", () => {
     for (const locale of locales) {
       const t = dictionaries[locale];

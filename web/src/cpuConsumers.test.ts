@@ -133,6 +133,32 @@ describe("buildConsumerView", () => {
     expect(view.windowEnd).toBe("2026-12-30T10:00:30Z");
   });
 
+  it("invents no idle zero when the host total is missing and no row is usable", () => {
+    const view = buildConsumerView(current({ host_busy_cores: undefined, other_cores: undefined, unattributed_cores: undefined, top: [] }), null)!;
+    expect(view.rows).toEqual([]);
+    expect(view.hostBusyCores).toBeNull();
+    expect(view.distribution).toBeNull();
+  });
+
+  it("rejects a malformed extract as a whole instead of dropping rows that then stop adding up", () => {
+    for (const cores of [Number.NaN, -1, Number.POSITIVE_INFINITY]) {
+      const view = buildConsumerView(current({ top: [runner(1, 1), { ...runner(2, 0.8), cores }, runner(3, 0.5)] }), null)!;
+      expect(view.rows).toEqual([]);
+      expect(view.hostBusyCores).toBeNull();
+      expect(view.distribution).toBeNull();
+    }
+    const badRemainder = buildConsumerView(current({ other_cores: Number.NaN }), null)!;
+    expect(badRemainder.rows).toEqual([]);
+    expect(badRemainder.hostBusyCores).toBeNull();
+  });
+
+  it("sanitises the user and system split of the extract like the inventory path", () => {
+    const view = buildConsumerView(current({ top: [{ ...runner(1, 1), user_cores: Number.NaN, system_cores: -0.5 }, runner(2, 0.8), runner(3, 0.5)] }), null)!;
+    const top = view.rows[0].consumer!;
+    expect(top.user_cores).toBe(0);
+    expect(top.system_cores).toBe(0);
+  });
+
   it("carries coverage and its reason", () => {
     const view = buildConsumerView(current({ coverage: "truncated", coverage_reason: "cgroup_limit" }), null)!;
     expect(view.coverage).toBe("truncated");

@@ -293,6 +293,12 @@ describe("ConstantsBand top CPU consumer", () => {
     expect(html).not.toContain("a.service");
   });
 
+  it("says there is no data, not idle, when the snapshot carries no usable figure", () => {
+    const html = render(<ConstantsBand summary={summary()} disks={null} temperature={null} powerWatts={null} consumers={consumers({ host_busy_cores: undefined, other_cores: undefined, unattributed_cores: undefined, top: [] })} now={NOW} />);
+    expect(html).toContain("Consumidores: sin datos");
+    expect(html).not.toContain("En reposo");
+  });
+
   it("says why there is no consumer instead of the generic no-context line", () => {
     const notDeclared = render(<ConstantsBand summary={summary()} disks={null} temperature={null} powerWatts={null} consumers={buildConsumerView({ state: "not_declared", interval_seconds: 30, top: [] }, null)} now={NOW} />);
     // Only the Processor cell: the other cells keep their own generic line.

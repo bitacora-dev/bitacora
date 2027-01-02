@@ -58,6 +58,26 @@ describe("CPUConsumersSection", () => {
     expect(html).not.toContain("<li");
   });
 
+  it("says there is no data, not idle, when a snapshot carries no usable figure", () => {
+    const html = render(snapshot({ host_busy_cores: undefined, other_cores: undefined, unattributed_cores: undefined, top: [] }));
+    expect(text(html)).toContain("Sin datos");
+    expect(text(html)).not.toContain("En reposo");
+    expect(html).not.toMatch(/0,00/);
+    expect(html).not.toContain("<li");
+  });
+
+  it("never prints NaN for a malformed extract", () => {
+    const html = render(snapshot({ top: [{ ...unit("example-a.service", 1), user_cores: Number.NaN }, unit("example-b.service", Number.NaN)] }), { locale: "en" });
+    expect(html).not.toContain("NaN");
+    expect(text(html)).toContain("No data");
+  });
+
+  it("explains an older agent in plain words, without an ADR number", () => {
+    for (const locale of ["en", "es"] as const) {
+      expect(text(render({ state: "not_declared", interval_seconds: 30, top: [] }, { locale }))).not.toMatch(/ADR/);
+    }
+  });
+
   it("ranks consumers in cores against the host, with the measurement window", () => {
     const html = text(render(snapshot()));
     expect(html).toContain("actions.runner.example-org-widgets.runner-01");

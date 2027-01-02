@@ -59,7 +59,7 @@ func (c *Client) Send(ctx context.Context, batch *bitacorapb.Batch) (*bitacorapb
 		return nil, fmt.Errorf("compressing batch: %w", err)
 	}
 
-	url := strings.TrimSuffix(c.BaseURL, "/") + "/v1/ingest"
+	url := strings.TrimSuffix(c.BaseURL, "/") + IngestPath
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(compressed))
 	if err != nil {
 		return nil, fmt.Errorf("building request: %w", err)

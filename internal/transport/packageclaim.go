@@ -61,7 +61,7 @@ func (c *Client) ClaimPackageOrder(ctx context.Context, requestID string) error 
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(c.BaseURL, "/")+"/v1/package-claim", bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(c.BaseURL, "/")+PackageClaimPath, bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}

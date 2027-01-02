@@ -56,7 +56,18 @@ func (c *Client) Send(ctx context.Context, m Manifest) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("hub rejected manifest: status %s", resp.Status)
+		return &StatusError{Code: resp.StatusCode, Status: resp.Status}
 	}
 	return nil
+}
+
+// StatusError is a non-2xx answer from the hub; Reporter uses Code to tell
+// a transient failure from one resending cannot fix.
+type StatusError struct {
+	Code   int
+	Status string
+}
+
+func (e *StatusError) Error() string {
+	return "hub rejected manifest: status " + e.Status
 }

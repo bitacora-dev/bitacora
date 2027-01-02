@@ -116,3 +116,73 @@ func TestManifest_IgnoresMissingOrMalformedCapabilities(t *testing.T) {
 		}
 	}
 }
+
+func manifestRequestFor(hostID, token string) *http.Request {
+	req := httptest.NewRequest(http.MethodPost, ManifestPath, strings.NewReader(`{"host_id":"`+hostID+`","hostname":"web-01","agent_version":"1.2.3"}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	return req
+}
+
+// The manifest route shares /v1/ingest's per-token limiter: it is a write
+// any agent token can make, so it gets the same budget.
+func TestManifest_IsRateLimitedPerToken(t *testing.T) {
+	tokens := NewMemoryTokenStore()
+	if err := tokens.AddToken("host-a", "ingest-token"); err != nil {
+		t.Fatalf("adding token: %v", err)
+	}
+	store := &recordingManifestStore{}
+	srv := &Server{Tokens: tokens, Manifests: store, Limiter: NewPerTokenLimiter(0.001, 1)}
+
+	first := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(first, manifestRequestFor("host-a", "ingest-token"))
+	if first.Code != http.StatusNoContent {
+		t.Fatalf("first manifest status = %d, want %d", first.Code, http.StatusNoContent)
+	}
+	store.hostID = ""
+	second := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(second, manifestRequestFor("host-a", "ingest-token"))
+	if second.Code != http.StatusTooManyRequests {
+		t.Fatalf("second manifest status = %d, want %d", second.Code, http.StatusTooManyRequests)
+	}
+	if store.hostID != "" {
+		t.Fatalf("a throttled manifest was recorded: %+v", store)
+	}
+}
+
+// Like /v1/ingest, a token bound to a host_id the hub refuses everywhere
+// else must not create a host record through the manifest.
+func TestManifest_RejectsTokenBoundToInvalidHostID(t *testing.T) {
+	tokens := NewMemoryTokenStore()
+	if err := tokens.AddToken("bad host", "ingest-token"); err != nil {
+		t.Fatalf("adding token: %v", err)
+	}
+	store := &recordingManifestStore{}
+	srv := &Server{Tokens: tokens, Manifests: store}
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, manifestRequestFor("bad host", "ingest-token"))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusForbidden)
+	}
+	if store.hostID != "" {
+		t.Fatalf("manifest recorded for an invalid host_id: %+v", store)
+	}
+}
+
+// MaxBodyBytes bounds the manifest exactly as it bounds an ingest batch,
+// with the same 413.
+func TestManifest_HonoursConfiguredBodyLimit(t *testing.T) {
+	tokens := NewMemoryTokenStore()
+	if err := tokens.AddToken("host-a", "ingest-token"); err != nil {
+		t.Fatalf("adding token: %v", err)
+	}
+	store := &recordingManifestStore{}
+	srv := &Server{Tokens: tokens, Manifests: store, MaxBodyBytes: 16}
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, manifestRequestFor("host-a", "ingest-token"))
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusRequestEntityTooLarge)
+	}
+	if store.hostID != "" {
+		t.Fatalf("an oversized manifest was recorded: %+v", store)
+	}
+}

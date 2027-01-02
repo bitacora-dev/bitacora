@@ -77,7 +77,7 @@ func newInventoryRow(inv schema.Inventory) (inventoryRow, error) {
 		return inventoryRow{}, fmt.Errorf("marshaling items: %w", err)
 	}
 	row := inventoryRow{items: string(itemsJSON)}
-	if inv.Kind.IsMeasurement() && len(inv.Attrs) > 0 {
+	if inv.Kind.KeepsHeader() && len(inv.Attrs) > 0 {
 		attrsJSON, err := json.Marshal(inv.Attrs)
 		if err != nil {
 			return inventoryRow{}, fmt.Errorf("marshaling attrs: %w", err)
@@ -155,7 +155,7 @@ func scanInventory(row rowScanner) (schema.Inventory, bool, error) {
 	if err := json.Unmarshal([]byte(itemsJSON), &inv.Items); err != nil {
 		return schema.Inventory{}, false, fmt.Errorf("unmarshaling inventory items: %w", err)
 	}
-	if inv.Kind.IsMeasurement() && attrsJSON.Valid && attrsJSON.String != "" {
+	if inv.Kind.KeepsHeader() && attrsJSON.Valid && attrsJSON.String != "" {
 		if err := json.Unmarshal([]byte(attrsJSON.String), &inv.Attrs); err != nil {
 			return schema.Inventory{}, false, fmt.Errorf("unmarshaling inventory attrs: %w", err)
 		}

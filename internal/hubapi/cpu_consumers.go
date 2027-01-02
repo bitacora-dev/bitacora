@@ -182,6 +182,13 @@ func cpuConsumersFreshness(end, now time.Time) string {
 // cpu.consumers. declared is false for an agent older than ADR-0033, a host
 // that never sent a manifest, or a hub without capability storage.
 func (s *Server) cpuConsumersCapability(ctx context.Context, hostID string) (declared, available bool, reason string, err error) {
+	return s.capabilityStatus(ctx, hostID, cpuConsumersCapability)
+}
+
+// capabilityStatus reads one capability from the host's latest manifest
+// (ADR-0004). declared is false when the manifest does not list it (an older
+// agent), when the host never sent a manifest, or without capability storage.
+func (s *Server) capabilityStatus(ctx context.Context, hostID, name string) (declared, available bool, reason string, err error) {
 	if s.Capabilities == nil {
 		return false, false, "", nil
 	}
@@ -196,7 +203,7 @@ func (s *Server) cpuConsumersCapability(ctx context.Context, hostID string) (dec
 	if json.Unmarshal(raw, &caps) != nil {
 		return false, false, "", nil
 	}
-	status, ok := caps[cpuConsumersCapability]
+	status, ok := caps[name]
 	if !ok {
 		return false, false, "", nil
 	}

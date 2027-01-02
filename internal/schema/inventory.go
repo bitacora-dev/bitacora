@@ -99,6 +99,15 @@ var measurementKinds = map[InventoryKind]bool{
 // IsMeasurement reports whether k is a measurement inventory.
 func (k InventoryKind) IsMeasurement() bool { return measurementKinds[k] }
 
+// KeepsHeader reports whether the hub stores and serves the snapshot header
+// (Inventory.Attrs) of kind k: every measurement inventory, and the
+// unraid_user_script inventory, whose header carries only its closed
+// "degraded" set (ADR-0034). Every other declarative kind reads back without
+// a header, as before ADR-0033.
+func (k InventoryKind) KeepsHeader() bool {
+	return measurementKinds[k] || k == InventoryUnraidUserScript
+}
+
 // InventoryItem is one entry of an Inventory snapshot — one share, one VM,
 // one user, one outdated package. Attrs is free-form per Kind, same
 // philosophy as Job.Stats (ADR-0010): canonical keys when they exist,

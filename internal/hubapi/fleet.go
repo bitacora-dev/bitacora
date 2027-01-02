@@ -219,6 +219,17 @@ func fleetRank(h fleetHost) int {
 	}
 	return 2
 }
+
+// addJobsAttention adds n to the host's scheduled-job attention count: both
+// the declared jobs and the discovered Unraid scripts contribute to it, in
+// whatever order their inventories arrive.
+func addJobsAttention(h *fleetHost, n int) {
+	if h.Jobs != nil {
+		n += *h.Jobs
+	}
+	h.Jobs = &n
+}
+
 func fleetApplyInventory(h *fleetHost, inv schema.Inventory, jobs []schema.Job, jobsAvailable bool, now time.Time) {
 	switch inv.Kind {
 	case schema.InventoryHardwareIdentity:
@@ -252,14 +263,26 @@ func fleetApplyInventory(h *fleetHost, inv schema.Inventory, jobs []schema.Job, 
 		}
 		n := 0
 		for _, ev := range schedule.Evaluate(schedule.FromInventory(inv), jobs, now) {
-			if ev.State == schedule.StateUndeclared {
-				continue
-			}
-			if ev.State == schedule.StateOverdue || ev.State == schedule.StateNeverRun || ev.LastRunNeedsAttention() {
+			if ev.NeedsAttention() {
 				n++
 			}
 		}
-		h.Jobs = &n
+		addJobsAttention(h, n)
+	case schema.InventoryUnraidUserScript:
+		// The fleet list reads no events, so a read failure newer than the
+		// snapshot is not seen here; the snapshot stops counting once it is
+		// older than userScriptsMaxAge, which is what a failure leads to.
+		if !jobsAvailable {
+			return
+		}
+		stale := now.Sub(inv.ReportedAt) > userScriptsMaxAge
+		n := 0
+		for _, ev := range schedule.EvaluateUnraidUserScripts(inv, jobs, now, stale) {
+			if ev.NeedsAttention() {
+				n++
+			}
+		}
+		addJobsAttention(h, n)
 	case schema.InventoryDisk:
 		type disk struct {
 			capacity, used, available float64

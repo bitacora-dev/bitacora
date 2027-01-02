@@ -11,23 +11,28 @@ import (
 
 func TestLastRunNeedsAttention(t *testing.T) {
 	tests := []struct {
+		source  string
 		status  schema.JobStatus
 		trigger string
 		want    bool
 	}{
-		{schema.JobSuccess, "", false},
-		{schema.JobWarning, "", false},
-		{schema.JobRunning, "", false},
-		{schema.JobUnknown, schema.TriggerUnraidUserScripts, false},
-		{schema.JobFailed, "", true},
-		{schema.JobTimeout, "", true},
-		{schema.JobKilled, "systemd-timer", true},
-		{schema.JobKilled, schema.TriggerUnraidUserScripts, false},
+		{SourceDeclared, schema.JobSuccess, "", false},
+		{SourceDeclared, schema.JobWarning, "", false},
+		{SourceDeclared, schema.JobRunning, "", false},
+		{SourceDeclared, schema.JobUnknown, schema.TriggerUnraidUserScripts, false},
+		{SourceDeclared, schema.JobFailed, "", true},
+		{SourceDeclared, schema.JobTimeout, "", true},
+		{SourceDeclared, schema.JobKilled, "systemd-timer", true},
+		{SourceUnraidUserScripts, schema.JobKilled, schema.TriggerUnraidUserScripts, false},
+		// The trigger alone is not authenticated (ADR-0034 part 2): outside
+		// the discovery source a killed run still counts.
+		{SourceDeclared, schema.JobKilled, schema.TriggerUnraidUserScripts, true},
+		{SourceSystemd, schema.JobKilled, schema.TriggerUnraidUserScripts, true},
 	}
 	for _, tt := range tests {
-		ev := Evaluation{LastStatus: tt.status, LastTrigger: tt.trigger}
+		ev := Evaluation{Source: tt.source, LastStatus: tt.status, LastTrigger: tt.trigger}
 		if got := ev.LastRunNeedsAttention(); got != tt.want {
-			t.Errorf("LastRunNeedsAttention(%q, %q) = %t, want %t", tt.status, tt.trigger, got, tt.want)
+			t.Errorf("LastRunNeedsAttention(%s, %q, %q) = %t, want %t", tt.source, tt.status, tt.trigger, got, tt.want)
 		}
 	}
 }
@@ -46,8 +51,11 @@ func TestEvaluateCarriesTheLastRunsTrigger(t *testing.T) {
 		if ev.LastTrigger != schema.TriggerUnraidUserScripts {
 			t.Errorf("%s: LastTrigger = %q", ev.Job, ev.LastTrigger)
 		}
-		if ev.LastRunNeedsAttention() {
-			t.Errorf("%s: %s from the Unraid plugin must not need attention", ev.Job, ev.LastStatus)
+		// A declared job is not the discovery source: its killed run keeps
+		// counting whatever trigger the agent put on it. An unknown result
+		// never counts.
+		if got, want := ev.LastRunNeedsAttention(), ev.LastStatus == schema.JobKilled; got != want {
+			t.Errorf("%s: %s needs attention = %t, want %t", ev.Job, ev.LastStatus, got, want)
 		}
 	}
 }

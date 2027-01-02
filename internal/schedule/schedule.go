@@ -92,6 +92,20 @@ type Evaluation struct {
 	// OverdueSeconds is the age of the absence, measured from last + every
 	// (not from the end of the grace). Only set when State is overdue.
 	OverdueSeconds int64 `json:"overdue_seconds,omitempty"`
+
+	// The fields below are only set for the Unraid User Scripts source
+	// (ADR-0034 section 3): the script's sanitised visible name and
+	// description (display text, never interpreted), the schedule_kind
+	// enumeration, and the flags of the closed list.
+	Name                 string `json:"name,omitempty"`
+	Description          string `json:"description,omitempty"`
+	ScheduleKind         string `json:"schedule_kind,omitempty"`
+	Unreadable           bool   `json:"unreadable,omitempty"`
+	ScheduleUnreadable   bool   `json:"schedule_unreadable,omitempty"`
+	RunningUnverified    bool   `json:"running_unverified,omitempty"`
+	RequiresArrayStarted bool   `json:"requires_array_started,omitempty"`
+	SkipsDuringParity    bool   `json:"skips_during_parity,omitempty"`
+	ForegroundOnly       bool   `json:"foreground_only,omitempty"`
 }
 
 // Evaluate classifies every declared job and every undeclared job that has
@@ -157,17 +171,24 @@ func Evaluate(declared []Declaration, runs []schema.Job, now time.Time) []Evalua
 // LastRunNeedsAttention reports whether the last run's result is a problem:
 // failed, timed out or killed. A run whose result is unknown is not (it is
 // not a success either), and a run aborted by hand from the Unraid plugin is
-// killed but, by owner answer 8 of ADR-0034, not a problem. Whether the job
-// is late is a separate axis, State.
+// killed but, by owner answer 8 of ADR-0034, not a problem. That exception
+// needs the evaluation to come from the discovery source (the job is in the
+// host's unraid_user_script snapshot): the trigger alone is set by the
+// agent and is not authenticated, so it cannot hide a declared job's killed
+// run. Whether the job is late is a separate axis, State.
 func (e Evaluation) LastRunNeedsAttention() bool {
 	switch e.LastStatus {
 	case schema.JobFailed, schema.JobTimeout:
 		return true
 	case schema.JobKilled:
-		return !schema.IsManualAbortFromDiscovery(e.LastStatus, e.LastTrigger)
+		return e.Source != SourceUnraidUserScripts || !schema.IsManualAbortFromDiscovery(e.LastStatus, e.LastTrigger)
 	}
 	return false
 }
+
+// Sort orders evaluations from several sources the way Evaluate orders its
+// own, for callers that merge them.
+func Sort(out []Evaluation) { sortEvaluations(out) }
 
 // sortEvaluations orders evaluations by what needs attention first: overdue
 // (longest first), never run, timer inactive, running, on time (soonest
@@ -208,7 +229,7 @@ func rank(s State) int {
 		return 0
 	case StateNeverRun:
 		return 2
-	case StateTimerInactive:
+	case StateTimerInactive, StateNotEvaluated, StateEventTriggered:
 		return 3
 	case StateRunning:
 		return 4

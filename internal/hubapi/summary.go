@@ -580,6 +580,10 @@ type Summary struct {
 	// extract of at most three consumers and the state the panel shows
 	// (ADR-0033). Never null.
 	CPUConsumers CPUConsumersSummary `json:"cpu_consumers"`
+	// UnraidUserScripts is the state of the Unraid User Scripts source
+	// (ADR-0034 section 4); its scripts are in ScheduledJobs with source
+	// unraid_user_scripts. Never null: not_applicable off Unraid.
+	UnraidUserScripts UnraidUserScriptsSummary `json:"unraid_user_scripts"`
 }
 
 // EventHistory is a bounded page of historical events. Events are not pruned
@@ -1044,6 +1048,13 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	userScripts, scripts, err := s.unraidUserScripts(r.Context(), hostID, jobs, now)
+	if err != nil {
+		http.Error(w, "evaluating unraid user scripts", http.StatusInternalServerError)
+		return
+	}
+	scheduled = mergeUserScripts(scheduled, scripts)
+
 	summary := Summary{
 		HostID:                    hostID,
 		GeneratedAt:               now,
@@ -1090,6 +1101,8 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		Services:      services,
 		Runners:       runners,
 		CPUConsumers:  cpuConsumers,
+
+		UnraidUserScripts: userScripts,
 	}
 	if summary.Events == nil {
 		summary.Events = []schema.Event{}

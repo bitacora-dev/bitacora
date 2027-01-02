@@ -92,6 +92,11 @@ it ships a first tagged release.
 
 ### Changed
 
+- Panel toolchain: TypeScript 5.9 -> 7.1 (development only; the panel's
+  behaviour and the embedded build are unchanged, byte for byte). The panel's
+  `tsconfig.json` now loads Vite's client types (`"types": ["vite/client"]`),
+  which declare the stylesheet imports that TypeScript 6 and later reject
+  without a declaration (TS2882).
 - Jobs whose main process was not observed no longer show an invented exit
   status (ADR-0034). On existing hosts, a systemd timer run whose main
   process systemd did not report for that invocation (for example, one that
